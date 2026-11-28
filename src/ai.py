@@ -38,7 +38,7 @@ class BadOutput(Exception):
 
 
 class Adapter(Protocol):
-    async def research(self, env: Any, model: Row, company: Row, pages: list[str] | None = None) -> Row:
+    async def research(self, env: Any, model: Row, company: Row) -> Row:
         """Return {dossier, facts[{key, value, source_url?, notes?}], input_tokens, output_tokens}."""
         ...
 
@@ -103,7 +103,7 @@ def stub_score(criteria: list[Row]) -> Row:
 
 
 class Stub:
-    async def research(self, env: Any, model: Row, company: Row, pages: list[str] | None = None) -> Row:
+    async def research(self, env: Any, model: Row, company: Row) -> Row:
         return stub_research(company)
 
     async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
@@ -387,7 +387,7 @@ class Claude:
         facts, more = await self.find_facts(env, model_id, dossier, keys)
         return {"dossier": dossier, "facts": facts, **claude_usage(replies + more)}
 
-    async def research(self, env: Any, model: Row, company: Row, pages: list[str] | None = None) -> Row:
+    async def research(self, env: Any, model: Row, company: Row) -> Row:
         services, keys, max_searches = await research_inputs(env, "ai.research.max_searches", DEFAULT_MAX_SEARCHES, 20)
         return await self.run_research(env, model["model_id"], company, services, keys, max_searches)
 
@@ -497,7 +497,7 @@ class WorkersAI:
                     raise RunError("The model's list of facts could not be read, twice") from None
         return {}
 
-    async def research(self, env: Any, model: Row, company: Row, pages: list[str] | None = None) -> Row:
+    async def research(self, env: Any, model: Row, company: Row) -> Row:
         services, keys, max_pages = await research_inputs(env, "ai.research.max_pages", DEFAULT_MAX_PAGES, 20)
         return await self.run_research(env, model["model_id"], company, services, keys, max_pages)
 
@@ -666,7 +666,7 @@ class TypeSafe:
     def __init__(self, post: Poster = typesafe_post) -> None:
         self.post = post
 
-    async def research(self, env: Any, model: Row, company: Row, pages: list[str] | None = None) -> Row:
+    async def research(self, env: Any, model: Row, company: Row) -> Row:
         raise RunError("This model answers questions and cannot research")
 
     async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
