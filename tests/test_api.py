@@ -534,12 +534,31 @@ class Records(unittest.TestCase):
 
     def test_a_change_is_described_with_the_old_values(self):
         before = {"value": "YES", "notes": None, "source": "MANUAL"}
-        self.assertEqual(records.describe_change("Fact has_website", before, {"value": "NO"}), "Fact has_website edited: value 'YES' to 'NO'")
+        what = "the fact has_website"
+        self.assertEqual(records.describe_change(what, before, {"value": "NO"}), "The value of the fact has_website has changed from YES to NO.")
         self.assertEqual(
-            records.describe_change("Fact has_website", before, {"value": "NO", "notes": "checked"}),
-            "Fact has_website edited: value 'YES' to 'NO', notes None to 'checked'",
+            records.describe_change(what, before, {"value": "NO", "notes": "checked"}),
+            'The value of the fact has_website has changed from YES to NO. The notes of the fact has_website has been set to "checked".',
         )
-        self.assertEqual(records.describe_change("Fact has_website", before, None), "Fact has_website deleted. It held: value 'YES', source 'MANUAL'")
+        self.assertEqual(records.describe_change(what, before, None), "The fact has_website has been deleted. It held: value YES, source MANUAL.")
+
+    def test_a_change_is_written_for_a_person(self):
+        deal = {"name": "Renewal", "monthly_value_cents": 50000, "currency": "USD", "owner_id": "u1", "city": "Atlanta", "service_ids": ["s1"]}
+        names = {"u1": "Ann Margaret", "u2": "Bob Smithers", "s1": "Hosting", "s2": "Design"}
+        cases: list[tuple[dict[str, Any], str]] = [
+            ({"monthly_value_cents": 125000}, "The monthly value of the deal Renewal has changed from 500.00 USD to 1,250.00 USD."),
+            ({"owner_id": "u2"}, "The owner of the deal Renewal has changed from Ann Margaret to Bob Smithers."),
+            ({"owner_id": "u9"}, "The owner of the deal Renewal has changed from Ann Margaret to a record with no name."),
+            ({"city": None}, 'The city of the deal Renewal has been removed. It was "Atlanta".'),
+            ({"close_date": "2026-12-01"}, "The close date of the deal Renewal has been set to 2026-12-01."),
+            ({"service_ids": ["s1", "s2"]}, "The services of the deal Renewal has changed from Hosting to Hosting, Design."),
+            ({"service_ids": []}, "The services of the deal Renewal has been removed. It was Hosting."),
+            ({"active": 0}, "The active of the deal Renewal has been set to no."),
+        ]
+        for after, expected in cases:
+            self.assertEqual(records.describe_change("the deal Renewal", deal, after, names), expected)
+        answer = records.describe_change("the answers", {"Is {it} up?": "YES"}, {"Is {it} up?": None}, None, lambda prompt: f'The answer to "{prompt}"')
+        self.assertEqual(answer, 'The answer to "Is {it} up?" has been removed. It was YES.')
 
     def test_today_is_the_date_in_the_time_zone(self):
         late = datetime.datetime(2026, 11, 24, 3, 30, tzinfo=datetime.UTC)  # 22:30 on the 23rd in New York

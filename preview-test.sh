@@ -240,20 +240,20 @@ fi
 expect 200 '"key":"smoke_count"' "${BASE}/facts/keys"
 # An edit is recorded on the timeline, with the old value, in the same transaction.
 expect 200 '"value":"older"' -X PATCH "${JSON[@]}" -d '{"value":"older"}' "${BASE}/facts/${FACT}"
-expect 200 "Fact smoke_fact edited: value 'old' to 'older'" "${BASE}/companies/${ID}/activities?kind=SYSTEM"
+expect 200 'The value of the fact smoke_fact has changed from \\"old\\" to \\"older\\"\.' "${BASE}/companies/${ID}/activities?kind=SYSTEM"
 
 # Deals again: closing one, and the record that an edit leaves on the timeline.
 expect 200 '"closed_at":"2' -X PATCH "${JSON[@]}" -d '{"stage":"WON","monthly_value_cents":50000}' "${BASE}/deals/${DEAL}"
-expect 200 "Deal Smoke Test ${RUN} deal: stage changed from QUALIFYING to WON" "${BASE}/companies/${ID}/activities?kind=STAGE_CHANGE"
-expect 200 "Deal Smoke Test ${RUN} deal edited: monthly_value_cents None to 50000" "${BASE}/companies/${ID}/activities?kind=SYSTEM"
+expect 200 "The stage of the deal Smoke Test ${RUN} deal has changed from QUALIFYING to WON\\." "${BASE}/companies/${ID}/activities?kind=STAGE_CHANGE"
+expect 200 "The monthly value of the deal Smoke Test ${RUN} deal has been set to 500.00 USD." "${BASE}/companies/${ID}/activities?kind=SYSTEM"
 expect 200 '"items":\[\]' "${BASE}/deals?company_id=${ID}&open=true"
 expect 200 '"service_ids":\["web-development"\]' "${BASE}/deals/${DEAL}"
 
 # The change log (specs/018-change-log/spec.md): an edit of any record leaves the old value on the timeline.
 expect 200 '"city":"Atlanta"' -X PATCH "${JSON[@]}" -d '{"city":"Atlanta"}' "${BASE}/companies/${ID}"
-expect 200 "Company Smoke Test ${RUN} edited: city None to 'Atlanta'" "${BASE}/companies/${ID}/activities?kind=SYSTEM"
+expect 200 "The city of the company Smoke Test ${RUN} has been set to "'\\"Atlanta\\"\.' "${BASE}/companies/${ID}/activities?kind=SYSTEM"
 expect 200 '"title":"Smoke task 2"' -X PATCH "${JSON[@]}" -d '{"title":"Smoke task 2"}' "${BASE}/tasks/${TASK}"
-expect 200 "Task Smoke task edited: title 'Smoke task' to 'Smoke task 2'" "${BASE}/companies/${ID}/activities?kind=SYSTEM&limit=200"
+expect 200 'The title of the task Smoke task has changed from \\"Smoke task\\" to \\"Smoke task 2\\"\.' "${BASE}/companies/${ID}/activities?kind=SYSTEM&limit=200"
 
 # The links of a task (specs/042-task-links/spec.md): its deal is under its own company. A task of
 # another company with this company's deal is refused, a task with only the deal gets the deal's
@@ -566,7 +566,7 @@ if [[ "$(jq -r '.end_date' "${BODY}")" < "$(date -u -d '+5 months' +%F)" ]]; the
     exit 1
 fi
 echo "ok: the renewal moved the end date forward by the term"
-expect 200 "renewal approved for 6 months" "${BASE}/companies/${SCO}/activities?kind=SYSTEM"
+expect 200 "has been approved for 6 months. The end date has changed from" "${BASE}/companies/${SCO}/activities?kind=SYSTEM"
 expect 200 '"status":"DONE"' "${BASE}/tasks?company_id=${SCO}"
 
 # Settings (specs/016-settings/spec.md). A change is put back, so the preview keeps its values.
