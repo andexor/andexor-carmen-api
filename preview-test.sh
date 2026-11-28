@@ -593,8 +593,21 @@ expect 200 "\"value\":\"${ROWS}\"" "${BASE}/settings"
 # The switch is ON for this: an earlier run that stopped halfway may have left it OFF.
 expect 200 '"key":"rescore.auto","value":"ON"' -X PATCH -H 'Content-Type: application/json' -d '{"rescore.auto":"ON"}' "${BASE}/settings"
 MINC=$(jq -r '.items[] | select(.key == "score.min_confidence") | .value' "${BODY}")
-expect 200 '"key":"rescore.requested","value":""' "${PATCH[@]}" -d "{\"score.min_confidence\":$((MINC > 0 ? MINC - 1 : 1))}" "${BASE}/settings"
-expect 200 '"key":"rescore.requested","value":""' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
+# The rescoring runs on the queue (specs/051-rescore-on-queue/spec.md): the answer shows the request,
+# and the queue clears it soon after.
+rescored() {
+    for attempt in $(seq 1 60); do
+        expect 200 '"key":"rescore.requested"' "${BASE}/settings" > /dev/null
+        [[ "$(jq -r '.items[] | select(.key == "rescore.requested") | .value' "${BODY}")" == "" ]] && break
+        sleep 2
+    done
+    expect 200 '"key":"rescore.requested","value":""' "${BASE}/settings" > /dev/null
+    echo "ok: the queue rescored after ${attempt} checks"
+}
+expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":$((MINC > 0 ? MINC - 1 : 1))}" "${BASE}/settings"
+rescored
+expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
+rescored
 # A request that is still there is carried out by the scheduler, which then clears it.
 expect 200 "\"key\":\"rescore.requested\",\"value\":\"smoke ${STAG}\"" "${PATCH[@]}" -d "{\"rescore.requested\":\"smoke ${STAG}\"}" "${BASE}/settings"
 expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run"
@@ -612,7 +625,8 @@ expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min
 expect 200 '"rescored":0' -X POST "${BASE}/scheduler/run"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
 expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.auto":"MAYBE"}' "${BASE}/settings"
-expect 200 '"key":"rescore.requested","value":""' "${PATCH[@]}" -d '{"rescore.auto":"ON"}' "${BASE}/settings"
+expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d '{"rescore.auto":"ON"}' "${BASE}/settings"
+rescored
 expect 200 '"key":"rescore.auto","value":"ON"' "${BASE}/settings"
 
 # Archiving hides a company and unarchiving brings it back; neither removes anything.

@@ -78,7 +78,7 @@ class RunHandlerTest(unittest.TestCase):
 
 
 class QueueMessageTest(unittest.TestCase):
-    """The queue handler tells its three kinds of message apart, and does not raise for a fourth."""
+    """The queue handler tells its kinds of message apart, and does not raise for an unknown one."""
 
     def handle(self, body: dict[str, Any], handled: bool = True) -> tuple[list[str], list[str]]:
         # The module workers exists only inside a Worker, so a stand-in is given for the import.
@@ -100,7 +100,10 @@ class QueueMessageTest(unittest.TestCase):
         message = SimpleNamespace(body=body, ack=lambda: done.append("ack"), retry=lambda: done.append("retry"))
         entry = worker.Default()
         entry.env = SimpleNamespace()
-        with mock.patch.object(worker, "process_run", run):
+        async def rescore(_: object) -> None:
+            calls.append("rescore")
+
+        with mock.patch.object(worker, "process_run", run), mock.patch.object(worker, "process_rescore", rescore):
             asyncio.run(entry.queue(SimpleNamespace(messages=[message])))
         return calls, done
 
@@ -110,8 +113,11 @@ class QueueMessageTest(unittest.TestCase):
     def test_a_run_whose_failure_could_not_be_recorded_is_given_back(self):
         self.assertEqual(self.handle({"run_id": "r1"}, handled=False), (["r1"], ["retry"]))
 
+    def test_a_message_for_a_rescoring_is_handled_and_acknowledged(self):
+        self.assertEqual(self.handle({"rescore": True}), (["rescore"], ["ack"]))
+
     def test_a_message_with_no_id_is_dropped_and_nothing_is_raised(self):
-        for body in ({}, {"run_id": None}, {"run_id": ""}, {"something": "else"}):
+        for body in ({}, {"run_id": None}, {"run_id": ""}, {"something": "else"}, {"rescore": False}):
             self.assertEqual(self.handle(body), ([], ["ack"]), body)
 
 
@@ -203,19 +209,50 @@ class RescoreTest(unittest.TestCase):
 
 
 class RescoreSwitchTest(unittest.TestCase):
-    def after(self, auto: str) -> Scores:
+    """A change queues its rescoring, and the queue carries it out (specs/051-rescore-on-queue/spec.md)."""
+
+    def after(self, auto: str, away: bool = False) -> tuple[Scores, list[object]]:
         database = Scores("request", company=True, auto=auto)
-        asyncio.run(api.rescore_after(api.job_request(SimpleNamespace(DB=database), "test")))
+        sent: list[object] = []
+
+        async def send(body: object) -> None:
+            if away:
+                raise RuntimeError("the queue is away")
+            sent.append(body)
+
+        env = SimpleNamespace(DB=database, RUNS=SimpleNamespace(send=send))
+        asyncio.run(api.rescore_after(api.job_request(env, "test")))
+        return database, sent
+
+    def queued(self, mark: str, auto: str = "ON", refuse: int = 0) -> Scores:
+        database = Scores(mark, company=True, auto=auto, refuse=refuse, moves=False)
+        asyncio.run(api.process_rescore(SimpleNamespace(DB=database)))
         return database
 
-    def test_while_the_switch_is_off_a_change_rescores_nothing_and_its_request_stays(self):
-        database = self.after("OFF")
-        self.assertEqual((database.reads, database.written), (0, []))
+    def test_while_the_switch_is_off_a_change_queues_nothing_and_its_request_stays(self):
+        database, sent = self.after("OFF")
+        self.assertEqual((database.reads, database.written, sent), (0, [], []))
 
-    def test_while_the_switch_is_on_a_change_rescores_at_once(self):
-        database = self.after("ON")
+    def test_while_the_switch_is_on_a_change_queues_its_rescoring_and_rescores_nothing_itself(self):
+        database, sent = self.after("ON")
+        self.assertEqual((database.reads, database.written, sent), (0, [], [{"rescore": True}]))
+
+    def test_a_queue_that_is_away_does_not_fail_the_change(self):
+        database, sent = self.after("ON", away=True)
+        self.assertEqual((database.written, sent), ([], []))  # the request stays, so the scheduler rescores
+
+    def test_the_queued_rescoring_rescores_and_clears_the_request(self):
+        database = self.queued("request")
         self.assertEqual(database.reads, 1)
-        self.assertIn("SET value = ''", database.written[-1].sql)  # the request is cleared
+        self.assertIn("SET value = ''", database.written[-1].sql)
+
+    def test_a_second_message_or_a_switch_that_is_off_rescores_nothing(self):
+        for database in (self.queued(""), self.queued("request", auto="OFF")):
+            self.assertEqual((database.reads, database.written), (0, []))
+
+    def test_a_queued_rescoring_that_fails_raises_nothing_and_keeps_the_request(self):
+        database = self.queued("request", refuse=9)
+        self.assertEqual(database.written, [])
 
 
 class ScoreMarkTest(unittest.TestCase):

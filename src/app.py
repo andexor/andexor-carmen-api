@@ -1345,13 +1345,35 @@ RESCORE_AUTO = "rescore.auto"
 
 
 async def rescore_after(request: Request) -> None:
-    """Rescore every company after a change that moves every score, unless automatic rescoring is
-    switched off. The change has recorded the request with rescore_mark, so nothing is lost: the
-    rescoring runs when the switch is ON again. A missing setting is ON."""
+    """Queue the rescoring of every company after a change that moves every score, unless automatic
+    rescoring is switched off (specs/051-rescore-on-queue/spec.md). The change has recorded the request
+    with rescore_mark, so nothing is lost: with the switch OFF the rescoring runs when it is ON again,
+    and when the message cannot be sent the scheduler rescores. A missing setting is ON."""
     found = await db(request).prepare("SELECT value FROM setting WHERE key = ?").bind(RESCORE_AUTO).first()
     if found and found["value"] == "OFF":
         return
-    await rescore_all(request)
+    try:
+        await request.scope["env"].RUNS.send({"rescore": True})
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_error", "step": "queue_rescore", "error": type(e).__name__, "description": str(e)}))
+
+
+async def process_rescore(env: Any) -> None:
+    """The queued rescoring, run by the queue handler. It never raises.
+
+    It does nothing when no request waits (an earlier message or the scheduler carried it out) or
+    when the switch is OFF. When it fails the request stays set, so the scheduler rescores.
+    """
+    try:
+        sql = "SELECT value FROM setting WHERE key = ?"
+        mark = await env.DB.prepare(sql).bind(RESCORE).first()
+        auto = await env.DB.prepare(sql).bind(RESCORE_AUTO).first()
+        if not (mark and mark["value"]) or (auto and auto["value"] == "OFF"):
+            return
+        count = await rescore_all(job_request(env, "rescore"))
+        logger.info(json.dumps({"event": "carmen_rescored", "companies": count}))
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_error", "step": "process_rescore", "error": type(e).__name__, "description": str(e)}))
 
 
 async def rescore_all(request: Request) -> int:
@@ -1360,7 +1382,6 @@ async def rescore_all(request: Request) -> int:
     Called after a change to a service or to the rubric, and by the scheduler while the setting
     rescore.requested is set. Stored points are brought up to date too.
     """
-    # shortcut: runs inside the request; move it to the background or a queue when it is consistently slow
     database = db(request)
     # Read before the rubric: a change stored after this point writes another value, which is not cleared.
     mark = await database.prepare("SELECT value FROM setting WHERE key = ?").bind(RESCORE).first()

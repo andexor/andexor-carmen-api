@@ -10,11 +10,11 @@ from typing import Any
 
 from workers import asgi
 
-from app import add_facts, app, create_lead, logger, machine_call, process_import, process_proposals, process_run, run_scheduler
+from app import add_facts, app, create_lead, logger, machine_call, process_import, process_proposals, process_rescore, process_run, run_scheduler
 
 
 def field(body: Any, name: str) -> Any:
-    """One field of a queue message, or None: a message holds import_id, proposal_agreement_id, or run_id."""
+    """One field of a queue message, or None: a message holds import_id, proposal_agreement_id, rescore, or run_id."""
     try:
         return body[name]
     except Exception:  # the message has no such key
@@ -46,10 +46,12 @@ class Default(asgi.entrypoint(app)):
                 await process_import(env, str(import_id))
             elif agreement_id:
                 await process_proposals(env, str(agreement_id), field(message.body, "real") is True, field(message.body, "fresh") is True)
+            elif field(message.body, "rescore") is True:
+                await process_rescore(env)  # never raises; a rescoring that fails is made again by the scheduler
             elif not (run_id := field(message.body, "run_id")):
                 # Only Carmen's own code sends a message, so this is a mistake in a sender. It is said
                 # once and the message is dropped: delivering it again would change nothing.
-                logger.error(json.dumps({"event": "carmen_queue_message_unknown", "why": "no import_id, proposal_agreement_id, or run_id"}))
+                logger.error(json.dumps({"event": "carmen_queue_message_unknown", "why": "no import_id, proposal_agreement_id, rescore, or run_id"}))
             elif not await process_run(env, str(run_id)):
                 message.retry()  # the failure could not be recorded: on the next delivery the run is marked interrupted
                 continue
