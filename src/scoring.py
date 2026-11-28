@@ -166,6 +166,13 @@ def _tally(criteria: list[Row], answers: dict[str, Any]) -> tuple[float, float, 
     return earned, answered, total
 
 
+def in_use(criteria: list[Row], services: list[Row]) -> list[Row]:
+    """The questions a scoring run answers: the active ones, without those of a service that is not
+    active. Such a service is not scored, so asking its questions would pay for answers nobody uses."""
+    retired = {service["id"] for service in services if not service.get("active", 1)}
+    return [criterion for criterion in criteria if criterion.get("active", 1) and criterion.get("service_id") not in retired]
+
+
 def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thresholds: dict[str, float]) -> Row:
     """Fit, Need per service, Need, confidence, and the recommendation.
 

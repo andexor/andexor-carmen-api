@@ -249,5 +249,16 @@ class Notable(unittest.TestCase):
         self.assertTrue(scoring.notable(empty, base))
 
 
+class QuestionsInUseTest(unittest.TestCase):
+    def test_a_service_that_is_not_active_has_none_of_its_questions_asked(self):
+        criteria = [criterion("fit"), criterion("seo-1", service="seo"), criterion("old-1", service="old"), criterion("off", active=0)]
+        services = [service("seo"), service("old", active=0)]
+        self.assertEqual([c["id"] for c in scoring.in_use(criteria, services)], ["fit", "seo-1"])
+
+    def test_a_service_that_is_only_not_offered_keeps_its_questions(self):
+        criteria = [criterion("hosting-1", service="hosting")]
+        self.assertEqual(len(scoring.in_use(criteria, [service("hosting", offered=0)])), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

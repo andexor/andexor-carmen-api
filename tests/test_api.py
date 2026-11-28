@@ -681,5 +681,41 @@ class SettingDigitsTest(unittest.TestCase):
             self.assertIsNotNone(records.setting_problem("proposal.reuse_minutes", value), ascii(value))
 
 
+class DatePhraseZoneTest(unittest.TestCase):
+    """A date phrase is counted in the given time zone (specs/049-audit-fixes-22-26/spec.md)."""
+
+    EVENING = datetime.datetime(2026, 11, 28, 20, 30)  # 8:30 pm in Atlanta, and already 29 November in UTC
+
+    def test_tomorrow_is_the_day_after_the_local_day(self):
+        self.assertEqual(records.iso_date("tomorrow", self.EVENING, "America/New_York"), "2026-11-29")
+
+    def test_a_time_in_a_phrase_is_local_and_is_stored_in_utc(self):
+        self.assertEqual(records.iso_timestamp("tomorrow at 3pm", self.EVENING, "America/New_York"), "2026-11-29T20:00:00Z")
+
+    def test_with_no_zone_or_an_unknown_one_a_phrase_is_counted_in_utc(self):
+        for zone in (None, "", "Mars/Olympus_Mons"):
+            self.assertEqual(records.iso_timestamp("tomorrow at 3pm", self.EVENING, zone), "2026-11-29T15:00:00Z", zone)
+
+    def test_a_date_that_is_stated_outright_ignores_the_zone(self):
+        self.assertEqual(records.iso_date("2026-12-01", zone="America/New_York"), "2026-12-01")
+        self.assertEqual(records.iso_timestamp("2026-12-01 15:00", zone="America/New_York"), "2026-12-01T15:00:00Z")
+        self.assertEqual(records.clean({"due_date": "12/1/2026"}, records.TASK_FIELDS, "Asia/Tokyo"), {"due_date": "2026-12-01"})
+
+    def test_only_a_phrase_is_a_phrase(self):
+        for text in ("tomorrow", "next Tuesday", "in 3 days"):
+            self.assertTrue(records.is_phrase(text), text)
+        for text in ("2026-12-01", "12/1/2026", "2026-12-01T15:00:00Z", "", "   ", None, 5):
+            self.assertFalse(records.is_phrase(text), text)
+
+
+class TrailingDotTest(unittest.TestCase):
+    def test_a_host_written_with_a_dot_at_its_end_is_the_same_domain(self):
+        for website in ("acme.com.", "https://www.Acme.com./about", "ACME.COM.:443"):
+            self.assertEqual(records.derive_domain(website), "acme.com", website)
+
+    def test_a_shared_site_with_a_dot_at_its_end_still_gives_no_domain(self):
+        self.assertIsNone(records.derive_domain("https://www.facebook.com./joes-plumbing"))
+
+
 if __name__ == "__main__":
     unittest.main()

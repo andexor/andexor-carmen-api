@@ -78,6 +78,7 @@ from records import (
     clean,
     SHARED_HOSTS,
     derive_domain,
+    is_phrase,
     primary_change,
     describe_change,
     download_header,
@@ -95,6 +96,7 @@ from records import (
 from contract import Items, Page, takes
 from roles import ADMIN, DELETE, MACHINE, MACHINE_CALLER, MANAGE, PUBLIC, READ, WRITE, action, allowed
 from scoring import Row, from_fact, measured, notable, points, score, valid_config
+from scoring import in_use as scoring_in_use  # a local name in_use is taken
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("carmen")
@@ -138,6 +140,20 @@ def env_var(env: Any, name: str) -> str | None:
     """A Worker variable, or None when it is not set."""
     value: Any = getattr(env, name, None)
     return value if isinstance(value, str) and value else None
+
+
+async def phrase_zone(request: Request, given: Values) -> str | None:
+    """The time zone that a date phrase ("tomorrow") in the body or the query is counted in: the setting
+    digest.time_zone (specs/049-audit-fixes-22-26/spec.md). None, which means UTC, when no date is a
+    phrase, so that the setting is read only when it is needed, and when it cannot be read. Never raises."""
+    if not any(key.endswith(("_date", "_at", "_before")) and is_phrase(value) for key, value in given.items()):
+        return None
+    try:
+        row = await db(request).prepare("SELECT value FROM setting WHERE key = 'digest.time_zone'").first()
+        return str(row["value"]) if row and row["value"] else None
+    except Exception as e:
+        log_error(request, "read_time_zone", e)
+        return None
 
 
 async def authorize(request: Request) -> None:
@@ -939,7 +955,7 @@ async def list_activities(
 @takes(models.ActivityBody)
 async def create_activity(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, ACTIVITY_FIELDS)
+        values = clean(body, ACTIVITY_FIELDS, await phrase_zone(request, body))
         if values.get("kind") in AUTOMATIC_KINDS:
             raise BadBody("an automatic kind cannot be logged by hand")
     except BadBody as e:
@@ -971,7 +987,7 @@ async def create_activity(request: Request, company_id: str, body: dict[str, Any
 @takes(models.ActivityBody)
 async def update_activity(request: Request, activity_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, ACTIVITY_FIELDS)
+        values = clean(body, ACTIVITY_FIELDS, await phrase_zone(request, body))
         if values.get("kind") in AUTOMATIC_KINDS:
             raise BadBody("an entry cannot be made automatic")
     except BadBody as e:
@@ -1083,7 +1099,8 @@ async def list_tasks(
     cursor: int = Query(0, ge=0),
 ) -> JSONResponse:
     try:
-        due_before = iso_date(due_before) if due_before else None
+        zone = await phrase_zone(request, {"due_before": due_before})
+        due_before = iso_date(due_before, zone=zone) if due_before else None
     except BadBody as e:
         return failed(request, "read_due_before", e)
     where = ["1 = 1"]
@@ -1106,7 +1123,7 @@ async def list_tasks(
 @takes(models.TaskBody)
 async def create_task(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, TASK_FIELDS)
+        values = clean(body, TASK_FIELDS, await phrase_zone(request, body))
         if not values.get("title"):
             raise BadBody("title is required")
     except BadBody as e:
@@ -1136,7 +1153,7 @@ async def create_task(request: Request, body: dict[str, Any]) -> JSONResponse:
 @takes(models.TaskBody)
 async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, TASK_FIELDS)
+        values = clean(body, TASK_FIELDS, await phrase_zone(request, body))
     except BadBody as e:
         return failed(request, "read_task", e)
 
@@ -2055,7 +2072,7 @@ async def list_deals(
 @takes(contract.DealBody)
 async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, DEAL_FIELDS)
+        values = clean(body, DEAL_FIELDS, await phrase_zone(request, body))
         services = id_list(body, "service_ids") or []
         if not values.get("company_id"):
             raise BadBody("company_id is required")
@@ -2117,7 +2134,7 @@ async def get_deal(request: Request, deal_id: str) -> JSONResponse:
 @takes(contract.DealBody)
 async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, DEAL_FIELDS)
+        values = clean(body, DEAL_FIELDS, await phrase_zone(request, body))
         services = id_list(body, "service_ids")
     except BadBody as e:
         return failed(request, "read_deal", e)
@@ -2303,7 +2320,7 @@ async def list_agreements(
 @takes(contract.AgreementBody)
 async def create_agreement(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, AGREEMENT_FIELDS)
+        values = clean(body, AGREEMENT_FIELDS, await phrase_zone(request, body))
         services = id_list(body, "service_ids") or []
         if not values.get("company_id") or not values.get("type"):
             raise BadBody("company_id and type are required")
@@ -2366,7 +2383,7 @@ async def get_agreement(request: Request, agreement_id: str) -> JSONResponse:
 @takes(contract.AgreementBody)
 async def update_agreement(request: Request, agreement_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, AGREEMENT_FIELDS)
+        values = clean(body, AGREEMENT_FIELDS, await phrase_zone(request, body))
         services = id_list(body, "service_ids")
     except BadBody as e:
         return failed(request, "read_agreement", e)
@@ -2437,7 +2454,17 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
 # agreement's term, and the timeline says who approved it. See specs/024-renewal-policy/spec.md.
 @app.post("/api/v1/agreements/{agreement_id}/renewal", response_model=contract.AgreementOut)
 @action(WRITE)
-async def approve_renewal(request: Request, agreement_id: str) -> JSONResponse:
+@takes(contract.RenewalBody)
+async def approve_renewal(request: Request, agreement_id: str, body: dict[str, Any]) -> JSONResponse:
+    # The approval names the end date it is for, so that it is given once: a second click, or a second
+    # person acting on the same alert, names a date that the agreement no longer has.
+    try:
+        seen = body.get("end_date")
+        if not isinstance(seen, str) or not seen.strip():
+            raise BadBody("end_date is required: the end date that the approval is for")
+        seen = iso_date(seen.strip())
+    except BadBody as e:
+        return failed(request, "read_renewal", e)
     database = db(request)
     try:
         found = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(agreement_id).first()
@@ -2448,6 +2475,8 @@ async def approve_renewal(request: Request, agreement_id: str) -> JSONResponse:
     renewable = found["status"] == "ACTIVE" and found["renewal_policy"] == "APPROVAL"
     if not (renewable and found["end_date"] and found["term_months"]):
         return error(request, 409)  # only an active agreement that renews on approval, with its end and its term
+    if found["end_date"] != seen:
+        return error(request, 409)  # the approval is for another end date: this term was already decided
 
     try:
         end_date = add_months(str(found["end_date"]), int(found["term_months"]))
@@ -2461,19 +2490,27 @@ async def approve_renewal(request: Request, agreement_id: str) -> JSONResponse:
             "body": change,
             "created_by": request.state.identity["id"],
         }
+        # Both writes hold only while the agreement still ends on the date that was read, so that two
+        # approvals at the same moment add one term and one entry.
+        still = "EXISTS (SELECT 1 FROM agreement WHERE id = ? AND end_date = ?)"
+        marks = ", ".join("?" * len(entry))
         statements = [
-            insert(database, "activity", entry),
-            update(database, "agreement", {"end_date": end_date}, agreement_id),
+            database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {still}").bind(*entry.values(), agreement_id, seen),
+            database.prepare(f"UPDATE agreement SET end_date = ?, updated_at = {NOW} WHERE id = ? AND end_date = ? RETURNING id").bind(
+                end_date, agreement_id, seen
+            ),
             # The task that the alert made is done: the renewal it asked for was decided.
             database.prepare(
                 f"UPDATE task SET status = 'DONE', completed_at = {NOW} WHERE agreement_id = ? AND status = 'OPEN'"
                 " AND title LIKE 'Renewal:%'"
             ).bind(agreement_id),
         ]
-        await database.batch(statements)
+        results = await database.batch(statements)
         row = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(agreement_id).first()
     except Exception as e:
         return failed(request, "approve_renewal", e)
+    if not results[1]["results"]:
+        return error(request, 409)  # another approval got there first
     return JSONResponse(agreement_out(row))
 
 
@@ -2986,7 +3023,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         facts = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
         text = ai.material(company, facts["results"])
     criteria, services, thresholds = await load_rubric(database)
-    in_use = [criterion for criterion in criteria if criterion["active"]]
+    in_use = scoring_in_use(criteria, services)
     # A measured criterion is answered by code from its fact, and no model is asked it: a model that
     # reads text cannot measure. With no such fact it stays unknown.
     asked = [criterion for criterion in in_use if not measured(criterion)]

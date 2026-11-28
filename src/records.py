@@ -165,11 +165,8 @@ def fuzzy_moment(text: str, now: datetime) -> datetime | None:
     return None
 
 
-def parse_moment(text: str, now: datetime | None = None) -> datetime:
-    """The date or date and time the text names. Raises BadBody when it is not understood.
-
-    now is the moment a fuzzy phrase is counted from: the current time in UTC unless a test gives one.
-    """
+def fixed_moment(text: str) -> datetime | None:
+    """The date or date and time that the text states outright, or None when it is a phrase or nothing."""
     try:
         return datetime.fromisoformat(text)
     except ValueError:
@@ -180,21 +177,45 @@ def parse_moment(text: str, now: datetime | None = None) -> datetime:
                 return datetime.strptime(text, date_format + time_format)
             except ValueError:
                 pass
-    moment = fuzzy_moment(text, now or datetime.now(UTC).replace(tzinfo=None))
+    return None
+
+
+def is_phrase(text: object) -> bool:
+    """Whether the text is a date phrase such as "tomorrow": one that is counted from today."""
+    return isinstance(text, str) and bool(text.strip()) and fixed_moment(text.strip()) is None
+
+
+def parse_moment(text: str, now: datetime | None = None, zone: str | None = None) -> datetime:
+    """The date or date and time the text names. Raises BadBody when it is not understood.
+
+    A phrase such as "tomorrow" is counted from now in the time zone (a name such as America/New_York),
+    and its answer is a moment in that zone: a person means their own day, and at 8 pm in Atlanta it
+    is already the next day in UTC. With no zone, or an unknown one, it is counted in UTC. now is the
+    local moment a phrase is counted from, unless a test gives one.
+    """
+    moment = fixed_moment(text)
     if moment:
         return moment
+    local: ZoneInfo | None = None
+    try:
+        local = ZoneInfo(zone) if zone else None
+    except Exception:  # an unknown name; the zone data itself comes from the tzdata package
+        pass
+    moment = fuzzy_moment(text, now or datetime.now(local or UTC).replace(tzinfo=None))
+    if moment:
+        return moment.replace(tzinfo=local) if local else moment
     raise BadBody("a date is not understood")  # the text itself is not logged: it is the caller's data
 
 
-def iso_date(text: str, now: datetime | None = None) -> str:
+def iso_date(text: str, now: datetime | None = None, zone: str | None = None) -> str:
     """The date as YYYY-MM-DD. Raises BadBody when the text is not understood."""
-    return parse_moment(text, now).date().isoformat()
+    return parse_moment(text, now, zone).date().isoformat()
 
 
-def iso_timestamp(text: str, now: datetime | None = None) -> str:
+def iso_timestamp(text: str, now: datetime | None = None, zone: str | None = None) -> str:
     """The moment as YYYY-MM-DDTHH:MM:SSZ in UTC. A time with no zone is taken as UTC. Raises BadBody
     when the text is not understood."""
-    moment = parse_moment(text, now)
+    moment = parse_moment(text, now, zone)
     if moment.tzinfo:
         moment = moment.astimezone(UTC)
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -215,19 +236,20 @@ def local_date(zone: str | None, now: datetime | None = None) -> tuple[str, str]
     return moment.astimezone(UTC).date().isoformat(), "UTC"
 
 
-def iso(column: str, text: str) -> str:
+def iso(column: str, text: str, zone: str | None = None) -> str:
     """The text in the stored form of the column. In the data model every date column is named
     *_date and every moment column *_at, so the name decides, for every table."""
     if column.endswith("_date"):
-        return iso_date(text)
+        return iso_date(text, zone=zone)
     if column.endswith("_at"):
-        return iso_timestamp(text)
+        return iso_timestamp(text, zone=zone)
     return text
 
 
-def clean(body: Values, fields: dict[str, type]) -> Values:
+def clean(body: Values, fields: dict[str, type], zone: str | None = None) -> Values:
     """The writable keys of a request body. Unknown keys are dropped, a blank string becomes None, and
-    a date is put in ISO 8601 form. Raises BadBody for a wrong type or a date that is not understood."""
+    a date is put in ISO 8601 form. Raises BadBody for a wrong type or a date that is not understood.
+    zone is the time zone that a date phrase is counted in; see parse_moment."""
     values: Values = {}
     for key, kind in fields.items():
         if key not in body:
@@ -236,7 +258,7 @@ def clean(body: Values, fields: dict[str, type]) -> Values:
         if isinstance(value, str) and kind is str:
             value = value.strip() or None
             if value:
-                value = iso(key, value)
+                value = iso(key, value, zone)
         elif kind is bool and value in (True, False):  # also accepts 0 and 1
             value = int(value)
         elif value is not None and (type(value) is not kind or kind is bool):
@@ -332,7 +354,8 @@ def derive_domain(website: str | None, shared: str = SHARED_HOSTS) -> str | None
         host = urlsplit(text if "//" in text else f"//{text}").hostname
     except ValueError:
         return None
-    host = (host or "").removeprefix("www.")
+    # A name may be written with a dot at its end (acme.com.). It is the same site.
+    host = (host or "").rstrip(".").removeprefix("www.")
     for name in shared.lower().split(","):
         if name.strip() and (host == name.strip() or host.endswith("." + name.strip())):
             return None
