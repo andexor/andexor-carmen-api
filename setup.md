@@ -81,10 +81,3 @@ A local run has no Cloudflare Access in front of it. To act as a user, create `.
 > `DEV_USER_EMAIL=<your email>`
 
 Then run `./run.sh`. The first user in the local database is an `ADMIN`, and every later one is a `READER`. Never put `DEV_USER_EMAIL` in `wrangler.jsonc`.
-
-## PlantUML
-
-Only needed to draw diagrams in `doc/uml`. It needs Java.
-
-> Run `install-plantuml.sh`<br/>
-> Run `plantuml.sh`
