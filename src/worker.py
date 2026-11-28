@@ -5,11 +5,12 @@
 """Andexor Carmen API: the Worker entry point. The application is in app.py, which imports nothing
 from the Workers runtime at load time, so the unit tests can import it."""
 
+import json
 from typing import Any
 
 from workers import asgi
 
-from app import add_facts, app, create_lead, machine_call, process_import, process_proposals, process_run, run_scheduler
+from app import add_facts, app, create_lead, logger, machine_call, process_import, process_proposals, process_run, run_scheduler
 
 
 def field(body: Any, name: str) -> Any:
@@ -45,7 +46,11 @@ class Default(asgi.entrypoint(app)):
                 await process_import(env, str(import_id))
             elif agreement_id:
                 await process_proposals(env, str(agreement_id), field(message.body, "real") is True, field(message.body, "fresh") is True)
-            elif not await process_run(env, str(message.body["run_id"])):
+            elif not (run_id := field(message.body, "run_id")):
+                # Only Carmen's own code sends a message, so this is a mistake in a sender. It is said
+                # once and the message is dropped: delivering it again would change nothing.
+                logger.error(json.dumps({"event": "carmen_queue_message_unknown", "why": "no import_id, proposal_agreement_id, or run_id"}))
+            elif not await process_run(env, str(run_id)):
                 message.retry()  # the failure could not be recorded: on the next delivery the run is marked interrupted
                 continue
             message.ack()

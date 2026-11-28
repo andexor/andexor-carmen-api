@@ -13,7 +13,7 @@ See specs/032-openapi-models/spec.md.
 from collections.abc import Callable
 from typing import Any, Generic, TypeVar
 
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, Field, RootModel
 
 import models
 from models import Row
@@ -367,6 +367,12 @@ class DealBody(models.DealBody):
 
 class AgreementBody(models.AgreementBody):
     service_ids: list[str] | None = None
+
+
+class RenewalBody(BaseModel):
+    """An approval of one more term. It names the end date it is for, so that it is given only once."""
+
+    end_date: str = Field(description="The agreement's end date as the caller saw it. A date, ISO 8601")
 
 
 class StartRunsBody(BaseModel):

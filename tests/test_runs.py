@@ -7,11 +7,14 @@ Also for the record that a rescoring is waiting, for the start of a proposals jo
 Run with ./unit-test.sh."""
 
 import asyncio
+import types
+import importlib
 import pathlib
 import sys
 import unittest
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -72,6 +75,44 @@ class RunHandlerTest(unittest.TestCase):
         # Only the waiting run is failed, by its own id. The research run is not touched.
         self.assertEqual(len(database.sql), 1)
         self.assertIn("status = 'QUEUED' AND id = ?", database.sql[0])
+
+
+class QueueMessageTest(unittest.TestCase):
+    """The queue handler tells its three kinds of message apart, and does not raise for a fourth."""
+
+    def handle(self, body: dict[str, Any], handled: bool = True) -> tuple[list[str], list[str]]:
+        # The module workers exists only inside a Worker, so a stand-in is given for the import.
+        runtime = types.ModuleType("workers")
+
+        def entrypoint(_: object) -> type:
+            return object
+
+        setattr(runtime, "asgi", SimpleNamespace(entrypoint=entrypoint))
+        with mock.patch.dict(sys.modules, {"workers": runtime}):
+            worker = importlib.import_module("worker")
+        calls: list[str] = []
+        done: list[str] = []
+
+        async def run(_: object, run_id: str) -> bool:
+            calls.append(run_id)
+            return handled
+
+        message = SimpleNamespace(body=body, ack=lambda: done.append("ack"), retry=lambda: done.append("retry"))
+        entry = worker.Default()
+        entry.env = SimpleNamespace()
+        with mock.patch.object(worker, "process_run", run):
+            asyncio.run(entry.queue(SimpleNamespace(messages=[message])))
+        return calls, done
+
+    def test_a_message_with_a_run_is_handled_and_acknowledged(self):
+        self.assertEqual(self.handle({"run_id": "r1"}), (["r1"], ["ack"]))
+
+    def test_a_run_whose_failure_could_not_be_recorded_is_given_back(self):
+        self.assertEqual(self.handle({"run_id": "r1"}, handled=False), (["r1"], ["retry"]))
+
+    def test_a_message_with_no_id_is_dropped_and_nothing_is_raised(self):
+        for body in ({}, {"run_id": None}, {"run_id": ""}, {"something": "else"}):
+            self.assertEqual(self.handle(body), ([], ["ack"]), body)
 
 
 if __name__ == "__main__":

@@ -168,7 +168,11 @@ expect 201 '"due_date":"2026-12-01"' -X POST "${JSON[@]}" \
 TASK=$(jq -r '.id' "${BODY}")
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"due_date":"13/45/2026"}' "${BASE}/tasks/${TASK}"
 # A fuzzy date is translated. This also proves that the date library runs in the Worker.
-expect 200 "\"due_date\":\"$(date -u -d tomorrow +%F)\"" -X PATCH "${JSON[@]}" -d '{"due_date":"tomorrow"}' "${BASE}/tasks/${TASK}"
+# A date phrase is counted in the time zone of the setting digest.time_zone, not in UTC
+# (specs/049-audit-fixes-22-26/spec.md).
+expect 200 '"key":"digest.time_zone"' "${BASE}/settings"
+ZONE=$(jq -r '.items[] | select(.key == "digest.time_zone") | .value' "${BODY}")
+expect 200 "\"due_date\":\"$(TZ="${ZONE:-UTC}" date -d tomorrow +%F)\"" -X PATCH "${JSON[@]}" -d '{"due_date":"tomorrow"}' "${BASE}/tasks/${TASK}"
 expect 200 '"title":"Smoke task"' "${BASE}/companies/${ID}"
 expect 200 '"completed_at":"2' -X PATCH "${JSON[@]}" -d '{"status":"DONE"}' "${BASE}/tasks/${TASK}"
 expect 200 '"title":"Smoke task"' "${BASE}/tasks?status=DONE&company_id=${ID}"
@@ -280,7 +284,7 @@ expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" \
 expect 200 '"status":"ACTIVE"' -X PATCH "${JSON[@]}" \
     -d '{"status":"ACTIVE","renewal_policy":"AUTO_RENEW","end_basis":"SIGNED_CONTRACT"}' "${BASE}/agreements/${AGREEMENT}"
 # Only an agreement that renews on approval can have its renewal approved.
-expect 409 '"error":"CONFLICT"' -X POST "${BASE}/agreements/${AGREEMENT}/renewal"
+expect 409 '"error":"CONFLICT"' -X POST "${JSON[@]}" -d '{"end_date":"2030-01-01"}' "${BASE}/agreements/${AGREEMENT}/renewal"
 expect 200 '"title":"Smoke MSA"' "${BASE}/agreements?company_id=${ID}&status=ACTIVE"
 printf 'smoke document\n' > "${FILE}"
 expect 201 '"size_bytes":15' -X POST -H "Content-Type: text/plain" --data-binary "@${FILE}" \
@@ -529,7 +533,7 @@ expect 200 '"provider":"STUB"' "${BASE}/companies/${SCO}/runs"
 expect 200 '"scored_at":"2' "${BASE}/companies/${SCO}/proposals"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-00000000dead/proposals"
 expect 404 '"error":"NOT_FOUND"' -X POST "${BASE}/agreements/00000000-0000-4000-8000-00000000dead/proposals"
-expect 409 '"error":"CONFLICT"' -X POST "${BASE}/agreements/${ENDED}/renewal"
+expect 409 '"error":"CONFLICT"' -X POST "${JSON[@]}" -d '{"end_date":"2030-01-01"}' "${BASE}/agreements/${ENDED}/renewal"
 expect 200 "It ended on" "${BASE}/companies/${SCO}/activities?kind=SYSTEM"
 expect 200 "\"subject\":\"PREV: Renewal: Renewing ${STAG} ends" "${BASE}/notifications?kind=RENEWAL_ALERT&agreement_id=${RENEWING}"
 expect 200 '"status":"STUBBED"' "${BASE}/notifications?kind=RENEWAL_ALERT&agreement_id=${RENEWING}"
@@ -548,7 +552,15 @@ expect 200 '"checks":1' "${BASE}/companies/${UPCO}/uptime"
 expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"name\":\"Uptime by hand ${STAG}\",\"website\":\"https://www.hand-${STAG}.example\"}" "${BASE}/companies"
 expect 200 '"checks":1' -X POST "${BASE}/companies/$(jq -r '.id' "${BODY}")/uptime"
 # Approving the renewal moves the end date forward by the term, records it, and closes the task.
-expect 200 '"status":"ACTIVE"' -X POST "${BASE}/agreements/${RENEWING}/renewal"
+# The approval names the end date it is for. One with no date is refused, and so is a second one
+# for the same date: the agreement no longer ends then, so no second term is added.
+expect 200 '"renewal_policy":"APPROVAL"' "${BASE}/agreements/${RENEWING}"
+ENDS=$(jq -r '.end_date' "${BODY}")
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{}' "${BASE}/agreements/${RENEWING}/renewal"
+expect 200 '"status":"ACTIVE"' -X POST "${JSON[@]}" -d "{\"end_date\":\"${ENDS}\"}" "${BASE}/agreements/${RENEWING}/renewal"
+RENEWED=$(jq -r '.end_date' "${BODY}")
+expect 409 '"error":"CONFLICT"' -X POST "${JSON[@]}" -d "{\"end_date\":\"${ENDS}\"}" "${BASE}/agreements/${RENEWING}/renewal"
+expect 200 "\"end_date\":\"${RENEWED}\"" "${BASE}/agreements/${RENEWING}"
 if [[ "$(jq -r '.end_date' "${BODY}")" < "$(date -u -d '+5 months' +%F)" ]]; then
     echo "FAILED: the end date should be about six months later: $(cat "${BODY}")"
     exit 1
