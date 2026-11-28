@@ -79,6 +79,7 @@ from records import (
     SHARED_HOSTS,
     derive_domain,
     is_phrase,
+    LINKS,
     primary_change,
     describe_change,
     download_header,
@@ -658,10 +659,10 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
 
     # Every edit is recorded: the Worker log first, then the timeline entry with the change, in one transaction.
     edits = {column: value for column, value in changed.items() if column != "stage"}
-    statements = audit(request, company_label(current), company_id, current, edits) if edits else []
+    statements = await audit(request, company_label(current), company_id, current, edits) if edits else []
     statements.append(update(db(request), "company", values, company_id))
     if "stage" in changed:
-        moved = f"Stage changed from {current['stage']} to {changed['stage']}"
+        moved = f"The stage of {company_label(current)} has changed from {current['stage']} to {changed['stage']}."
         log_change(request, moved, company_id)
         entry = {
             "id": str(uuid.uuid4()),
@@ -682,7 +683,7 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
 
 
 def company_label(company: Row) -> str:
-    return f"Company {company['name'] or company['domain'] or company['id']}"
+    return f"the company {company['name'] or company['domain'] or company['id']}"
 
 
 @app.delete("/api/v1/companies/{company_id}", status_code=204)
@@ -723,7 +724,8 @@ async def set_archived(request: Request, company_id: str, archive: bool) -> JSON
 
     sql = f"UPDATE company SET archived_at = {NOW if archive else 'NULL'}, updated_at = {NOW} WHERE id = ? RETURNING *"
     try:
-        change = f"{company_label(current)} {'archived' if archive else 'unarchived'}"
+        label = company_label(current)
+        change = f"{label[:1].upper()}{label[1:]} has been {'archived' if archive else 'taken out of the archive'}."
         log_change(request, change, company_id)
         entry = {
             "id": str(uuid.uuid4()),
@@ -870,7 +872,7 @@ async def update_contact(request: Request, contact_id: str, body: dict[str, Any]
     # The primary mark gets its own sentence, which names both contacts; the other fields are recorded as always.
     other = {column: value for column, value in changed.items() if column != "is_primary"}
     if other:
-        statements = audit(request, contact_label(current), company_id, current, other) + statements
+        statements = await audit(request, contact_label(current), company_id, current, other) + statements
     if before:
         after = {**current, **changed}
         this = after["name"] or after["email"]
@@ -886,7 +888,7 @@ async def update_contact(request: Request, contact_id: str, body: dict[str, Any]
 
 
 def contact_label(contact: Row) -> str:
-    return f"Contact {contact['name'] or contact['email']}"
+    return f"the contact {contact['name'] or contact['email']}"
 
 
 @app.delete("/api/v1/contacts/{contact_id}", status_code=204)
@@ -901,7 +903,7 @@ async def delete_contact(request: Request, contact_id: str) -> Response:
 
     try:
         statements = [
-            *audit(request, contact_label(current), current["company_id"], held(current, CONTACT_FIELDS), None),
+            *await audit(request, contact_label(current), current["company_id"], held(current, CONTACT_FIELDS), None),
             db(request).prepare("DELETE FROM contact WHERE id = ?").bind(contact_id),
         ]
         await db(request).batch(statements)
@@ -1017,7 +1019,7 @@ async def update_activity(request: Request, activity_id: str, body: dict[str, An
         return JSONResponse(current)
     try:
         statements = [
-            *audit(request, f"{current['kind']} entry", current["company_id"], current, changed),
+            *await audit(request, f"the {current['kind'].lower().replace('_', ' ')} entry", current["company_id"], current, changed),
             update(db(request), "activity", changed, activity_id, stamp=False),
         ]
         results = await db(request).batch(statements)
@@ -1045,7 +1047,7 @@ async def delete_activity(request: Request, activity_id: str) -> Response:
 
     try:
         statements = [
-            *audit(request, f"{current['kind']} entry", current["company_id"], held(current, ACTIVITY_FIELDS), None),
+            *await audit(request, f"the {current['kind'].lower().replace('_', ' ')} entry", current["company_id"], held(current, ACTIVITY_FIELDS), None),
             db(request).prepare("DELETE FROM activity WHERE id = ?").bind(activity_id),
         ]
         await db(request).batch(statements)
@@ -1190,7 +1192,7 @@ async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> J
     try:
         # A task with no company has no timeline to write to: the Worker log is then its only record.
         statements = [
-            *audit(request, f"Task {current['title']}", current["company_id"], current, changed),
+            *await audit(request, f"the task {current['title']}", current["company_id"], current, changed),
             update(db(request), "task", values, task_id, stamp=False),
         ]
         results = await db(request).batch(statements)
@@ -1215,7 +1217,7 @@ async def delete_task(request: Request, task_id: str) -> Response:
 
     try:
         statements = [
-            *audit(request, f"Task {current['title']}", current["company_id"], held(current, TASK_FIELDS), None),
+            *await audit(request, f"the task {current['title']}", current["company_id"], held(current, TASK_FIELDS), None),
             db(request).prepare("DELETE FROM task WHERE id = ?").bind(task_id),
         ]
         await db(request).batch(statements)
@@ -1308,9 +1310,9 @@ def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
     if notable(company, scores):
 
         def moved(key: str) -> str:
-            return f"{company.get(key) if company.get(key) is not None else 'none'} to {scores[key] if scores[key] is not None else 'none'}"
+            return f"from {company.get(key) if company.get(key) is not None else 'nothing'} to {scores[key] if scores[key] is not None else 'nothing'}"
 
-        change = f"Fit {moved('fit_score')}, Need {moved('need_score')}, recommendation {moved('recommendation')}"
+        change = f"The scores have changed: Fit {moved('fit_score')}, Need {moved('need_score')}, and the recommendation {moved('recommendation')}."
         log_change(request, change, company_id)
         entry = {
             "id": str(uuid.uuid4()),
@@ -1491,7 +1493,7 @@ async def update_service(request: Request, service_id: str, body: dict[str, Any]
         return JSONResponse(current)
     rescore = "offered" in changed or "active" in changed
     try:
-        audit(request, f"Service {current['name']}", None, current, changed)  # no company: the Worker log only
+        await audit(request, f"the service {current['name']}", None, current, changed)  # no company: the Worker log only
         statements = [update(db(request), "service", changed, service_id, stamp=False)]
         results = await db(request).batch(statements + ([rescore_mark(db(request))] if rescore else []))
         row = results[0]["results"][0]
@@ -1600,7 +1602,7 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
         return JSONResponse(current)
     rescore = bool(SCORING_COLUMNS & set(changed))
     try:
-        audit(request, f"Rubric question {current['prompt']}", None, current, changed)  # no company: the Worker log only
+        await audit(request, f"the rubric question {current['prompt']}", None, current, changed)  # no company: the Worker log only
         statements = [update(db(request), "rubric_criterion", changed, criterion_id, stamp=False)]
         results = await db(request).batch(statements + ([rescore_mark(db(request))] if rescore else []))
         row = results[0]["results"][0]
@@ -1706,7 +1708,7 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
 
         try:
             # A changed or cleared answer is recorded first. The answers and their scores are one transaction.
-            record = audit(request, "Answers", company_id, before, after) if after else []
+            record = await audit(request, "the answers", company_id, before, after, answer_subject()) if after else []
             await database.batch(record + statements + score_writes(request, company, scores))
         except Exception as e:
             if attempt + 1 < SCORE_TRIES and await score_moved(database, company):
@@ -1737,16 +1739,25 @@ def fact_fields(entry: object) -> Values:
     return clean(fact, FACT_FIELDS)
 
 
-def log_change(request: Request, change: str, company_id: str | None) -> None:
-    """Write a change to the Worker log. Called before the change, and its timeline entry, are sent to the database."""
+def log_change(request: Request, change: str, company_id: str | None, detail: Values | None = None) -> None:
+    """Write a change to the Worker log. Called before the change, and its timeline entry, are sent to the database.
+
+    detail holds the stored values as they are (ids, cents), which the sentence shows in words.
+    """
     record = {
         "event": "carmen_audit",
         "change": change,
         "company_id": company_id,
         "by": request.state.identity["id"],
         "request_id": request.state.request_id,
+        **(detail or {}),
     }
-    logger.info(json.dumps(record))
+    logger.info(json.dumps(record, default=str))
+
+
+def answer_subject(model: str | None = None) -> Callable[[str], str]:
+    """The start of the sentence for a changed answer: it names the question, and the run that replaced the answer."""
+    return lambda prompt: f'With the run by {model}, the answer to "{prompt}"' if model else f'The answer to "{prompt}"'
 
 
 def held(row: Row, fields: dict[str, type]) -> Row:
@@ -1754,20 +1765,57 @@ def held(row: Row, fields: dict[str, type]) -> Row:
     return {column: row[column] for column in fields if row.get(column) is not None}
 
 
-def audit(request: Request, what: str, company_id: str | None, before: Row, after: Values | None) -> list[Any]:
+async def link_names(request: Request, before: Values, after: Values | None) -> dict[str, str]:
+    """The names of the records that a change points to, by id, so a sentence shows a name and not an id.
+
+    One read, and only when a link is part of the change. It never raises: a name that cannot be
+    read is shown as a record with no name, and the ids are in the Worker log.
+    """
+    wanted: dict[tuple[str, str], set[str]] = {}
+    for column in after if after is not None else before:
+        if column in LINKS:
+            for values in (before.get(column), (after or {}).get(column)):
+                ids = cast(list[Any], values) if isinstance(values, list) else [values]
+                wanted.setdefault(LINKS[column], set()).update(str(one) for one in ids if one)
+    wanted = {link: ids for link, ids in wanted.items() if ids}
+    if not wanted:
+        return {}
+    database = db(request)
+    try:
+        statements = [
+            database.prepare(f"SELECT id, {name} AS name FROM {table} WHERE id IN ({', '.join('?' * len(ids))})").bind(*ids)
+            for (table, name), ids in wanted.items()
+        ]
+        results = await database.batch(statements)
+        return {row["id"]: row["name"] for result in results for row in result["results"] if row["name"]}
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_step_failed", "step": "read_link_names", "error": str(e)}))
+        return {}
+
+
+async def audit(
+    request: Request,
+    what: str,
+    company_id: str | None,
+    before: Row,
+    after: Values | None,
+    subject: Callable[[str], str] | None = None,
+) -> list[Any]:
     """Record an edit (after is the new values) or a delete (after is None) before it is carried out.
 
     The order is fixed: first a line in the Worker log, written here and now; then the timeline entry
     and the change itself, sent together. This returns the statement that adds the permanent SYSTEM
-    entry, holding the old values, to the company's timeline. The caller puts that statement first in
-    the same transaction as the change, so the change cannot happen without its record.
+    entry, plain sentences that hold the old values (specs/050-plain-change-entries/spec.md), to the
+    company's timeline. The caller puts that statement first in the same transaction as the change,
+    so the change cannot happen without its record.
 
     The result is a list of statements. It is empty when there is no company (a service, a rubric
     question, a task with no company): the timeline belongs to a company, so the Worker log is the
     only record of such a change.
     """
-    body = describe_change(what, before, after)
-    log_change(request, body, company_id)
+    body = describe_change(what, before, after, await link_names(request, before, after), subject)
+    old = before if after is None else {column: before.get(column) for column in after}
+    log_change(request, body, company_id, {"before": old, "after": after})
     if company_id is None:
         return []
     entry = {
@@ -1902,7 +1950,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
     try:
         # The record of the old values is written first, in the same transaction as the edit.
         statements = [
-            *audit(request, f"Fact {current['key']}", current["company_id"], current, changed),
+            *await audit(request, f"the fact {current['key']}", current["company_id"], current, changed),
             update(db(request), "enrichment_fact", changed, fact_id, stamp=False),
         ]
         results = await db(request).batch(statements)
@@ -1927,7 +1975,7 @@ async def delete_fact(request: Request, fact_id: str) -> Response:
         # The record of what is deleted is written first, in the same transaction as the delete.
         kept = {column: value for column, value in current.items() if column not in ("company_id", "key")}
         statements = [
-            *audit(request, f"Fact {current['key']}", current["company_id"], kept, None),
+            *await audit(request, f"the fact {current['key']}", current["company_id"], kept, None),
             db(request).prepare("DELETE FROM enrichment_fact WHERE id = ?").bind(fact_id),
         ]
         await db(request).batch(statements)
@@ -2099,7 +2147,7 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
         # The first deal means the company is in conversation. The change is on the timeline.
         sql = f"UPDATE company SET stage = 'PROSPECT', updated_at = {NOW} WHERE id = ? AND stage = 'LEAD'"
         statements.append(database.prepare(sql).bind(company_id))
-        moved = "Stage changed from LEAD to PROSPECT: a deal was created"
+        moved = "The stage of this company has changed from LEAD to PROSPECT, because a deal was created."
         log_change(request, moved, company_id)
         entry = {
             "id": str(uuid.uuid4()),
@@ -2169,9 +2217,9 @@ async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> J
     try:
         if edits:
             # The record of the old values comes first, in the same transaction as the edit.
-            statements += audit(request, f"Deal {current['name']}", current["company_id"], current, edits)
+            statements += await audit(request, f"the deal {current['name']}", current["company_id"], current, edits)
         if "stage" in changed:
-            moved = f"Deal {current['name']}: stage changed from {current['stage']} to {changed['stage']}"
+            moved = f"The stage of the deal {current['name']} has changed from {current['stage']} to {changed['stage']}."
             log_change(request, moved, current["company_id"])  # the Worker log first, then the timeline
             entry = {
                 "id": str(uuid.uuid4()),
@@ -2217,7 +2265,7 @@ async def delete_deal(request: Request, deal_id: str) -> Response:
     try:
         # The record of what is deleted comes first, in the same transaction as the delete.
         statements = [
-            *audit(request, f"Deal {current['name']}", current["company_id"], was, None),
+            *await audit(request, f"the deal {current['name']}", current["company_id"], was, None),
             database.prepare("DELETE FROM deal WHERE id = ?").bind(deal_id),
         ]
         await database.batch(statements)
@@ -2245,7 +2293,7 @@ def agreement_out(row: Row) -> Row:
 
 
 def agreement_label(agreement: Row) -> str:
-    return f"Agreement {agreement['title'] or agreement['type']}"
+    return f"the agreement {agreement['title'] or agreement['type']}"
 
 
 def agreement_services(database: Any, agreement_id: str, service_ids: list[str]) -> list[Any]:
@@ -2265,7 +2313,7 @@ async def link_outside(database: Any, values: Values, company_id: str) -> str | 
 
 def company_stage_move(request: Request, company_id: str, old: str, new: str, why: str) -> list[Any]:
     """The statements for a stage change that follows from a fact: the Worker log first, then the timeline."""
-    moved = f"Stage changed from {old} to {new}: {why}"
+    moved = f"The stage of this company has changed from {old} to {new}, because {why}."
     log_change(request, moved, company_id)
     entry = {
         "id": str(uuid.uuid4()),
@@ -2429,7 +2477,7 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         edits["service_ids"] = services
     try:
         # The record of the old values comes first, in the same transaction as the edit.
-        statements = audit(request, agreement_label(current), company_id, current, edits)
+        statements = await audit(request, agreement_label(current), company_id, current, edits)
         if changed:
             statements.append(update(database, "agreement", changed, agreement_id))
         if services is not None:
@@ -2480,8 +2528,8 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
 
     try:
         end_date = add_months(str(found["end_date"]), int(found["term_months"]))
-        change = f"{agreement_label(found)}: renewal approved for {found['term_months']} months."
-        change = f"{change} end_date {found['end_date']!r} to {end_date!r}"
+        change = f"The renewal of {agreement_label(found)} has been approved for {found['term_months']} months."
+        change = f"{change} The end date has changed from {found['end_date']} to {end_date}."
         log_change(request, change, found["company_id"])
         entry = {
             "id": str(uuid.uuid4()),
@@ -2538,7 +2586,7 @@ async def delete_agreement(request: Request, agreement_id: str) -> Response:
     was = {**held(current, AGREEMENT_FIELDS), "service_ids": current["service_ids"]}
     try:
         statements = [
-            *audit(request, agreement_label(current), current["company_id"], was, None),
+            *await audit(request, agreement_label(current), current["company_id"], was, None),
             database.prepare("DELETE FROM agreement WHERE id = ?").bind(agreement_id),
         ]
         await database.batch(statements)
@@ -2713,7 +2761,7 @@ async def delete_document(request: Request, document_id: str) -> Response:
     was = {column: row[column] for column in ("content_type", "size_bytes", "sha256", "agreement_id") if row[column] is not None}
     try:
         statements = [
-            *audit(request, f"Document {row['file_name']}", row["company_id"], was, None),
+            *await audit(request, f"the document {row['file_name']}", row["company_id"], was, None),
             database.prepare("DELETE FROM document WHERE id = ?").bind(document_id),
         ]
         await database.batch(statements)
@@ -2822,7 +2870,7 @@ async def update_model(request: Request, model_id: str, body: dict[str, Any]) ->
         return error(request, 400)  # a model can only be moved to a provider that has an adapter
 
     try:
-        audit(request, f"AI model {current['label']}", None, current, changed)  # no company: the Worker log only
+        await audit(request, f"the AI model {current['label']}", None, current, changed)  # no company: the Worker log only
         row = await update(db(request), "ai_model", changed, model_id, stamp=False).first()
     except Exception as e:
         return failed(request, "update_model", e)
@@ -3248,9 +3296,9 @@ async def rate_run(request: Request, run_id: str, body: dict[str, Any]) -> JSONR
         return JSONResponse(current)
 
     try:
-        what = f"{current['kind'].capitalize()} run by {current['model_label']}"
+        what = f"the {current['kind'].lower()} run by {current['model_label']}"
         statements = [
-            *audit(request, what, current["company_id"], current, changed),
+            *await audit(request, what, current["company_id"], current, changed),
             update(database, "ai_run", changed, run_id, stamp=False),
         ]
         await database.batch(statements)
@@ -3299,7 +3347,8 @@ async def decide_facts(request: Request, run_id: str, body: dict[str, Any]) -> J
         if decisions:
             before = {open_facts[fact_id]["key"]: "PROPOSED" for fact_id in decisions}
             after = {open_facts[fact_id]["key"]: decision for fact_id, decision in decisions.items()}
-            statements += audit(request, f"Proposed facts of the run by {run['model_label']}", run["company_id"], before, after)
+            by = run["model_label"]
+            statements += await audit(request, "the proposed facts", run["company_id"], before, after, lambda key: f"The fact {key}, proposed by the run by {by},")
         for fact_id, decision in decisions.items():
             fact = open_facts[fact_id]
             statements.append(database.prepare("UPDATE ai_run_fact SET decision = ? WHERE id = ?").bind(decision, fact_id))
@@ -3363,7 +3412,7 @@ async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
             before = {by_id[key]["prompt"]: value for key, value in old.items() if new.get(key) != value}
             after = {by_id[key]["prompt"]: new.get(key) for key, value in old.items() if new.get(key) != value}
             scores = score(criteria, new, services, thresholds)
-            statements = audit(request, f"Answers, replaced by the run by {run['model_label']}", company_id, before, after) if after else []
+            statements = await audit(request, "the answers", company_id, before, after, answer_subject(run["model_label"])) if after else []
             statements.append(database.prepare("DELETE FROM rubric_answer WHERE company_id = ?").bind(company_id))
             statements += inserts
             statements += score_writes(request, company, scores)
@@ -3967,7 +4016,7 @@ async def end_agreements(env: Any, date: str) -> dict[str, int]:
         status = ENDED_STATUS[agreement["renewal_policy"]]
         counts[status] += 1
         change = describe_change(agreement_label(agreement), {"status": "ACTIVE"}, {"status": status})
-        change = f"{change}. It ended on {agreement['end_date']}"
+        change = f"{change} It ended on {agreement['end_date']}."
         # The record of the change: the Worker log first, then the timeline, in one transaction with the change.
         record = {"event": "carmen_audit", "change": change, "company_id": agreement["company_id"], "by": "scheduler"}
         logger.info(json.dumps(record))
@@ -4275,7 +4324,7 @@ async def start_uptime(request: Request, company_id: str) -> JSONResponse:
         statements: list[Any] = []
         if company["checks"]:
             before: Row = {"checks": company["checks"], "uptime_percent": company["stored"]}
-            statements += audit(request, "Uptime checks", company_id, before, None)
+            statements += await audit(request, "the uptime record", company_id, before, None)
             statements.append(database.prepare("DELETE FROM uptime_check WHERE company_id = ?").bind(company_id))
         statements += uptime_writes(database, {**company, "checks": 0, "ups": 0}, check)
         await database.batch(statements)
@@ -4630,7 +4679,7 @@ async def update_settings(request: Request, body: dict[str, Any]) -> JSONRespons
         try:
             # A setting belongs to no company, so the Worker log is the record of the change. It is written first.
             for key, value in changed.items():
-                audit(request, f"Setting {key}", None, {"value": current[key]}, {"value": value})
+                await audit(request, f"the setting {key}", None, {"value": current[key]}, {"value": value})
             sql = f"UPDATE setting SET value = ?, updated_at = {NOW} WHERE key = ?"
             statements = [database.prepare(sql).bind(value, key) for key, value in changed.items()]
             await database.batch(statements + ([rescore_mark(database)] if rescore else []))

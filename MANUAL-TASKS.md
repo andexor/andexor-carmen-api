@@ -36,6 +36,7 @@ The first user in an empty database becomes the `ADMIN`. Only you are on the Clo
 Nothing to do in Carmen. Decided on 2026-11-27: Andexor Grass Spider (AGS) holds the key and makes the measurement, so Carmen gets no key and no binding. Ed created the key on 2026-11-27 for AGS. See `NOTES.md`, under "Decisions to revisit".
 
 - [ ] Tell Claude when AGS can measure PageSpeed. Carmen's side (the request to AGS) is specified then.
+- [ ] Tell Claude when AGS can use CrUX.
 
 ## Later, in the running app
 

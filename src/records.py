@@ -11,6 +11,7 @@ import calendar
 import importlib
 import re
 from datetime import UTC, date, datetime
+from collections.abc import Callable
 from typing import Any, cast
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
@@ -327,16 +328,80 @@ def fact_value(value: str, value_type: str | None) -> str:
     return value
 
 
-def describe_change(what: str, before: Values, after: Values | None) -> str:
-    """One line for the timeline that keeps what an edit or a delete is about to replace.
+# What a field that names another record points to: its table and the SQL for the name a person knows it by.
+LINKS: dict[str, tuple[str, str]] = {
+    "owner_id": ("app_user", "COALESCE(display_name, 'a user with no name')"),
+    "contact_id": ("contact", "COALESCE(name, email)"),
+    "primary_contact_id": ("contact", "COALESCE(name, email)"),
+    "company_id": ("company", "COALESCE(name, domain)"),
+    "deal_id": ("deal", "name"),
+    "agreement_id": ("agreement", "COALESCE(title, type)"),
+    "parent_agreement_id": ("agreement", "COALESCE(title, type)"),
+    "service_id": ("service", "name"),
+    "service_ids": ("service", "name"),
+}
+SWITCHES = frozenset({"is_primary", "offered", "active", "can_research", "can_score", "web_search"})
 
-    before holds the stored values. after holds the new values of an edit, or None for a delete.
+
+def field_label(column: str) -> str:
+    """A column's name in words: monthly_value_cents is "monthly value", owner_id is "owner"."""
+    if column == "service_ids":
+        return "services"
+    for ending in ("_id", "_cents", "_json"):
+        column = column.removesuffix(ending)
+    return column.replace("_", " ")
+
+
+def shown(column: str, value: Any, names: dict[str, str], currency: str | None = None) -> str:
+    """A stored value as a person reads it: a name for a link, an amount for cents, yes or no for a switch."""
+    if value is None or value == [] or value == "":
+        return "nothing"
+    if isinstance(value, list):
+        return ", ".join(shown(column, one, names) for one in cast(list[Any], value))
+    if column in LINKS:
+        return names.get(str(value), "a record with no name")
+    if column in SWITCHES:
+        return "yes" if value else "no"
+    if column.endswith("_cents") and isinstance(value, int):
+        return f"{value / 100:,.2f} {currency}" if currency else f"{value / 100:,.2f}"
+    text = str(value)
+    if not isinstance(value, str) or column.endswith(("_date", "_at")) or re.fullmatch(r"[A-Z][A-Z0-9_]*", text):
+        return text  # a number, a date, or a code
+    return f'"{text}"'
+
+
+def describe_change(
+    what: str,
+    before: Values,
+    after: Values | None,
+    names: dict[str, str] | None = None,
+    subject: Callable[[str], str] | None = None,
+) -> str:
+    """Plain sentences for the timeline that keep what an edit or a delete is about to replace.
+
+    what names the record with its article ("the deal Acme renewal"). before holds the stored values.
+    after holds the new values of an edit, or None for a delete. names gives the name of each linked
+    record by its id. subject, when given, makes the start of an edit's sentence from the key, for
+    values that are not columns (the answer to a question).
     """
+    names = names or {}
+    currency = (after or {}).get("currency") or before.get("currency")
     if after is None:
-        kept = ", ".join(f"{column} {value!r}" for column, value in before.items() if value is not None)
-        return f"{what} deleted. It held: {kept}"
-    moved = ", ".join(f"{column} {before.get(column)!r} to {value!r}" for column, value in after.items())
-    return f"{what} edited: {moved}"
+        kept = ", ".join(
+            f"{field_label(column)} {shown(column, value, names, currency)}" for column, value in before.items() if value is not None
+        )
+        return f"{what[:1].upper()}{what[1:]} has been deleted. It held: {kept}."
+    sentences: list[str] = []
+    for column, value in after.items():
+        start = subject(column) if subject else f"The {field_label(column)} of {what}"
+        old, new = shown(column, before.get(column), names, currency), shown(column, value, names, currency)
+        if old == "nothing":
+            sentences.append(f"{start} has been set to {new}.")
+        elif new == "nothing":
+            sentences.append(f"{start} has been removed. It was {old}.")
+        else:
+            sentences.append(f"{start} has changed from {old} to {new}.")
+    return " ".join(sentences)
 
 
 # Sites that many businesses share: a page there does not say which business it is. The fallback for
