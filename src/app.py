@@ -1352,23 +1352,31 @@ async def rescore_after(request: Request) -> None:
     found = await db(request).prepare("SELECT value FROM setting WHERE key = ?").bind(RESCORE_AUTO).first()
     if found and found["value"] == "OFF":
         return
+    await queue_rescore(request)
+
+
+async def queue_rescore(request: Request, force: bool = False) -> None:
+    """Put a rescoring on the queue. It never raises: the request for it is stored, so a message
+    that cannot be sent is logged and the scheduler rescores. force: a person asked, so the switch
+    is not looked at (specs/052-recompute-on-queue/spec.md)."""
     try:
-        await request.scope["env"].RUNS.send({"rescore": True})
+        await request.scope["env"].RUNS.send({"rescore": True, "force": force})
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_error", "step": "queue_rescore", "error": type(e).__name__, "description": str(e)}))
 
 
-async def process_rescore(env: Any) -> None:
+async def process_rescore(env: Any, force: bool = False) -> None:
     """The queued rescoring, run by the queue handler. It never raises.
 
     It does nothing when no request waits (an earlier message or the scheduler carried it out) or
-    when the switch is OFF. When it fails the request stays set, so the scheduler rescores.
+    when the switch is OFF, unless a person asked for it (force). When it fails the request stays
+    set, so the scheduler rescores.
     """
     try:
         sql = "SELECT value FROM setting WHERE key = ?"
         mark = await env.DB.prepare(sql).bind(RESCORE).first()
         auto = await env.DB.prepare(sql).bind(RESCORE_AUTO).first()
-        if not (mark and mark["value"]) or (auto and auto["value"] == "OFF"):
+        if not (mark and mark["value"]) or (not force and auto and auto["value"] == "OFF"):
             return
         count = await rescore_all(job_request(env, "rescore"))
         logger.info(json.dumps({"event": "carmen_rescored", "companies": count}))
@@ -1545,14 +1553,20 @@ async def list_rubric(request: Request) -> JSONResponse:
     return JSONResponse({"items": result["results"]})
 
 
-@app.post("/api/v1/rubric/recompute", response_model=contract.Recomputed)
+@app.post("/api/v1/rubric/recompute", response_model=contract.Recomputed, status_code=202)
 @action(WRITE)
 async def recompute_scores(request: Request) -> JSONResponse:
+    # The request is recorded and the rescoring runs on the queue, whatever the switch says: a person
+    # asked (specs/052-recompute-on-queue/spec.md). The answer is how many companies will be rescored.
+    database = db(request)
     try:
-        count = await rescore_all(request)
+        counting = database.prepare("SELECT COUNT(DISTINCT company_id) AS companies FROM rubric_answer")
+        results = await database.batch([rescore_mark(database), counting])
+        count = results[1]["results"][0]["companies"]
     except Exception as e:
-        return failed(request, "rescore", e)
-    return JSONResponse({"companies": count})
+        return failed(request, "request_rescore", e)
+    await queue_rescore(request, force=True)  # never raises
+    return JSONResponse({"companies": count}, status_code=202)
 
 
 @app.post("/api/v1/rubric", response_model=models.RubricCriterion, status_code=201)

@@ -210,7 +210,19 @@ if [[ "$(jq -r '.score_token' "${BODY}")" == "${MARK}" ]]; then
     echo "FAILED: a write of scores should give the company a new mark"
     exit 1
 fi
-expect 200 '"companies":' -X POST "${BASE}/rubric/recompute"
+# The rescoring runs on the queue (specs/051-rescore-on-queue/spec.md): an answer shows the request,
+# and the queue clears it soon after. A recompute is queued too (specs/052-recompute-on-queue/spec.md).
+rescored() {
+    for attempt in $(seq 1 60); do
+        expect 200 '"key":"rescore.requested"' "${BASE}/settings" > /dev/null
+        [[ "$(jq -r '.items[] | select(.key == "rescore.requested") | .value' "${BODY}")" == "" ]] && break
+        sleep 2
+    done
+    expect 200 '"key":"rescore.requested","value":""' "${BASE}/settings" > /dev/null
+    echo "ok: the queue rescored after ${attempt} checks"
+}
+expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
+rescored
 expect 200 '"score_token":"' "${BASE}/companies/${ID}"
 if [[ "$(jq -c '[.fit_score, .need_score, .confidence, .recommendation]' "${BODY}")" != "${SCORED}" ]]; then
     echo "FAILED: after two saves at the same moment the scores do not follow from the answers: ${SCORED} became $(cat "${BODY}")"
@@ -221,7 +233,8 @@ expect 200 '"fit_score":[0-9]' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterio
 expect 400 '"error":"BAD_REQUEST"' -X PUT "${JSON[@]}" -d "$(answer '"PERHAPS"')" "${BASE}/companies/${ID}/answers"
 expect 200 '"fit_score":null' -X PUT "${JSON[@]}" -d "$(answer null)" "${BASE}/companies/${ID}/answers"
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"prompt":"Smoke","config_json":"{not json"}' "${BASE}/rubric"
-expect 200 '"companies":' -X POST "${BASE}/rubric/recompute"
+expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
+rescored
 # A service id is in the form of a page name (specs/035-service-id-form/spec.md). A refusal adds nothing.
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"name":"Smoke","id":"smoke,test"}' "${BASE}/services"
 
@@ -593,17 +606,6 @@ expect 200 "\"value\":\"${ROWS}\"" "${BASE}/settings"
 # The switch is ON for this: an earlier run that stopped halfway may have left it OFF.
 expect 200 '"key":"rescore.auto","value":"ON"' -X PATCH -H 'Content-Type: application/json' -d '{"rescore.auto":"ON"}' "${BASE}/settings"
 MINC=$(jq -r '.items[] | select(.key == "score.min_confidence") | .value' "${BODY}")
-# The rescoring runs on the queue (specs/051-rescore-on-queue/spec.md): the answer shows the request,
-# and the queue clears it soon after.
-rescored() {
-    for attempt in $(seq 1 60); do
-        expect 200 '"key":"rescore.requested"' "${BASE}/settings" > /dev/null
-        [[ "$(jq -r '.items[] | select(.key == "rescore.requested") | .value' "${BODY}")" == "" ]] && break
-        sleep 2
-    done
-    expect 200 '"key":"rescore.requested","value":""' "${BASE}/settings" > /dev/null
-    echo "ok: the queue rescored after ${attempt} checks"
-}
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":$((MINC > 0 ? MINC - 1 : 1))}" "${BASE}/settings"
 rescored
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
@@ -623,6 +625,9 @@ expect 200 '"key":"rescore.requested","value":""' "${BASE}/settings"
 expect 200 '"key":"rescore.auto","value":"OFF"' "${PATCH[@]}" -d '{"rescore.auto":"OFF"}' "${BASE}/settings"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":$((MINC > 0 ? MINC - 1 : 1))}" "${BASE}/settings"
 expect 200 '"rescored":0' -X POST "${BASE}/scheduler/run"
+# A recompute that a person asks for runs all the same, and clears the request.
+expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
+rescored
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
 expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.auto":"MAYBE"}' "${BASE}/settings"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d '{"rescore.auto":"ON"}' "${BASE}/settings"
