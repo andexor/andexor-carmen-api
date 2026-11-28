@@ -47,7 +47,7 @@ class Default(asgi.entrypoint(app)):
             elif agreement_id:
                 await process_proposals(env, str(agreement_id), field(message.body, "real") is True, field(message.body, "fresh") is True)
             elif field(message.body, "rescore") is True:
-                await process_rescore(env)  # never raises; a rescoring that fails is made again by the scheduler
+                await process_rescore(env, field(message.body, "force") is True)  # never raises; a rescoring that fails is made again by the scheduler
             elif not (run_id := field(message.body, "run_id")):
                 # Only Carmen's own code sends a message, so this is a mistake in a sender. It is said
                 # once and the message is dropped: delivering it again would change nothing.

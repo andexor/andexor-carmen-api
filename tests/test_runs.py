@@ -100,8 +100,8 @@ class QueueMessageTest(unittest.TestCase):
         message = SimpleNamespace(body=body, ack=lambda: done.append("ack"), retry=lambda: done.append("retry"))
         entry = worker.Default()
         entry.env = SimpleNamespace()
-        async def rescore(_: object) -> None:
-            calls.append("rescore")
+        async def rescore(_: object, force: bool) -> None:
+            calls.append("forced" if force else "rescore")
 
         with mock.patch.object(worker, "process_run", run), mock.patch.object(worker, "process_rescore", rescore):
             asyncio.run(entry.queue(SimpleNamespace(messages=[message])))
@@ -115,6 +115,7 @@ class QueueMessageTest(unittest.TestCase):
 
     def test_a_message_for_a_rescoring_is_handled_and_acknowledged(self):
         self.assertEqual(self.handle({"rescore": True}), (["rescore"], ["ack"]))
+        self.assertEqual(self.handle({"rescore": True, "force": True}), (["forced"], ["ack"]))
 
     def test_a_message_with_no_id_is_dropped_and_nothing_is_raised(self):
         for body in ({}, {"run_id": None}, {"run_id": ""}, {"something": "else"}, {"rescore": False}):
@@ -224,9 +225,9 @@ class RescoreSwitchTest(unittest.TestCase):
         asyncio.run(api.rescore_after(api.job_request(env, "test")))
         return database, sent
 
-    def queued(self, mark: str, auto: str = "ON", refuse: int = 0) -> Scores:
+    def queued(self, mark: str, auto: str = "ON", refuse: int = 0, force: bool = False) -> Scores:
         database = Scores(mark, company=True, auto=auto, refuse=refuse, moves=False)
-        asyncio.run(api.process_rescore(SimpleNamespace(DB=database)))
+        asyncio.run(api.process_rescore(SimpleNamespace(DB=database), force))
         return database
 
     def test_while_the_switch_is_off_a_change_queues_nothing_and_its_request_stays(self):
@@ -235,7 +236,7 @@ class RescoreSwitchTest(unittest.TestCase):
 
     def test_while_the_switch_is_on_a_change_queues_its_rescoring_and_rescores_nothing_itself(self):
         database, sent = self.after("ON")
-        self.assertEqual((database.reads, database.written, sent), (0, [], [{"rescore": True}]))
+        self.assertEqual((database.reads, database.written, sent), (0, [], [{"rescore": True, "force": False}]))
 
     def test_a_queue_that_is_away_does_not_fail_the_change(self):
         database, sent = self.after("ON", away=True)
@@ -249,6 +250,12 @@ class RescoreSwitchTest(unittest.TestCase):
     def test_a_second_message_or_a_switch_that_is_off_rescores_nothing(self):
         for database in (self.queued(""), self.queued("request", auto="OFF")):
             self.assertEqual((database.reads, database.written), (0, []))
+
+    def test_a_rescoring_that_a_person_asked_for_runs_while_the_switch_is_off(self):
+        database = self.queued("request", auto="OFF", force=True)
+        self.assertEqual(database.reads, 1)
+        self.assertIn("SET value = ''", database.written[-1].sql)
+        self.assertEqual(self.queued("", auto="OFF", force=True).reads, 0)  # no request: nothing to do
 
     def test_a_queued_rescoring_that_fails_raises_nothing_and_keeps_the_request(self):
         database = self.queued("request", refuse=9)
