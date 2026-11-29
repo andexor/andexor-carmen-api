@@ -681,8 +681,8 @@ class Records(unittest.TestCase):
 
         before = {"city": "Atlanta", "phone": None, "service_ids": ["s1"], "name": "Acme"}
         sql, values = api.edit_guard(Kept(), "company", "c1", before, {"city": "Boston", "phone": "555", "service_ids": ["s2"]})
-        self.assertEqual(sql, "SELECT CASE WHEN city IS ? AND phone IS ? THEN 1 ELSE abs(-9223372036854775808) END FROM company WHERE id = ?")
-        self.assertEqual(values, ("Atlanta", None, "c1"))  # the services are no column, and name does not change
+        self.assertEqual(sql, "SELECT CASE WHEN EXISTS (SELECT 1 FROM company WHERE id = ? AND city IS ? AND phone IS ?) THEN 1 ELSE abs(-9223372036854775808) END")
+        self.assertEqual(values, ("c1", "Atlanta", None))  # the services are no column, and name does not change
         # With a company, audit puts the guard before the entry; with no guard it gives the entry alone.
         request = api.job_request(SimpleNamespace(DB=Kept()), "test")
         with self.assertLogs(api.logger, "INFO"):
@@ -690,6 +690,48 @@ class Records(unittest.TestCase):
             plain = asyncio.run(api.audit(request, "the company Acme", "c1", before, {"city": "Boston"}))
         self.assertEqual([statement[0].split(" ")[0] for statement in guarded], ["SELECT", "INSERT"])
         self.assertEqual(len(plain), 1)
+
+    def test_the_guards_fail_in_a_real_database_when_the_record_moved_or_is_gone(self):
+        # The statements are run on SQLite itself, the database D1 is: the text of the SQL alone proves nothing.
+        import sqlite3
+
+        class Real:
+            def __init__(self) -> None:
+                self.link = sqlite3.connect(":memory:")
+                self.link.executescript(
+                    "CREATE TABLE company (id TEXT, city TEXT, phone TEXT, stage TEXT);"
+                    "INSERT INTO company VALUES ('c1', 'Atlanta', NULL, 'LEAD');"
+                    "CREATE TABLE contact (id TEXT, company_id TEXT, is_primary INTEGER);"
+                    "INSERT INTO contact VALUES ('p1', 'c1', 1), ('p2', 'c1', 0);"
+                    "CREATE TABLE ai_run_fact (id TEXT, decision TEXT);"
+                    "INSERT INTO ai_run_fact VALUES ('f1', 'PROPOSED'), ('f2', 'ACCEPTED');"
+                )
+
+            def prepare(self, sql: str) -> "Real":
+                self.sql = sql
+                return self
+
+            def bind(self, *values: object) -> str | None:
+                """None when the statement passes, or what the database says when it fails."""
+                try:
+                    self.link.execute(self.sql, values).fetchall()
+                    return None
+                except sqlite3.Error as e:
+                    return str(e)
+
+        real = Real()
+        read = {"city": "Atlanta", "phone": None, "stage": "LEAD"}
+        self.assertIsNone(api.edit_guard(real, "company", "c1", read, {"city": "Boston", "phone": "555"}))  # as read, with a NULL
+        self.assertIn(api.MOVED, api.edit_guard(real, "company", "c1", {**read, "city": "Macon"}, {"city": "Boston"}) or "")  # changed since
+        self.assertIn(api.MOVED, api.edit_guard(real, "company", "c9", read, {"city": "Boston"}) or "")  # deleted since
+        self.assertIsNone(api.edit_guard(real, "company", "c1", read, {"stage": "PROSPECT"}))
+        # The company's other primary contact is still the one that was read, or it is not.
+        self.assertIsNone(real.prepare(api.PRIMARY_STILL).bind("c1", "p2", "p1"))
+        self.assertIn(api.MOVED, real.prepare(api.PRIMARY_STILL).bind("c1", "p2", None) or "")
+        self.assertIsNone(real.prepare(api.PRIMARY_STILL).bind("c1", "p1", None))  # none other than p1 itself
+        # Every fact that is decided is still proposed, or nothing is written.
+        self.assertIsNone(api.still_proposed(real, ["f1"]))
+        self.assertIn(api.MOVED, api.still_proposed(real, ["f1", "f2"]) or "")
 
     def test_an_edit_whose_record_moved_is_read_again(self):
         request = api.job_request(SimpleNamespace(DB=None), "test")
@@ -715,7 +757,7 @@ class Records(unittest.TestCase):
             self.assertEqual(api.failed(request, "update_company", RuntimeError("the database is away")).status_code, 500)
 
     def test_every_edit_with_a_timeline_entry_is_read_again(self):
-        guarded = {"update_company", "update_contact", "update_activity", "update_task", "update_fact", "update_deal", "update_agreement", "rate_run"}
+        guarded = {"update_company", "update_contact", "update_activity", "update_task", "update_fact", "update_deal", "update_agreement", "rate_run", "decide_facts"}
         for name in guarded:
             self.assertTrue(hasattr(getattr(api, name), "__wrapped__"), name)  # it carries reread
             self.assertTrue(hasattr(getattr(api, name), "action"), name)  # and still its action
