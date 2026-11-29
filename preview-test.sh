@@ -601,7 +601,7 @@ expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"ai.default_scoring_model"
 expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d "{\"import.max_rows\":$((ROWS + 7)),\"score.min_confidence\":101}" "${BASE}/settings"
 expect 200 "\"value\":\"${ROWS}\"" "${BASE}/settings"
 
-# A rescoring that fails is made again (specs/034-rescore-retry/spec.md). A threshold change records
+# The request for a rescoring (specs/034-rescore-retry/spec.md). A threshold change records
 # the request with the change, and the rescoring after it clears it. The threshold is put back.
 # The switch is ON for this: an earlier run that stopped halfway may have left it OFF.
 expect 200 '"key":"rescore.auto","value":"ON"' -X PATCH -H 'Content-Type: application/json' -d '{"rescore.auto":"ON"}' "${BASE}/settings"
@@ -610,14 +610,15 @@ expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min
 rescored
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
 rescored
-# A request that is still there is carried out by the scheduler, which then clears it.
+# A request that is still there (its message was lost) is put on the queue by the scheduler
+# (specs/056-audit2-rescore-job/spec.md), and the rescore job then clears it.
 expect 200 "\"key\":\"rescore.requested\",\"value\":\"smoke ${STAG}\"" "${PATCH[@]}" -d "{\"rescore.requested\":\"smoke ${STAG}\"}" "${BASE}/settings"
 expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run"
-if [[ "$(jq -c '.rescored >= 1' "${BODY}")" != "true" ]]; then
-    echo "FAILED: the run should rescore the companies that have answers: $(cat "${BODY}")"
+if [[ "$(jq -c '.rescored == 1' "${BODY}")" != "true" ]]; then
+    echo "FAILED: the run should queue the rescore job: $(cat "${BODY}")"
     exit 1
 fi
-expect 200 '"key":"rescore.requested","value":""' "${BASE}/settings"
+rescored
 
 # The switch for automatic rescoring (specs/040-rescore-switch/spec.md). While it is OFF a threshold
 # change is stored and its rescoring waits, also through a scheduler run. ON again rescores once.

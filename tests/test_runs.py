@@ -176,6 +176,8 @@ class Statement:
         return {"results": [{"key": key, "value": value} for key, value in values.items()]}
 
     async def run(self) -> None:
+        if getattr(self.database, "clear_fails", False) and "SET value = ''" in self.sql:
+            raise RuntimeError("the request could not be cleared")
         self.database.written.append(self)
 
 
@@ -278,7 +280,7 @@ class RescoreSwitchTest(unittest.TestCase):
 
     def test_a_queue_that_is_away_does_not_fail_the_change(self):
         database, sent = self.after("ON", away=True)
-        self.assertEqual((database.written, sent), ([], []))  # the request stays, so the scheduler rescores
+        self.assertEqual((database.written, sent), ([], []))  # the request stays, so the scheduler queues the job
 
     def test_the_queued_rescoring_rescores_and_clears_the_request(self):
         database = self.queued("request")
@@ -296,8 +298,23 @@ class RescoreSwitchTest(unittest.TestCase):
         self.assertEqual(self.queued("", auto="OFF", force=True).reads, 0)  # no request: nothing to do
 
     def test_a_queued_rescoring_that_fails_raises_nothing_and_keeps_the_request(self):
-        database = self.queued("request", refuse=9)
-        self.assertEqual([statement.values for statement in database.written], [(api.RESCORE_FAILURES,), (api.RESCORE_AUTO,)])  # the count and the switch
+        database = self.queued("request", refuse=1)
+        changed = [statement.values for statement in database.written if statement.sql.startswith("UPDATE setting")]
+        self.assertEqual(changed, [(api.RESCORE_FAILURES,), (api.RESCORE_AUTO,)])  # the count and the switch, and the request stays
+
+    def test_the_scheduler_queues_a_job_that_waits_and_may_run(self):
+        waits = {api.RESCORE: "request", api.RESCORE_AUTO: "ON", api.RESCORE_FAILURES: "0", api.RESCORE_ATTEMPTS: "1"}
+        self.assertTrue(api.rescore_due(waits))
+        self.assertTrue(api.rescore_due({api.RESCORE: "request"}))  # missing settings: ON, and not stopped
+        for change in ({api.RESCORE: ""}, {api.RESCORE_AUTO: "OFF"}, {api.RESCORE_FAILURES: "1"}):
+            self.assertFalse(api.rescore_due({**waits, **change}), change)
+
+    def test_a_queue_that_is_away_is_told_to_the_caller(self):
+        async def send(_: object) -> None:
+            raise RuntimeError("the queue is away")
+
+        with self.assertLogs(api.logger, "ERROR"):
+            self.assertFalse(asyncio.run(api.queue_rescore(SimpleNamespace(RUNS=SimpleNamespace(send=send)), force=True)))
 
 
 class RescoreFailureTest(unittest.TestCase):
@@ -355,6 +372,43 @@ class RescoreFailureTest(unittest.TestCase):
         self.assertEqual((outcome, sent, logged), (1, [], []))  # read again twice, then written; nothing is reported
         self.assertEqual(database.reads, 3)
         self.assertFalse(any(statement.values == (api.RESCORE_AUTO,) for statement in database.written))
+
+    def test_a_failure_outside_the_batches_is_named_as_such(self):
+        database = Scores("request", company=True)
+        sent: list[tuple[object, ...]] = []
+
+        async def notification(*given: object) -> None:
+            sent.append(given)
+
+        async def cannot_read(_: object) -> int:
+            raise RuntimeError("the rubric could not be read")
+
+        with mock.patch.object(api, "notification", notification), mock.patch.object(api, "rescore_all", cannot_read), self.assertLogs(api.logger, "ERROR"):
+            self.assertIsNone(asyncio.run(api.rescore_job(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "queue")))
+        body = str(sent[0][5])
+        self.assertIn("The rescore job failed before it could write the scores of any company. It is not tried again.", body)
+        self.assertIn("not reached before the rescoring stopped: not known", body)
+        self.assertNotIn("changed by others", body)
+        self.assertFalse(any(statement.sql.startswith("INSERT INTO activity") for statement in database.written))  # no company is named
+
+    def test_other_writers_first_every_time_is_reported_with_that_cause(self):
+        database, outcome, sent, _ = self.attempt(refuse=99, moves=True)
+        self.assertIsNone(outcome)
+        self.assertEqual(database.reads, api.SCORE_TRIES)
+        self.assertIn("could not write some companies, because their scores kept being changed by others", str(sent[0][5]))
+
+    def test_a_request_that_cannot_be_cleared_is_no_failure_of_the_job(self):
+        database = Scores("request", company=True)
+        setattr(database, "clear_fails", True)
+        with self.assertLogs(api.logger, "ERROR") as logged:
+            self.assertEqual(asyncio.run(api.rescore_job(SimpleNamespace(DB=database), "queue")), 1)
+        self.assertIn("clear_rescore_request", "".join(logged.output))
+        self.assertFalse(any(statement.values == (api.RESCORE_AUTO,) for statement in database.written))  # not stopped
+
+    def test_the_wording_of_a_stopped_job(self):
+        self.assertEqual(api.rescore_how(True, True), "was aborted at its first failure")
+        self.assertIn("changed by others", api.rescore_how(True, False))
+        self.assertEqual(api.rescore_how(False, False), "failed before it could write the scores of any company")
 
     def test_a_stopped_job_is_not_tried_again(self):
         database = Scores("request", company=True)
