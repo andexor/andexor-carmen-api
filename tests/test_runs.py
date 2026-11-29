@@ -144,8 +144,10 @@ class Statement:
         return {"value": self.database.mark}
 
     async def all(self) -> dict[str, Any]:
-        # The settings of a rescoring, read together.
         database = self.database
+        if "score_token" in self.sql:
+            return {"results": [{"id": company_id, "score_token": database.token} for company_id in self.values]}  # the marks as stored now
+        # Otherwise: the settings of a rescoring, read together.
         values = {api.RESCORE: database.mark, api.RESCORE_AUTO: database.auto, api.RESCORE_FAILURES: database.failures, "digest.recipient": "Someone <someone@test.example>"}
         return {"results": [{"key": key, "value": value} for key, value in values.items()]}
 
@@ -271,90 +273,70 @@ class RescoreSwitchTest(unittest.TestCase):
 
     def test_a_queued_rescoring_that_fails_raises_nothing_and_keeps_the_request(self):
         database = self.queued("request", refuse=9)
-        self.assertEqual([statement.values for statement in database.written], [(api.RESCORE_FAILURES,)])  # only the count
+        self.assertEqual([statement.values for statement in database.written], [(api.RESCORE_FAILURES,), (api.RESCORE_AUTO,)])  # the count and the switch
 
 
 class RescoreFailureTest(unittest.TestCase):
-    """A rescoring that fails is tried once more, then stopped and reported (specs/053-rescore-failures/spec.md)."""
+    """The rescore job aborts at its first failure and is not tried again (specs/054-rescore-no-retry/spec.md)."""
 
-    def attempt(self, failures: str, refuse: int = 5, many: int = 1) -> tuple[Scores, int | None, list[tuple[object, ...]], list[str]]:
-        database = Scores("request", company=True, refuse=refuse, moves=False)
-        database.failures, database.many, job = failures, many, "scheduler"
+    def attempt(self, refuse: int = 1, many: int = 1, moves: bool = False) -> tuple[Scores, int | None, list[tuple[object, ...]], list[str]]:
+        database = Scores("request", company=True, refuse=refuse, moves=moves)
+        database.many = many
         sent: list[tuple[object, ...]] = []
 
         async def notification(*given: object) -> None:
             sent.append(given)
 
-        with mock.patch.object(api, "notification", notification), self.assertLogs(api.logger, "ERROR") as logged:
-            outcome = asyncio.run(api.rescore_job(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), job))
-        return database, outcome, sent, logged.output
+        with mock.patch.object(api, "notification", notification), self.assertLogs(api.logger, "INFO") as logged:
+            outcome = asyncio.run(api.rescore_job(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "scheduler"))
+        return database, outcome, sent, [line for line in logged.output if line.startswith("ERROR")]
 
-    def test_the_first_failure_is_logged_and_counted_and_nothing_else(self):
-        database, outcome, sent, logged = self.attempt("0")
+    def test_the_first_failure_aborts_the_job_and_is_logged_recorded_and_emailed(self):
+        database, outcome, sent, logged = self.attempt()
         self.assertIsNone(outcome)
-        self.assertEqual(([statement.values for statement in database.written], sent), ([(api.RESCORE_FAILURES,)], []))
+        self.assertEqual(database.reads, 1)  # one pass, and no second
         line: dict[str, Any] = json.loads(logged[-1].split(":", 2)[2])
-        expected = {"event": "carmen_rescore_failed", "job": "scheduler", "attempt": 1, "max_attempts": 2, "stopped": False}
+        expected = {"event": "carmen_rescore_failed", "job": "scheduler", "attempt": 1, "max_attempts": 1, "stopped": True, "aborted": True}
         self.assertEqual({key: line[key] for key in expected}, expected)
         self.assertEqual((line["error"], line["description"]), ("RuntimeError", "the batch was refused"))
         self.assertEqual((line["companies_left"], line["companies"]), (1, [{"id": "c1", "name": "c1"}]))
-
-    def test_the_last_failure_reaches_the_timeline_and_one_email(self):
-        database, outcome, sent, logged = self.attempt("1")
-        self.assertIsNone(outcome)
-        entry = database.written[-1]
-        self.assertTrue(entry.sql.startswith("INSERT INTO activity"))
-        sentence = "The scores of the company c1 could not be recomputed and may be out of date. The rescoring failed 2 times and is not tried again. Reason: RuntimeError: the batch was refused"
-        self.assertIn(sentence, entry.values)
-        self.assertIn("c1", entry.values)
+        count = next(statement for statement in database.written if statement.values == (api.RESCORE_FAILURES,))
+        self.assertIn("SET value = '1',", count.sql)  # the limit, so the scheduler does not try it again
         switch = [statement for statement in database.written if statement.values == (api.RESCORE_AUTO,)]
         self.assertEqual([("'OFF'" in statement.sql) for statement in switch], [True])  # automatic rescoring is switched off
-        self.assertIn("set rescore.auto to ON", str(sent[0][5]))
+        entry = database.written[-1]
+        self.assertTrue(entry.sql.startswith("INSERT INTO activity"))
+        sentence = "The scores of the company c1 could not be recomputed and may be out of date. The rescore job was stopped and is not tried again. Reason: RuntimeError: the batch was refused"
+        self.assertIn(sentence, entry.values)
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][2], "RESCORE_FAILED")
-        self.assertIn("- c1 (c1)", str(sent[0][5]))
-        self.assertTrue(json.loads(logged[-1].split(":", 2)[2])["stopped"])
+        self.assertEqual((sent[0][2], sent[0][4]), ("RESCORE_FAILED", "The rescore job failed and was stopped"))
+        body = str(sent[0][5])
+        self.assertIn("The rescore job was aborted at its first failure. It is not tried again.", body)
+        self.assertIn("- c1 (c1)", body)
+        self.assertIn("set rescore.auto to ON", body)
 
-    def test_a_stopped_rescoring_is_not_tried_again(self):
-        database = Scores("request", company=True)
-        database.failures = "2"
-        self.assertEqual(asyncio.run(api.rescore_job(SimpleNamespace(DB=database), "scheduler")), 0)
-        self.assertEqual((database.reads, database.written), (0, []))
-
-    def test_a_rescoring_that_succeeds_after_a_failure_clears_the_count(self):
-        database = Scores("request", company=True)
-        database.failures = "1"
-        self.assertEqual(asyncio.run(api.rescore_job(SimpleNamespace(DB=database), "scheduler")), 1)
-        self.assertEqual(database.written[-1].values, (api.RESCORE_FAILURES,))
-        self.assertIn("'0'", database.written[-1].sql)
-
-    def test_three_failed_batches_in_a_row_abort_the_job(self):
-        database = Scores("request", company=True, refuse=99, moves=False)
-        database.many = 200  # more than three batches
-        with self.assertRaises(api.RescoreFailed) as raised, self.assertLogs(api.logger, "ERROR"):
-            asyncio.run(api.rescore_all(api.job_request(SimpleNamespace(DB=database), "test")))
-        # Three batches were tried, in the first round, and no more.
-        failed = raised.exception
-        self.assertEqual((database.reads, 99 - database.refuse, failed.aborted), (1, 3, True))
-        self.assertEqual(len(failed.left) + failed.not_reached, 200)
-        self.assertGreater(failed.not_reached, 100)  # most companies were never asked for
-
-    def test_an_aborted_rescoring_stops_and_is_reported_at_once(self):
-        database, outcome, sent, logged = self.attempt("0", refuse=3, many=200)
+    def test_with_many_companies_the_job_stops_at_the_first_batch(self):
+        database, outcome, sent, logged = self.attempt(refuse=1, many=200)
         self.assertIsNone(outcome)
         line: dict[str, Any] = json.loads(logged[-1].split(":", 2)[2])
-        self.assertEqual((line["attempt"], line["stopped"], line["aborted"]), (1, True, True))
+        self.assertEqual((database.reads, database.refuse), (1, 0))  # one batch was tried, and no other
         self.assertEqual(line["companies_left"] + line["companies_not_reached"], 200)
-        count = next(statement for statement in database.written if statement.values == (api.RESCORE_FAILURES,))
-        self.assertIn("SET value = '2',", count.sql)  # all its attempts, so it is not tried again
+        self.assertGreater(line["companies_not_reached"], 150)
         entries = [statement for statement in database.written if statement.sql.startswith("INSERT INTO activity")]
-        self.assertEqual(len(entries), line["companies_left"])  # only the companies that were tried
-        self.assertTrue(any("failed once and is not tried again" in str(value) for value in entries[0].values))
-        self.assertTrue(any(statement.values == (api.RESCORE_AUTO,) for statement in database.written))  # switched off
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][4], "The rescore job failed and was stopped")  # it does not say that every company failed
-        self.assertIn("The rescore job was aborted after 3 batches in a row failed. It is not tried again.", str(sent[0][5]))
+        self.assertEqual(len(entries), line["companies_left"])  # only the companies of the failed batch
         self.assertIn(f"not reached before the rescoring stopped: {line['companies_not_reached']}", str(sent[0][5]))
+
+    def test_a_save_at_the_same_moment_is_no_failure(self):
+        database, outcome, sent, logged = self.attempt(refuse=2, moves=True)
+        self.assertEqual((outcome, sent, logged), (1, [], []))  # read again twice, then written; nothing is reported
+        self.assertEqual(database.reads, 3)
+        self.assertFalse(any(statement.values == (api.RESCORE_AUTO,) for statement in database.written))
+
+    def test_a_stopped_job_is_not_tried_again(self):
+        database = Scores("request", company=True)
+        database.failures = "1"
+        self.assertEqual(asyncio.run(api.rescore_job(SimpleNamespace(DB=database), "scheduler")), 0)
+        self.assertEqual((database.reads, database.written), (0, []))
 
     def test_a_new_request_puts_the_count_back(self):
         statement = api.rescore_mark(Scores(""))
