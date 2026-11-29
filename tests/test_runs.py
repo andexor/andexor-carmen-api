@@ -352,7 +352,8 @@ class RescoreFailureTest(unittest.TestCase):
         self.assertTrue(any("failed once and is not tried again" in str(value) for value in entries[0].values))
         self.assertTrue(any(statement.values == (api.RESCORE_AUTO,) for statement in database.written))  # switched off
         self.assertEqual(len(sent), 1)
-        self.assertIn("was aborted after 3 batches in a row failed", str(sent[0][5]))
+        self.assertEqual(sent[0][4], "The rescore job failed and was stopped")  # it does not say that every company failed
+        self.assertIn("The rescore job was aborted after 3 batches in a row failed. It is not tried again.", str(sent[0][5]))
         self.assertIn(f"not reached before the rescoring stopped: {line['companies_not_reached']}", str(sent[0][5]))
 
     def test_a_new_request_puts_the_count_back(self):

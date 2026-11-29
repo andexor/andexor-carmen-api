@@ -106,6 +106,10 @@ A rescoring that failed left its request set, and the scheduler tried it again e
 
 No endpoint is added or removed, and no action changes. `POST /api/v1/scheduler/run` (`MANAGE`) answers `rescored` 0 and names `rescore` under `failed` when the attempt failed.
 
+### The email's wording
+
+Changed on 2026-11-29 (issue #122): the subject is "The rescore job failed and was stopped", and the first sentence is "The rescore job was aborted after 3 batches in a row failed." or "... failed 2 times, for some of the companies." The earlier wording, "The rescoring of all companies failed", read as if every company had failed, which is not so for a job that is aborted after three batches.
+
 ### Not in this feature
 
 - A new line in the digest for a stopped rescoring. The email tells the recipient at the moment of the stop, and the digest's line for a switch that is `OFF` with a rescoring waiting repeats it every day.
