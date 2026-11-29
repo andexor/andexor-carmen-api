@@ -652,6 +652,20 @@ class Records(unittest.TestCase):
             records.iso_timestamp("9999-12-31T23:59:59-05:00")
         self.assertEqual(records.iso_timestamp("12/01/2026 3pm"), records.iso_timestamp("12/01/2026 3:00 PM"))
         self.assertEqual(records.iso_timestamp("12/01/2026 3 PM"), "2026-12-01T15:00:00Z")
+        # Every spelling of a full date with a clock time is taken as stated, whatever the zone of a phrase is.
+        for spelled in ("12/01/2026 3:00pm", "2026-12-01 3pm", "2026-12-01 3:00 PM", "Dec 1, 2026 3:00pm", "12/01/2026 3:00 PM"):
+            self.assertEqual(records.iso_timestamp(spelled, zone="America/New_York"), "2026-12-01T15:00:00Z", spelled)
+            self.assertFalse(records.is_phrase(spelled), spelled)
+        # A number setting: no more than nine digits, and limits where each unit costs something.
+        for key, bad in (("ai.run.stuck_minutes", "9" * 25), ("import.max_rows", "9" * 5000), ("uptime.sites_per_run", "101"), ("ai.research.max_searches", "21"), ("ai.research.max_searches", "abc")):
+            self.assertIsNotNone(records.setting_problem(key, bad), key)
+        self.assertIsNone(records.setting_problem("uptime.sites_per_run", "100"))
+        self.assertIsNone(records.setting_problem("ai.research.max_searches", "5"))
+        # The domain and the address that is fetched read a website the same way.
+        self.assertEqual(records.derive_domain("acme.com/a//b"), "acme.com")
+        self.assertEqual(records.derive_domain("acme.com?x=//y"), "acme.com")
+        self.assertIsNone(records.derive_domain("https:/acme.com"))
+        self.assertIsNone(records.derive_domain("localhost"))
         for bad in ("someone@test.example>", "a<b@test.example"):
             self.assertIsNotNone(records.setting_problem("digest.recipient", bad), bad)
         self.assertIsNone(records.setting_problem("digest.recipient", "Some One <someone@test.example>"))

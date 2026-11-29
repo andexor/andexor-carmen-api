@@ -472,10 +472,14 @@ class Pages(unittest.TestCase):
         self.assertEqual(pages.site_url("acme.com"), "https://acme.com")
         self.assertEqual(pages.site_url(" http://acme.com/x "), "http://acme.com/x")
         self.assertEqual(pages.site_url("acme.com."), "https://acme.com.")  # the same site as acme.com, as in records.derive_domain
-        for bad in (None, "", "localhost", "http://localhost:8787", "http://127.0.0.1/", "http://[::1]/", "http://0x7f.0.0.1/", "http://127.1/", "http://2130706433/", "http://127.0.0.1./", "http://localhost./", "ftp://acme.com", "file:///etc/passwd", "javascript:alert(1)"):
+        for bad in (None, "", "localhost", "http://localhost:8787", "http://127.0.0.1/", "http://[::1]/", "http://0x7f.0.0.1/", "http://127.1/", "http://2130706433/", "http://127.0.0.1./", "http://localhost./", "http://169.254.169.254\\@acme.com/", "http://localhost\\@acme.com/", "https://user@acme.com/", "acme.com\\x", "ftp://acme.com", "file:///etc/passwd", "javascript:alert(1)"):
             self.assertIsNone(pages.site_url(bad), bad)
         for broken in ("acme.com]", "http://[acme", "[oops"):  # not an address at all: skipped, never an error
             self.assertIsNone(pages.site_url(broken), broken)
+
+    def test_a_link_whose_host_a_fetch_would_read_differently_is_skipped(self):
+        links = [("https://evil.example\\@acme.com/contact", "Contact"), ("https://user@acme.com/about", "About"), ("/contact", "Contact")]
+        self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/contact"])
 
     def test_a_link_that_is_not_an_address_is_skipped(self):
         links = [("http://[YOUR_DOMAIN]/about", "About"), ("//[foo/about", "About"), ("/about", "About us")]

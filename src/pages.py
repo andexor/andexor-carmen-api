@@ -85,6 +85,13 @@ def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").rstrip(".").removeprefix("www.")
 
 
+def _plain(url: str) -> bool:
+    """Whether an address has no backslash and no user name. Both make the host this code reads
+    differ from the host a fetch goes to: a browser, and a Worker's fetch, end the host at a
+    backslash, so "http://10.0.0.1\\@acme.com/" is the host 10.0.0.1 there and acme.com here."""
+    return "\\" not in url and "@" not in urlsplit(url).netloc
+
+
 def site_url(website: object) -> str | None:
     """The address to fetch for a company's website, or None when it is not a public web address."""
     text = str(website or "").strip()
@@ -93,6 +100,8 @@ def site_url(website: object) -> str | None:
     url = text if "://" in text else f"https://{text}"
     try:
         parts = urlsplit(url)
+        if not _plain(url):
+            return None
     except ValueError:  # an unbalanced bracket, as in "acme.com]"
         return None
     host = (parts.hostname or "").rstrip(".")  # "acme.com." is the same site as "acme.com", as in records.derive_domain
@@ -112,7 +121,7 @@ def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]
         try:
             url = urldefrag(urljoin(base, href.strip())).url
             parts = urlsplit(url)
-            other = _host(url) != _host(base)
+            other = _host(url) != _host(base) or not _plain(url)
         except ValueError:  # a link that is not an address, as in "http://[YOUR_DOMAIN]/about"
             continue
         if parts.scheme not in ("http", "https") or other or url.rstrip("/") == home:
