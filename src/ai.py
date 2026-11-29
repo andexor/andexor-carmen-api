@@ -800,6 +800,12 @@ def token_counts(output: Row) -> tuple[int | None, int | None]:
 COMPANY_FACTS = ("name", "website", "industry", "naics_code", "employee_count", "city", "region", "country", "summary")
 
 
+def one_line(value: object) -> str:
+    """A value on one line, so that text from outside cannot start a line of its own in the material:
+    a line there is read as a fact or as a heading."""
+    return " ".join(str(value).split())
+
+
 def material(company: Row, facts: list[Row], dossier: str | None = None) -> str:
     """What a scoring model is given: the company, then a dossier when one is the input, then facts.
 
@@ -807,11 +813,11 @@ def material(company: Row, facts: list[Row], dossier: str | None = None) -> str:
     facts, accepted or not; without one they are the company's latest accepted fact for each key.
     """
     lines = ["COMPANY"]
-    lines += [f"{column}: {company[column]}" for column in COMPANY_FACTS if company.get(column) is not None]
+    lines += [f"{column}: {one_line(company[column])}" for column in COMPANY_FACTS if company.get(column) is not None]
     if dossier:
         lines += ["", "DOSSIER", dossier.strip()]
     lines += ["", "FACTS"]
-    lines += [f"{fact['key']}: {fact['value']}" for fact in facts] or ["(none)"]
+    lines += [f"{one_line(fact['key'])}: {one_line(fact['value'])}" for fact in facts] or ["(none)"]
     return "\n".join(lines)
 
 
