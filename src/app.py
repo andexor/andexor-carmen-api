@@ -1300,7 +1300,7 @@ async def scores_moved(database: Any, companies: list[Row]) -> bool:
         logger.error(json.dumps({"event": "carmen_error", "step": "check_score_marks", "error": type(e).__name__, "description": str(e)}))
         return False
     now = {row["id"]: row["score_token"] for row in found["results"]}
-    return any(now.get(company["id"]) != company["score_token"] for company in companies)
+    return any(company["id"] not in now or now[company["id"]] != company["score_token"] for company in companies)
 
 
 def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
@@ -1485,14 +1485,19 @@ async def rescore_failed(env: Any, job: str, error: Exception, settings: dict[st
     try:
         # An aborted rescoring counts as all its attempts, so it is not tried again.
         count = f"'{limit}'" if aborted else "CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
-        statements = [database.prepare(f"UPDATE setting SET value = {count}, updated_at = {NOW} WHERE key = ?").bind(RESCORE_FAILURES)]
+        # The count is also the gate: of two jobs that fail at the same moment, only the one whose
+        # write counts reports the failure.
+        counting = f"UPDATE setting SET value = {count}, updated_at = {NOW} WHERE key = ? AND CAST(value AS INTEGER) < ? RETURNING key"
+        statements = [database.prepare(counting).bind(RESCORE_FAILURES, limit)]
         if final:
             # The switch goes OFF with the count, in one transaction, so a stopped job is never left with
             # the switch ON: nothing rescores until a person has found the cause and turns it ON.
             change = "The value of the setting rescore.auto has been set to OFF, because the rescore job failed and was stopped."
             logger.info(json.dumps({"event": "carmen_audit", "change": change, "company_id": None, "by": None, "request_id": job}))
             statements.append(database.prepare(f"UPDATE setting SET value = 'OFF', updated_at = {NOW} WHERE key = ?").bind(RESCORE_AUTO))
-        await database.batch(statements)
+        results = await database.batch(statements)
+        if not results[0]["results"]:
+            return  # another job counted this failure and reports it
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_error", "step": "count_rescore_failure", "error": type(e).__name__, "description": str(e)}))
     if not final:
@@ -2783,11 +2788,11 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         }
         # Both writes hold only while the agreement still ends on the date that was read, so that two
         # approvals at the same moment add one term and one entry.
-        still = "EXISTS (SELECT 1 FROM agreement WHERE id = ? AND end_date = ?)"
+        still = "EXISTS (SELECT 1 FROM agreement WHERE id = ? AND end_date = ? AND status = 'ACTIVE')"
         marks = ", ".join("?" * len(entry))
         statements = [
             database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {still}").bind(*entry.values(), agreement_id, seen),
-            database.prepare(f"UPDATE agreement SET end_date = ?, updated_at = {NOW} WHERE id = ? AND end_date = ? RETURNING id").bind(
+            database.prepare(f"UPDATE agreement SET end_date = ?, updated_at = {NOW} WHERE id = ? AND end_date = ? AND status = 'ACTIVE' RETURNING id").bind(
                 end_date, agreement_id, seen
             ),
             # The task that the alert made is done: the renewal it asked for was decided.
@@ -2801,7 +2806,10 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
     except Exception as e:
         return failed(request, "approve_renewal", e)
     if not results[1]["results"]:
-        return error(request, 409)  # another approval got there first
+        # Another approval got there first, or the agreement is no longer active. The line above was
+        # written before that could be known, so this one says that nothing was changed.
+        log_change(request, f"The renewal of {agreement_label(found)} was not approved after all: another change came first.", found["company_id"])
+        return error(request, 409)
     return JSONResponse(agreement_out(row))
 
 
@@ -3364,8 +3372,10 @@ async def fail_run(env: Any, run: Row, message: str) -> None:
 
 
 UNREAD_RUN = "The run could not be read from the database and was stopped; see the Worker log"
-# shortcut: a constant, not a setting; make it the setting ai.run.stuck_minutes when the limit must change without a deploy
-STUCK_RUN_MINUTES = 60  # a queue consumer cannot work this long, so such a run was cut off or its message was lost
+# The fallback for the setting ai.run.stuck_minutes: a queue consumer cannot work this long, so such a
+# run was cut off or its message was lost.
+STUCK_RUN_SETTING = "ai.run.stuck_minutes"
+STUCK_RUN_MINUTES = 60
 STUCK_RUN = "The run did not finish and was stopped"
 STUCK_RUNS = (
     "SELECT r.*, m.label, m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
@@ -3401,11 +3411,12 @@ async def fail_unread_run(env: Any, run_id: str) -> None:
         logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "fail_unread_run", "error": type(e).__name__}))
 
 
-async def stop_stuck_runs(env: Any) -> int:
+async def stop_stuck_runs(env: Any, settings: dict[str, str]) -> int:
     """The scheduler's step for runs that nothing works on any more: every run that has been QUEUED
-    or RUNNING longer than STUCK_RUN_MINUTES is marked FAILED, with a log line and a timeline
-    entry (fail_run). Returns how many. No run is started again."""
-    age = f"-{STUCK_RUN_MINUTES} minutes"
+    or RUNNING longer than the setting ai.run.stuck_minutes is marked FAILED, with a log line and a
+    timeline entry (fail_run). Returns how many. No run is started again."""
+    wanted = settings.get(STUCK_RUN_SETTING, "")
+    age = f"-{int(wanted) if wanted.isdecimal() and int(wanted) > 0 else STUCK_RUN_MINUTES} minutes"
     found = await env.DB.prepare(STUCK_RUNS).bind(age, age).all()
     for run in found["results"]:
         await fail_run(env, run, STUCK_RUN)
@@ -4127,8 +4138,10 @@ async def create_lead(database: Any, body: Row) -> Row:
                 await database.batch(statements)  # all of it or none: one transaction
             return {"company_id": company_id, "created": not company}
         except Exception as e:
-            if not company and attempt == 1 and db_status(e) == 409:
-                continue  # another call made the company with this domain first: match it, and add to it
+            if attempt == 1 and db_status(e) == 409:
+                # Another call was first: it made the company with this domain, or gave an existing
+                # company its primary contact. Read again, match it, and add to it.
+                continue
             raise StepFailed("store_lead", e) from e
     raise StepFailed("store_lead", RuntimeError("the lead matched no company and could not be created"))
 
@@ -4142,9 +4155,9 @@ async def add_facts(database: Any, body: Row) -> Row:
     try:
         if wanted.get("company_id"):
             company = await database.prepare("SELECT id FROM company WHERE id = ?").bind(wanted["company_id"]).first()
-        elif derive_domain(wanted.get("domain")):
+        elif domain := derive_domain(wanted.get("domain"), await shared_hosts(database)):
             sql = "SELECT id FROM company WHERE domain = ? AND archived_at IS NULL"
-            company = await database.prepare(sql).bind(derive_domain(wanted["domain"])).first()
+            company = await database.prepare(sql).bind(domain).first()
         else:
             raise BadBody("company_id or domain is required")
     except BadBody:
@@ -4333,8 +4346,13 @@ async def end_agreements(env: Any, date: str) -> dict[str, int]:
         # The record of the change: the Worker log first, then the timeline, in one transaction with the change.
         record = {"event": "carmen_audit", "change": change, "company_id": agreement["company_id"], "by": "scheduler"}
         logger.info(json.dumps(record))
-        entry = {"id": str(uuid.uuid4()), "company_id": agreement["company_id"], "kind": "SYSTEM", "body": change}
-        statements += [insert(database, "activity", entry), update(database, "agreement", {"status": status}, agreement["id"])]
+        # Both hold only while the agreement is still active, so two runs at the same moment end it once.
+        entry = "INSERT INTO activity (id, company_id, kind, body) SELECT ?, ?, 'SYSTEM', ? WHERE EXISTS (SELECT 1 FROM agreement WHERE id = ? AND status = 'ACTIVE')"
+        ending = f"UPDATE agreement SET status = ?, updated_at = {NOW} WHERE id = ? AND status = 'ACTIVE'"
+        statements += [
+            database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"]),
+            database.prepare(ending).bind(status, agreement["id"]),
+        ]
     if statements:
         await database.batch(statements)
     for agreement in found["results"]:
@@ -4393,18 +4411,18 @@ async def daily_digest(
     names = ("tasks_due", "tasks_overdue", "agreements_renewing", "leads_unscored", "unsent")
     results = await database.batch(
         [
-            database.prepare(TODAY_TASKS.format("=")).bind(date, DIGEST_ROWS),
-            database.prepare(TODAY_TASKS.format("<")).bind(date, DIGEST_ROWS),
-            database.prepare(TODAY_RENEWING).bind(notice_days, notice_days, date, DIGEST_ROWS),
-            database.prepare(TODAY_UNSCORED).bind(DIGEST_ROWS),
-            database.prepare(UNSENT).bind(DIGEST_ROWS),
+            database.prepare(TODAY_TASKS.format("=")).bind(date, DIGEST_ROWS + 1),
+            database.prepare(TODAY_TASKS.format("<")).bind(date, DIGEST_ROWS + 1),
+            database.prepare(TODAY_RENEWING).bind(notice_days, notice_days, date, DIGEST_ROWS + 1),
+            database.prepare(TODAY_UNSCORED).bind(DIGEST_ROWS + 1),
+            database.prepare(UNSENT).bind(DIGEST_ROWS + 1),
         ]
     )
     # A day with nothing to report still gets its digest, which says so (specs/023-weekday-digest/spec.md).
     lists: dict[str, list[Row]] = {name: result["results"] for name, result in zip(names, results, strict=True)}
     if settings.get(RESCORE_AUTO) == "OFF" and settings.get(RESCORE):
         lists["rescoring_off"] = [{"requested": settings[RESCORE]}]  # so the switch is not left OFF unnoticed
-    sections = notify.digest_sections(lists)
+    sections = notify.digest_sections(lists, DIGEST_ROWS)  # one row more was read, to know whether a list was cut
     sections = sections or notify.NOTHING
     subject, body = notify.render("digest", date=date, sections=sections)
     # Another run at the same moment may have made today's digest since the check above.
@@ -4423,7 +4441,7 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
     summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "alerts": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
-        f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}')"
+        f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}')"
     )
     try:
         found = await env.DB.prepare(sql).all()
@@ -4443,7 +4461,7 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
         scheduler_log("failed", f"end_agreements: {type(e).__name__}: {e}")
         summary["failed"].append("end_agreements")
     try:
-        summary["runs_stopped"] = await stop_stuck_runs(env)
+        summary["runs_stopped"] = await stop_stuck_runs(env, settings)
     except Exception as e:
         scheduler_log("failed", f"stop_stuck_runs: {type(e).__name__}: {e}")
         summary["failed"].append("stop_stuck_runs")

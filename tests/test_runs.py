@@ -107,9 +107,10 @@ class RunHandlerTest(unittest.TestCase):
 
         database = Stuck(None)
         with self.assertLogs("carmen") as logged:
-            self.assertEqual(asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=database))), 2)
+            self.assertEqual(asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=database), {"ai.run.stuck_minutes": "30"})), 2)
         self.assertEqual(database.sql, ["batch", "batch"])  # one fail_run for each, and no run is started
         self.assertIn("The run did not finish and was stopped", "".join(logged.output))
+        self.assertEqual(asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=Stuck(None)), {})), 2)  # no setting: the fallback
         self.assertIn("r.status = 'QUEUED' AND r.created_at <", api.STUCK_RUNS)
         self.assertIn("r.status = 'RUNNING' AND r.started_at <", api.STUCK_RUNS)
 
@@ -266,7 +267,8 @@ class Scores:
             self.token = f"t{int(self.token[1:]) + 1}" if self.moves else self.token  # the other writer's new mark
             raise RuntimeError("the batch was refused")
         self.written += statements
-        return [{"results": []} for _ in statements]
+        # The count of failures answers with its row while it is below the limit of one: the write counted.
+        return [{"results": [{"key": api.RESCORE_FAILURES}] if "RETURNING key" in statement.sql and self.failures == "0" else []} for statement in statements]
 
 
 class RescoreTest(unittest.TestCase):
@@ -344,7 +346,7 @@ class RescoreSwitchTest(unittest.TestCase):
     def test_a_queued_rescoring_that_fails_raises_nothing_and_keeps_the_request(self):
         database = self.queued("request", refuse=1)
         changed = [statement.values for statement in database.written if statement.sql.startswith("UPDATE setting")]
-        self.assertEqual(changed, [(api.RESCORE_FAILURES,), (api.RESCORE_AUTO,)])  # the count and the switch, and the request stays
+        self.assertEqual(changed, [(api.RESCORE_FAILURES, 1), (api.RESCORE_AUTO,)])  # the count and the switch, and the request stays
 
     def test_the_scheduler_queues_a_job_that_waits_and_may_run(self):
         waits = {api.RESCORE: "request", api.RESCORE_AUTO: "ON", api.RESCORE_FAILURES: "0", api.RESCORE_ATTEMPTS: "1"}
@@ -385,7 +387,7 @@ class RescoreFailureTest(unittest.TestCase):
         self.assertEqual({key: line[key] for key in expected}, expected)
         self.assertEqual((line["error"], line["description"]), ("RuntimeError", "the batch was refused"))
         self.assertEqual((line["companies_left"], line["companies"]), (1, [{"id": "c1", "name": "c1"}]))
-        count = next(statement for statement in database.written if statement.values == (api.RESCORE_FAILURES,))
+        count = next(statement for statement in database.written if statement.values == (api.RESCORE_FAILURES, 1))
         self.assertIn("SET value = '1',", count.sql)  # the limit, so the scheduler does not try it again
         switch = [statement for statement in database.written if statement.values == (api.RESCORE_AUTO,)]
         self.assertEqual([("'OFF'" in statement.sql) for statement in switch], [True])  # automatic rescoring is switched off
@@ -453,6 +455,34 @@ class RescoreFailureTest(unittest.TestCase):
         self.assertEqual(api.rescore_how(True, True), "was aborted at its first failure")
         self.assertIn("changed by others", api.rescore_how(True, False))
         self.assertEqual(api.rescore_how(False, False), "failed before it could write the scores of any company")
+
+    def test_a_failure_that_another_job_counted_is_reported_once(self):
+        # The count is already at its limit: another job wrote it a moment ago, so this one reports nothing.
+        database = Scores("request", company=True)
+        database.failures = "1"
+        sent: list[tuple[object, ...]] = []
+
+        async def notification(*given: object) -> None:
+            sent.append(given)
+
+        failure = api.RescoreFailed([{"id": "c1", "name": "c1"}], RuntimeError("the batch was refused"), True, 0)
+        with mock.patch.object(api, "notification", notification), self.assertLogs(api.logger, "ERROR"):
+            asyncio.run(api.rescore_failed(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "queue", failure, {}, 1, 1))
+        self.assertEqual(sent, [])
+        self.assertFalse(any(statement.sql.startswith("INSERT INTO activity") for statement in database.written))
+
+    def test_a_deleted_company_with_no_mark_counts_as_changed(self):
+        class Gone:
+            def prepare(self, sql: str) -> "Gone":
+                return self
+
+            def bind(self, *values: object) -> "Gone":
+                return self
+
+            async def all(self) -> dict[str, Any]:
+                return {"results": []}  # the company is no longer there
+
+        self.assertTrue(asyncio.run(api.scores_moved(Gone(), [{"id": "c1", "score_token": None}])))
 
     def test_a_stopped_job_is_not_tried_again(self):
         database = Scores("request", company=True)

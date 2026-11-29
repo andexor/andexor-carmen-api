@@ -190,9 +190,15 @@ expect 200 '"title":"Smoke task"' "${BASE}/tasks?status=DONE&company_id=${ID}"
 # Services, the rubric, and scores (specs/004-services-rubric-and-scoring/spec.md). The catalog and
 # the rubric are shared, so nothing is added to them here; only the test company is answered.
 expect 200 '"offered":' "${BASE}/services"
+# An edit that changes nothing is answered with the record as it is, and adds nothing to the preview. It
+# is made so that the answer of the edit is compared with the specification (specs/059-audit2-smaller/spec.md).
+SAME_SERVICE=$(jq -c '.items[0] | {name}' "${BODY}")
+expect 200 '"offered":' -X PATCH -H 'Content-Type: application/json' -d "${SAME_SERVICE}" "${BASE}/services/$(jq -r '.items[0].id' "${BODY}")"
 expect 200 '"section":"FIT"' "${BASE}/rubric"
 CRITERION=$(jq -r '[.items[] | select(.active == 1 and .section == "FIT" and .answer_type == "YES_NO")][0].id' "${BODY}")
 SECOND=$(jq -r '[.items[] | select(.active == 1 and .section == "FIT" and .answer_type == "YES_NO")][1].id' "${BODY}")
+SAME_QUESTION=$(jq -c --arg id "${CRITERION}" '.items[] | select(.id == $id) | {prompt}' "${BODY}")
+expect 200 '"section":"FIT"' -X PATCH -H 'Content-Type: application/json' -d "${SAME_QUESTION}" "${BASE}/rubric/${CRITERION}"
 answer() { echo "{\"answers\":[{\"criterion_id\":\"${CRITERION}\",\"value\":$1}]}"; }
 expect 200 '"fit_score":[0-9]' -X PUT "${JSON[@]}" -d "$(answer '"YES"')" "${BASE}/companies/${ID}/answers"
 expect 200 '"value":"YES"' "${BASE}/companies/${ID}/answers"

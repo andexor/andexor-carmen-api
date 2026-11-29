@@ -89,13 +89,21 @@ def _line(name: str, row: dict[str, Any]) -> str:
     return f"{row.get('title')}{company}" + (f", due {row.get('due_date')}" if name == "tasks_overdue" else "")
 
 
-def digest_sections(lists: dict[str, list[dict[str, Any]]]) -> str:
-    """The lists of a digest as text. Empty when every list is empty: the digest then says NOTHING."""
+def digest_sections(lists: dict[str, list[dict[str, Any]]], most: int | None = None) -> str:
+    """The lists of a digest as text. Empty when every list is empty: the digest then says NOTHING.
+
+    most is how many rows of a list are shown. A list that holds more was cut, and says so: its
+    heading reads "more than" and its last line "and more".
+    """
     parts: list[str] = []
     for name, heading in SECTIONS:
         rows = lists.get(name) or []
-        if rows:
-            parts.append(f"{heading} ({len(rows)})\n" + "\n".join(f"- {_line(name, row)}" for row in rows))
+        cut = most is not None and len(rows) > most
+        shown = rows[:most] if cut else rows
+        if shown:
+            count = f"more than {len(shown)}" if cut else str(len(shown))
+            lines = [f"- {_line(name, row)}" for row in shown] + (["- and more"] if cut else [])
+            parts.append(f"{heading} ({count})\n" + "\n".join(lines))
     return "\n\n".join(parts)
 
 

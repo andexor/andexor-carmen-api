@@ -19,6 +19,17 @@ DAYS = "MON,TUE,WED,THU,FRI"
 
 
 class DigestWindow(unittest.TestCase):
+    def test_a_list_that_was_cut_says_so(self):
+        tasks = [{"title": f"Task {number}", "due_date": "2026-11-30", "company": "Acme"} for number in range(3)]
+        name = notify.SECTIONS[0][0]
+        whole = notify.digest_sections({name: tasks}, 3)
+        cut = notify.digest_sections({name: tasks}, 2)
+        self.assertIn("(3)", whole)
+        self.assertNotIn("and more", whole)
+        self.assertIn("(more than 2)", cut)
+        self.assertTrue(cut.endswith("- and more"))
+        self.assertEqual(cut.count("\n- "), 3)  # two rows and the last line
+
     def test_the_digest_is_due_at_its_hour_and_later_in_the_local_day(self):
         # 2026-11-24 is in standard time: New York is five hours behind UTC.
         before = datetime(2026, 11, 24, 11, 59, tzinfo=UTC)  # 06:59 local
