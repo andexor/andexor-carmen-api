@@ -2781,7 +2781,9 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         # The record of the old values comes first, in the same transaction as the edit.
         statements = await audit(request, agreement_label(current), company_id, current, edits, guard=("agreement", agreement_id))
         if changed:
-            statements.append(update(database, "agreement", changed, agreement_id))
+            # An end date set by hand starts the renewals from its own day: the kept day is emptied.
+            forget: Values = {"renewal_day": None} if "end_date" in changed else {}
+            statements.append(update(database, "agreement", {**changed, **forget}, agreement_id))
         if services is not None:
             statements.append(database.prepare(f"UPDATE agreement SET updated_at = {NOW} WHERE id = ?").bind(agreement_id))
             statements.append(database.prepare("DELETE FROM agreement_service WHERE agreement_id = ?").bind(agreement_id))
@@ -2831,7 +2833,10 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         return error(request, 409)  # the approval is for another end date: this term was already decided
 
     try:
-        end_date = add_months(str(found["end_date"]), int(found["term_months"]))
+        # The term ends on the agreement's own day of the month (specs/061-renewal-day/spec.md): the day
+        # that is kept, or at the first approval the day of the end date, which is then kept.
+        day = int(found.get("renewal_day") or str(found["end_date"])[8:10])
+        end_date = add_months(str(found["end_date"]), int(found["term_months"]), day)
         change = f"The renewal of {agreement_label(found)} has been approved for {found['term_months']} months."
         change = f"{change} The end date has changed from {found['end_date']} to {end_date}."
         log_change(request, change, found["company_id"])
@@ -2848,9 +2853,10 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         marks = ", ".join("?" * len(entry))
         statements = [
             database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {still}").bind(*entry.values(), agreement_id, seen),
-            database.prepare(f"UPDATE agreement SET end_date = ?, updated_at = {NOW} WHERE id = ? AND end_date = ? AND status = 'ACTIVE' RETURNING id").bind(
-                end_date, agreement_id, seen
-            ),
+            database.prepare(
+                f"UPDATE agreement SET end_date = ?, renewal_day = COALESCE(renewal_day, ?), updated_at = {NOW}"
+                " WHERE id = ? AND end_date = ? AND status = 'ACTIVE' RETURNING id"
+            ).bind(end_date, day, agreement_id, seen),
             # The task that the alert made is done: the renewal it asked for was decided.
             database.prepare(
                 f"UPDATE task SET status = 'DONE', completed_at = {NOW} WHERE agreement_id = ? AND status = 'OPEN'"
