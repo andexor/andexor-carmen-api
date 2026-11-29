@@ -79,7 +79,6 @@ from records import (
     clean,
     SHARED_HOSTS,
     derive_domain,
-    is_phrase,
     LINKS,
     primary_change,
     describe_change,
@@ -142,20 +141,6 @@ def env_var(env: Any, name: str) -> str | None:
     """A Worker variable, or None when it is not set."""
     value: Any = getattr(env, name, None)
     return value if isinstance(value, str) and value else None
-
-
-async def phrase_zone(request: Request, given: Values) -> str | None:
-    """The time zone that a date phrase ("tomorrow") in the body or the query is counted in: the setting
-    digest.time_zone (specs/049-audit-fixes-22-26/spec.md). None, which means UTC, when no date is a
-    phrase, so that the setting is read only when it is needed, and when it cannot be read. Never raises."""
-    if not any(key.endswith(("_date", "_at", "_before")) and is_phrase(value) for key, value in given.items()):
-        return None
-    try:
-        row = await db(request).prepare("SELECT value FROM setting WHERE key = 'digest.time_zone'").first()
-        return str(row["value"]) if row and row["value"] else None
-    except Exception as e:
-        log_error(request, "read_time_zone", e)
-        return None
 
 
 async def authorize(request: Request) -> None:
@@ -1058,7 +1043,7 @@ async def list_activities(
 @takes(models.ActivityBody)
 async def create_activity(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, ACTIVITY_FIELDS, await phrase_zone(request, body))
+        values = clean(body, ACTIVITY_FIELDS)
         if values.get("kind") in AUTOMATIC_KINDS:
             raise BadBody("an automatic kind cannot be logged by hand")
     except BadBody as e:
@@ -1091,7 +1076,7 @@ async def create_activity(request: Request, company_id: str, body: dict[str, Any
 @reread
 async def update_activity(request: Request, activity_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, ACTIVITY_FIELDS, await phrase_zone(request, body))
+        values = clean(body, ACTIVITY_FIELDS)
         if values.get("kind") in AUTOMATIC_KINDS:
             raise BadBody("an entry cannot be made automatic")
     except BadBody as e:
@@ -1204,8 +1189,7 @@ async def list_tasks(
     cursor: int = Query(0, ge=0),
 ) -> JSONResponse:
     try:
-        zone = await phrase_zone(request, {"due_before": due_before})
-        due_before = iso_date(due_before, zone=zone) if due_before else None
+        due_before = iso_date(due_before) if due_before else None
     except BadBody as e:
         return failed(request, "read_due_before", e)
     where = ["1 = 1"]
@@ -1228,7 +1212,7 @@ async def list_tasks(
 @takes(models.TaskBody)
 async def create_task(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, TASK_FIELDS, await phrase_zone(request, body))
+        values = clean(body, TASK_FIELDS)
         if not values.get("title"):
             raise BadBody("title is required")
     except BadBody as e:
@@ -1262,7 +1246,7 @@ async def create_task(request: Request, body: dict[str, Any]) -> JSONResponse:
 @reread
 async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, TASK_FIELDS, await phrase_zone(request, body))
+        values = clean(body, TASK_FIELDS)
     except BadBody as e:
         return failed(request, "read_task", e)
 
@@ -2477,7 +2461,7 @@ async def list_deals(
 @takes(contract.DealBody)
 async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, DEAL_FIELDS, await phrase_zone(request, body))
+        values = clean(body, DEAL_FIELDS)
         services = id_list(body, "service_ids") or []
         if not values.get("company_id"):
             raise BadBody("company_id is required")
@@ -2543,7 +2527,7 @@ async def get_deal(request: Request, deal_id: str) -> JSONResponse:
 @reread
 async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, DEAL_FIELDS, await phrase_zone(request, body))
+        values = clean(body, DEAL_FIELDS)
         services = id_list(body, "service_ids")
     except BadBody as e:
         return failed(request, "read_deal", e)
@@ -2755,7 +2739,7 @@ async def list_agreements(
 @takes(contract.AgreementBody)
 async def create_agreement(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, AGREEMENT_FIELDS, await phrase_zone(request, body))
+        values = clean(body, AGREEMENT_FIELDS)
         services = id_list(body, "service_ids") or []
         if not values.get("company_id") or not values.get("type"):
             raise BadBody("company_id and type are required")
@@ -2822,7 +2806,7 @@ async def get_agreement(request: Request, agreement_id: str) -> JSONResponse:
 @reread
 async def update_agreement(request: Request, agreement_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
-        values = clean(body, AGREEMENT_FIELDS, await phrase_zone(request, body))
+        values = clean(body, AGREEMENT_FIELDS)
         services = id_list(body, "service_ids")
     except BadBody as e:
         return failed(request, "read_agreement", e)

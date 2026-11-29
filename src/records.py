@@ -8,7 +8,6 @@ and specs/003-activities-and-tasks/spec.md.
 """
 
 import calendar
-import importlib
 import re
 from datetime import UTC, date, datetime
 from collections.abc import Callable
@@ -153,29 +152,8 @@ DATE_FORMATS = ("%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y", "%Y/%m/%d", "%Y-%m-%d", "%B 
 TIME_FORMATS = ("", " %H:%M", " %H:%M:%S", " %I:%M %p", " %I:%M%p", " %I%p", " %I %p")
 
 
-def fuzzy_moment(text: str, now: datetime) -> datetime | None:
-    """What a phrase such as "next Tuesday" or "tomorrow" means, counted from now, or None.
-
-    Only a phrase the library understands from its first character to its last is accepted, and only
-    one that contains a letter: the library reads bare numbers, even an impossible date, as a time.
-    """
-    if not any(character.isalpha() for character in text):
-        return None
-    # Loaded by name: the package has no type information. Loaded here: it is needed only when all else failed.
-    parsedatetime: Any = importlib.import_module("parsedatetime")
-    calendar = parsedatetime.Calendar(version=parsedatetime.VERSION_CONTEXT_STYLE)
-    found = calendar.nlp(text, sourceTime=now)
-    if not (found and len(found) == 1 and found[0][2] == 0 and found[0][3] == len(text)):
-        return None
-    # For a date that does not exist ("feb 30") the library answers the present moment and says it
-    # found neither a date nor a time. A date in digits was already refused by fixed_moment.
-    if not found[0][1].hasDateOrTime or re.search(r"\d[/-]\d", text):
-        return None
-    return found[0][0]
-
-
 def fixed_moment(text: str) -> datetime | None:
-    """The date or date and time that the text states outright, or None when it is a phrase or nothing."""
+    """The date or date and time that the text states outright, or None when it is anything else."""
     try:
         return datetime.fromisoformat(text)
     except ValueError:
@@ -189,42 +167,29 @@ def fixed_moment(text: str) -> datetime | None:
     return None
 
 
-def is_phrase(text: object) -> bool:
-    """Whether the text is a date phrase such as "tomorrow": one that is counted from today."""
-    return isinstance(text, str) and bool(text.strip()) and fixed_moment(text.strip()) is None
+def parse_moment(text: str) -> datetime:
+    """The date or date and time the text states. Raises BadBody when it is not one of the forms in
+    DATE_FORMATS and TIME_FORMATS, or ISO 8601.
 
-
-def parse_moment(text: str, now: datetime | None = None, zone: str | None = None) -> datetime:
-    """The date or date and time the text names. Raises BadBody when it is not understood.
-
-    A phrase such as "tomorrow" is counted from now in the time zone (a name such as America/New_York),
-    and its answer is a moment in that zone: a person means their own day, and at 8 pm in Atlanta it
-    is already the next day in UTC. With no zone, or an unknown one, it is counted in UTC. now is the
-    local moment a phrase is counted from, unless a test gives one.
+    Only a date stated outright is read (specs/068-explicit-dates/spec.md). A relative date such as
+    "tomorrow" or "next friday" is refused: the screen turns it into a date, where the person sees
+    the result and their own time zone is known.
     """
     moment = fixed_moment(text)
     if moment:
         return moment
-    local: ZoneInfo | None = None
-    try:
-        local = ZoneInfo(zone) if zone else None
-    except Exception:  # an unknown name; the zone data itself comes from the tzdata package
-        pass
-    moment = fuzzy_moment(text, now or datetime.now(local or UTC).replace(tzinfo=None))
-    if moment:
-        return moment.replace(tzinfo=local) if local else moment
     raise BadBody("a date is not understood")  # the text itself is not logged: it is the caller's data
 
 
-def iso_date(text: str, now: datetime | None = None, zone: str | None = None) -> str:
+def iso_date(text: str) -> str:
     """The date as YYYY-MM-DD. Raises BadBody when the text is not understood."""
-    return parse_moment(text, now, zone).date().isoformat()
+    return parse_moment(text).date().isoformat()
 
 
-def iso_timestamp(text: str, now: datetime | None = None, zone: str | None = None) -> str:
+def iso_timestamp(text: str) -> str:
     """The moment as YYYY-MM-DDTHH:MM:SSZ in UTC. A time with no zone is taken as UTC. Raises BadBody
     when the text is not understood."""
-    moment = parse_moment(text, now, zone)
+    moment = parse_moment(text)
     try:
         if moment.tzinfo:
             moment = moment.astimezone(UTC)
@@ -248,20 +213,19 @@ def local_date(zone: str | None, now: datetime | None = None) -> tuple[str, str]
     return moment.astimezone(UTC).date().isoformat(), "UTC"
 
 
-def iso(column: str, text: str, zone: str | None = None) -> str:
+def iso(column: str, text: str) -> str:
     """The text in the stored form of the column. In the data model every date column is named
     *_date and every moment column *_at, so the name decides, for every table."""
     if column.endswith("_date"):
-        return iso_date(text, zone=zone)
+        return iso_date(text)
     if column.endswith("_at"):
-        return iso_timestamp(text, zone=zone)
+        return iso_timestamp(text)
     return text
 
 
-def clean(body: Values, fields: dict[str, type], zone: str | None = None) -> Values:
+def clean(body: Values, fields: dict[str, type]) -> Values:
     """The writable keys of a request body. Unknown keys are dropped, a blank string becomes None, and
-    a date is put in ISO 8601 form. Raises BadBody for a wrong type or a date that is not understood.
-    zone is the time zone that a date phrase is counted in; see parse_moment."""
+    a date is put in ISO 8601 form. Raises BadBody for a wrong type or a date that is not understood."""
     values: Values = {}
     for key, kind in fields.items():
         if key not in body:
@@ -270,7 +234,7 @@ def clean(body: Values, fields: dict[str, type], zone: str | None = None) -> Val
         if isinstance(value, str) and kind is str:
             value = value.strip() or None
             if value:
-                value = iso(key, value, zone)
+                value = iso(key, value)
         elif kind is bool and value in (True, False):  # also accepts 0 and 1
             value = int(value)
         elif value is not None and (type(value) is not kind or kind is bool):
