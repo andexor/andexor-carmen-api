@@ -503,6 +503,14 @@ class Records(unittest.TestCase):
         with self.assertRaises(records.BadBody):
             records.clean({"due_date": "13/45/2026"}, records.TASK_FIELDS)
 
+    def test_a_date_that_does_not_exist_is_refused_and_never_read_as_today(self):
+        # The phrase library answers the present moment for these; that answer is not a date.
+        for text in ("feb 30", "sep 31", "Nov 31, 2027", "30 Feb 2026", "Feb 29 2027", "june 31 2027", "2027-02-29 noon", "02/30/2026 5pm"):
+            for convert in (records.iso_date, records.iso_timestamp):
+                with self.assertRaises(records.BadBody, msg=text):
+                    convert(text)
+        self.assertEqual(records.iso_date("feb 28", datetime.datetime(2026, 1, 5)), "2026-02-28")  # a real one is still read
+
     def test_clean_reformats_date_columns_only(self):
         self.assertEqual(records.clean({"due_date": " 12/1/2026 ", "title": "12/1/2026"}, records.TASK_FIELDS), {"due_date": "2026-12-01", "title": "12/1/2026"})
         self.assertEqual(records.clean({"occurred_at": "12/1/2026", "body": None}, records.ACTIVITY_FIELDS), {"occurred_at": "2026-12-01T00:00:00Z", "body": None})

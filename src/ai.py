@@ -137,7 +137,7 @@ def untag(value: str, tags: str) -> str:
     if not tags:
         return value
     while True:  # again, because taking one out of "</pa</pages>ges>" leaves another
-        cleaned = re.sub(rf"<\s*/?\s*(?:{tags})\s*>", "", value, flags=re.IGNORECASE)
+        cleaned = re.sub(rf"<\s*/?\s*(?:{tags})\b[^>]*>", "", value, flags=re.IGNORECASE)
         if cleaned == value:
             return value
         value = cleaned
@@ -360,8 +360,8 @@ class Claude:
             replies.append(reply)
             if reply.get("stop_reason") != "pause_turn":
                 return replies
-            # The paused answer goes back unchanged, and the API carries on from it.
-            messages = [*body["messages"], {"role": "assistant", "content": reply["content"]}]
+            # Every paused answer goes back unchanged, in order, and the API carries on from the last.
+            messages = [*messages, {"role": "assistant", "content": reply["content"]}]
         raise RunError("Claude paused the search too many times")
 
     async def find_facts(self, env: Any, model_id: str, dossier: str, keys: list[Row]) -> tuple[list[Any], list[Row]]:

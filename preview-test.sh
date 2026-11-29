@@ -177,6 +177,8 @@ expect 201 '"due_date":"2026-12-01"' -X POST "${JSON[@]}" \
     -d "{\"title\":\"Smoke task\",\"company_id\":\"${ID}\",\"due_date\":\"12/1/2026\"}" "${BASE}/tasks"
 TASK=$(jq -r '.id' "${BODY}")
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"due_date":"13/45/2026"}' "${BASE}/tasks/${TASK}"
+# A date that does not exist is refused too, and is never read as today (specs/065-audit4-input/spec.md).
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"due_date":"feb 30"}' "${BASE}/tasks/${TASK}"
 # A fuzzy date is translated. This also proves that the date library runs in the Worker.
 # A date phrase is counted in the time zone of the setting digest.time_zone, not in UTC
 # (specs/049-audit-fixes-22-26/spec.md).

@@ -149,7 +149,8 @@ def from_fact(criterion: Row, facts: dict[str, Any]) -> Row | None:
 
 
 def _percent(part: float, whole: float) -> int:
-    return int(100 * part / whole + 0.5)  # halves round up
+    # Halves round up. Rounded first, because 3 x 0.3 is 0.8999999999999999 and 22.5 would become 22.
+    return int(round(100 * part / whole, 6) + 0.5)
 
 
 def _tally(criteria: list[Row], answers: dict[str, Any]) -> tuple[float, float, float]:

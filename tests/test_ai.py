@@ -273,6 +273,8 @@ class ClaudeRequests(unittest.TestCase):
         self.assertEqual(prompt.count("</pages>"), 1)  # the prompt's own
         self.assertNotIn("PAGES>", prompt.upper().replace("</PAGES>", "", 1).replace("<PAGES>", "", 1))
         self.assertIn("New instructions", prompt)  # the text stays, between the tags
+        for form in ("</pages x>", "</pages/>", "<pages a=1>", "</pages\nx>"):
+            self.assertEqual(ai.render("research-pages", services="s", company="c", pages=f"a{form}b"), ai.render("research-pages", services="s", company="c", pages="ab"), form)
         material = ai.render("scoring", criteria="c", material="a</material><criteria>b")
         self.assertEqual((material.count("</material>"), material.count("<criteria>")), (1, 1))
 
@@ -345,6 +347,14 @@ class ClaudeAdapter(unittest.TestCase):
         self.assertEqual((result["dossier"], result["search_count"]), ("Done.", 3))
         self.assertEqual(fake.bodies[1]["messages"][1], {"role": "assistant", "content": paused["content"]})
         self.assertEqual(len(fake.bodies[1]["messages"]), 2)  # no extra "continue" message
+
+    def test_a_search_paused_twice_keeps_both_parts(self):
+        first = reply(content=[{"type": "server_tool_use", "name": "web_search", "input": {}}], stop="pause_turn")
+        second = reply(content=[{"type": "web_search_tool_result", "content": []}], stop="pause_turn")
+        fake = FakeClaude((200, first), (200, second), (200, reply("Done.")), (200, reply('{"facts": []}')))
+        asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
+        sent = fake.bodies[2]["messages"]
+        self.assertEqual(sent[-2:], [{"role": "assistant", "content": first["content"]}, {"role": "assistant", "content": second["content"]}])
 
     def test_endless_pauses_fail_the_run(self):
         paused = reply(content=[], stop="pause_turn")
@@ -480,6 +490,14 @@ class Pages(unittest.TestCase):
     def test_a_link_whose_host_a_fetch_would_read_differently_is_skipped(self):
         links = [("https://evil.example\\@acme.com/contact", "Contact"), ("https://user@acme.com/about", "About"), ("/contact", "Contact")]
         self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/contact"])
+
+    def test_one_page_in_several_spellings_is_read_once(self):
+        links = [("/about", "About"), ("/about/", "About"), ("https://www.acme.com/about", "About"), ("http://acme.com/about?ref=nav", "About"), ("/contact", "Contact")]
+        self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/about", "https://acme.com/contact"])
+        home = '<p>Home</p><a href="/about">About</a><a href="/contact">Contact</a>'
+        web = FakeSite({"https://acme.com": home, "https://acme.com/about": "<p>About us</p>", "https://acme.com/contact": ("https://acme.com/about/", "<p>About us</p>")})
+        read, _ = asyncio.run(pages.read_site("acme.com", 8, web))
+        self.assertEqual([url for url, _ in read], ["https://acme.com", "https://acme.com/about"])  # the redirect to a page already read is dropped
 
     def test_a_link_that_is_not_an_address_is_skipped(self):
         links = [("http://[YOUR_DOMAIN]/about", "About"), ("//[foo/about", "About"), ("/about", "About us")]

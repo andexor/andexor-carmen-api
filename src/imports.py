@@ -34,6 +34,10 @@ COMPANY_TARGETS = (
 )
 CONTACT_TARGETS = ("name", "title", "email", "phone", "notes")
 FACT = "fact"
+# Two columns with one of these targets are joined with a space (first name and last name, two
+# address lines). For any other target the first column that holds a value is kept: two websites
+# or two emails joined are neither.
+JOINED = frozenset({"company.name", "company.street", "company.summary", "contact.name", "contact.notes"})
 TARGETS = (*(f"company.{f}" for f in COMPANY_TARGETS), *(f"contact.{f}" for f in CONTACT_TARGETS), FACT)
 
 # The header of a column, in the form fact_key gives it, and the target that is suggested for it.
@@ -123,7 +127,10 @@ def row_values(
                 raise BadBody(f"The column {header} holds a date that is not understood") from e
             continue
         record, field = (company, target[8:]) if target.startswith("company.") else (contact, target[8:])
-        record[field] = f"{record[field]} {value}" if field in record else value
+        if field not in record:
+            record[field] = value
+        elif target in JOINED:
+            record[field] = f"{record[field]} {value}"
 
     if not (company.get("name") or company.get("website")):
         raise BadBody("The row has no company name and no website")
