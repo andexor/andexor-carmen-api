@@ -69,6 +69,50 @@ class RunHandlerTest(unittest.TestCase):
             # The failure cannot be written: False, so that the queue delivers the message again.
             self.assertFalse(asyncio.run(api.process_run(SimpleNamespace(DB=Database(dict(RUN), writes=False)), "r1")))
 
+    def test_a_run_that_cannot_be_read_is_ended_by_its_id_and_not_delivered_again(self):
+        class Unread(Database):
+            """The read of the run fails. What is sent in a batch is kept."""
+
+            def __init__(self) -> None:
+                super().__init__(None)
+                self.sent: list[str] = []
+
+            def prepare(self, sql: str) -> "Unread":
+                self.sent.append(sql)
+                return self
+
+            async def first(self) -> dict[str, Any] | None:
+                raise RuntimeError("the database is away")
+
+        database = Unread()
+        with self.assertLogs("carmen"):
+            self.assertTrue(asyncio.run(api.process_run(SimpleNamespace(DB=database), "r1")))  # settled: the work is not tried again
+        entry, waiting, own = database.sent[1:]
+        self.assertTrue(entry.startswith("INSERT INTO activity"))
+        self.assertIn("input_run_id = ? AND status = 'QUEUED'", waiting)
+        self.assertTrue(own.endswith("WHERE id = ? AND status = 'QUEUED'"))
+        # Even when the run cannot be ended either, nothing is raised and the message is settled: the scheduler ends it.
+        away = Unread()
+        away.writes = False
+        with self.assertLogs("carmen"):
+            self.assertTrue(asyncio.run(api.process_run(SimpleNamespace(DB=away), "r1")))
+
+    def test_the_scheduler_stops_runs_that_nothing_works_on(self):
+        class Stuck(Database):
+            async def all(self) -> dict[str, Any]:
+                return {"results": [{**RUN, "id": "r7"}, {**RUN, "id": "r8", "status": "RUNNING", "kind": "SCORING"}]}
+
+            async def batch(self, statements: list[Any]) -> None:
+                self.sql.append("batch")
+
+        database = Stuck(None)
+        with self.assertLogs("carmen") as logged:
+            self.assertEqual(asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=database))), 2)
+        self.assertEqual(database.sql, ["batch", "batch"])  # one fail_run for each, and no run is started
+        self.assertIn("The run did not finish and was stopped", "".join(logged.output))
+        self.assertIn("r.status = 'QUEUED' AND r.created_at <", api.STUCK_RUNS)
+        self.assertIn("r.status = 'RUNNING' AND r.started_at <", api.STUCK_RUNS)
+
     def test_a_run_that_another_delivery_has_is_left_alone(self):
         class Taken(Database):
             """The run is read as QUEUED, and the claim finds it taken: another delivery was first."""

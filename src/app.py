@@ -3363,6 +3363,55 @@ async def fail_run(env: Any, run: Row, message: str) -> None:
     await database.batch(statements)
 
 
+UNREAD_RUN = "The run could not be read from the database and was stopped; see the Worker log"
+# shortcut: a constant, not a setting; make it the setting ai.run.stuck_minutes when the limit must change without a deploy
+STUCK_RUN_MINUTES = 60  # a queue consumer cannot work this long, so such a run was cut off or its message was lost
+STUCK_RUN = "The run did not finish and was stopped"
+STUCK_RUNS = (
+    "SELECT r.*, m.label, m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
+    " WHERE (r.status = 'QUEUED' AND r.created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
+    " OR (r.status = 'RUNNING' AND r.started_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
+    " ORDER BY r.created_at LIMIT 25"
+)
+
+
+async def fail_unread_run(env: Any, run_id: str) -> None:
+    """End a run whose row could not be read, by its id alone, with the scoring runs that wait for it
+    and a timeline entry (specs/058-audit2-stuck-runs/spec.md). The work is not tried again. It never
+    raises: a run that cannot be ended here is ended by the scheduler (stop_stuck_runs)."""
+    database, now = env.DB, now_ms()
+    queued = "(SELECT status FROM ai_run WHERE id = ?) = 'QUEUED'"
+    entry = (
+        "INSERT INTO activity (id, company_id, kind, body, created_by)"
+        " SELECT ?, r.company_id, 'SYSTEM', upper(substr(r.kind, 1, 1)) || lower(substr(r.kind, 2)) || ' run by ' || m.label || ' failed: ' || ?,"
+        " r.requested_by FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id WHERE r.id = ? AND r.status = 'QUEUED'"
+    )
+    waiting = f"UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE input_run_id = ? AND status = 'QUEUED' AND {queued}"
+    own = "UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ? AND status = 'QUEUED'"
+    try:
+        run_log(run_id, "failed", UNREAD_RUN)
+        await database.batch(
+            [
+                database.prepare(entry).bind(str(uuid.uuid4()), UNREAD_RUN, run_id),
+                database.prepare(waiting).bind("The research run it was to score failed", now, run_id, run_id),
+                database.prepare(own).bind(UNREAD_RUN, now, run_id),  # last: the two above look at its status
+            ]
+        )
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "fail_unread_run", "error": type(e).__name__}))
+
+
+async def stop_stuck_runs(env: Any) -> int:
+    """The scheduler's step for runs that nothing works on any more: every run that has been QUEUED
+    or RUNNING longer than STUCK_RUN_MINUTES is marked FAILED, with a log line and a timeline
+    entry (fail_run). Returns how many. No run is started again."""
+    age = f"-{STUCK_RUN_MINUTES} minutes"
+    found = await env.DB.prepare(STUCK_RUNS).bind(age, age).all()
+    for run in found["results"]:
+        await fail_run(env, run, STUCK_RUN)
+    return len(found["results"])
+
+
 async def start_waiting(env: Any, run_id: str) -> None:
     """Queue the scoring runs that waited for this research run's dossier. The research is stored by
     now, so a failure here fails only the run that could not be started, never the research run."""
@@ -3443,6 +3492,11 @@ async def process_run(env: Any, run_id: str) -> bool:
             await start_waiting(env, run_id)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "error", "error": type(e).__name__, "detail": str(e)}))
+        if run is None:
+            # The first read failed, so nothing is known of the run but its id. It is ended by that id
+            # and the message is settled: delivering it again would start the work a second time.
+            await fail_unread_run(env, run_id)
+            return True
         try:
             if run and not stored:  # a run whose result is stored stays SUCCEEDED
                 # Our own messages are safe to show. Anything else stays in the log.
@@ -4366,7 +4420,7 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
     variable EMAIL_PROVIDER says, and makes the digest now. The Cron Trigger never sets it.
     """
     provider = notify.PROVIDERS["CLOUDFLARE"] if email else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "alerts": 0, "digest": None, "failed": []}
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "alerts": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
         f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}')"
@@ -4388,6 +4442,11 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
     except Exception as e:
         scheduler_log("failed", f"end_agreements: {type(e).__name__}: {e}")
         summary["failed"].append("end_agreements")
+    try:
+        summary["runs_stopped"] = await stop_stuck_runs(env)
+    except Exception as e:
+        scheduler_log("failed", f"stop_stuck_runs: {type(e).__name__}: {e}")
+        summary["failed"].append("stop_stuck_runs")
     try:
         summary["uptime"] = await uptime_checks(env, settings)
     except Exception as e:
