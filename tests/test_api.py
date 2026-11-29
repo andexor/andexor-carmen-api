@@ -277,10 +277,10 @@ class Routes(unittest.TestCase):
         self.assertIn("UPTIME_CHECK", changed.sent[1][1])
 
     def test_only_a_lead_or_a_prospect_with_a_public_website_is_measured(self):
-        lead = {"stage": "LEAD", "archived_at": None, "website": "acme.com"}
+        lead = {"stage": "LEAD", "archived_at": None, "website": "acme.com", "domain": "acme.com"}
         self.assertTrue(api.may_measure(lead))
         self.assertTrue(api.may_measure({**lead, "stage": "PROSPECT"}))
-        for change in ({"stage": "CUSTOMER"}, {"stage": "DISQUALIFIED"}, {"archived_at": "2026-11-26T00:00:00Z"}, {"website": None}, {"website": "localhost"}):
+        for change in ({"stage": "CUSTOMER"}, {"stage": "DISQUALIFIED"}, {"archived_at": "2026-11-26T00:00:00Z"}, {"website": None}, {"website": "localhost"}, {"domain": None}):
             self.assertFalse(api.may_measure({**lead, **change}), change)
 
     def test_a_setting_of_the_uptime_checker_is_used_first_and_falls_back_to_its_constant(self):

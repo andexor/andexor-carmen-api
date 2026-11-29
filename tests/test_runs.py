@@ -69,6 +69,30 @@ class RunHandlerTest(unittest.TestCase):
             # The failure cannot be written: False, so that the queue delivers the message again.
             self.assertFalse(asyncio.run(api.process_run(SimpleNamespace(DB=Database(dict(RUN), writes=False)), "r1")))
 
+    def test_a_run_that_another_delivery_has_is_left_alone(self):
+        class Taken(Database):
+            """The run is read as QUEUED, and the claim finds it taken: another delivery was first."""
+
+            async def first(self) -> dict[str, Any] | None:
+                return None if "RETURNING id" in self.last else self.run_row
+
+        database = Taken({**RUN, "provider": "STUB"})
+        with self.assertLogs("carmen") as logged:
+            self.assertTrue(asyncio.run(api.process_run(SimpleNamespace(DB=database), "r1")))
+        self.assertIn("another delivery has the run", "".join(logged.output))
+        self.assertIn("AND status = 'QUEUED' RETURNING id", database.last)  # the claim was the last statement: no model was called
+
+    def test_a_measured_question_reads_the_stored_facts_under_the_run_s_facts(self):
+        stored = [{"key": "uptime_percent", "value": "100"}, {"key": "pagespeed_mobile", "value": "40"}]
+        of_run = [{"key": "pagespeed_mobile", "value": "95"}, {"key": "has_blog", "value": "YES"}]
+        self.assertEqual(api.facts_for_measuring(stored, of_run), {"uptime_percent": "100", "pagespeed_mobile": "95", "has_blog": "YES"})
+
+    def test_a_page_on_a_shared_site_is_not_measured(self):
+        lead = {"stage": "LEAD", "archived_at": None, "website": "https://acme.example", "domain": "acme.example"}
+        self.assertTrue(api.may_measure(lead))
+        self.assertFalse(api.may_measure({**lead, "website": "https://www.facebook.com/acme", "domain": None}))
+        self.assertIn("c.domain IS NOT NULL", api.UPTIME_DUE)
+
     def test_a_scoring_run_that_cannot_be_started_fails_alone(self):
         database = Database(None)
         with self.assertLogs("carmen", level="ERROR"):

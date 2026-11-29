@@ -3249,6 +3249,12 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
     return statements, {**output, "dossier": dossier}, f"{len(facts)} facts proposed{ai.skipped_note(output)}"
 
 
+def facts_for_measuring(stored: list[Row], of_run: list[Row]) -> dict[str, str]:
+    """The facts a measured question is answered from: the company's stored facts, with the facts of
+    the research run that is being scored laid over them."""
+    return {fact["key"]: fact["value"] for fact in [*stored, *of_run]}
+
+
 async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
     database = env.DB
     company = await database.prepare("SELECT * FROM company WHERE id = ?").bind(run["company_id"]).first()
@@ -3258,10 +3264,15 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         sql = "SELECT key, value FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
         facts = await database.prepare(sql).bind(run["input_run_id"]).all()
         text = ai.material(company, facts["results"], source["dossier"] if source else None)
+        # A measured question is answered from a stored fact that no research run holds (uptime_percent
+        # is written by the checker), so the company's own facts are read as well.
+        stored = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
+        known = facts_for_measuring(stored["results"], facts["results"])
     else:
         # The company's latest fact for each key.
         facts = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
         text = ai.material(company, facts["results"])
+        known = facts_for_measuring(facts["results"], [])
     criteria, services, thresholds = await load_rubric(database)
     in_use = scoring_in_use(criteria, services)
     # A measured criterion is answered by code from its fact, and no model is asked it: a model that
@@ -3271,7 +3282,6 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     answers, dropped = ai.clean_answers(output.get("answers"), asked)
     if dropped:
         run_log(run["id"], "answers_dropped", str(dropped))
-    known = {fact["key"]: fact["value"] for fact in facts["results"]}
     answers += ai.clean_answers([from_fact(criterion, known) for criterion in in_use], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)
@@ -3293,7 +3303,7 @@ async def fail_run(env: Any, run: Row, message: str) -> None:
     run_log(run["id"], "failed", message)
     waiting = "UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE input_run_id = ? AND status = 'QUEUED'"
     statements = [
-        database.prepare("UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ?").bind(
+        database.prepare("UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ? AND status != 'SUCCEEDED'").bind(
             message, now, run["id"]
         ),
         database.prepare(waiting).bind("The research run it was to score failed", now, run["id"]),
@@ -3346,7 +3356,11 @@ async def process_run(env: Any, run_id: str) -> bool:
             return True
 
         started = now_ms()
-        await database.prepare("UPDATE ai_run SET status = 'RUNNING', started_at = ? WHERE id = ?").bind(started, run_id).run()
+        # The claim: only one delivery of a message gets the run, so a paid model is not called twice.
+        claim = "UPDATE ai_run SET status = 'RUNNING', started_at = ? WHERE id = ? AND status = 'QUEUED' RETURNING id"
+        if not await database.prepare(claim).bind(started, run_id).first():
+            run_log(run_id, "skipped", "another delivery has the run")
+            return True
         model = await database.prepare("SELECT * FROM ai_model WHERE id = ?").bind(run["ai_model_id"]).first()
         clock = time.monotonic()
         if run["kind"] == "RESEARCH":
@@ -4403,7 +4417,7 @@ UPTIME_SETTINGS = {
 # shortcut: a company whose website cannot be checked stays at the front of the queue, so when one run reads more than sites_per_run of them, fewer sites are checked per run; leave them out in the query then
 UPTIME_SCAN = 2
 UPTIME_COUNTS = (
-    "SELECT c.id, c.website, c.stage, c.archived_at, COUNT(u.id) AS checks, COALESCE(SUM(u.up), 0) AS ups,"
+    "SELECT c.id, c.website, c.domain, c.stage, c.archived_at, COUNT(u.id) AS checks, COALESCE(SUM(u.up), 0) AS ups,"
     " (SELECT f.value FROM enrichment_fact f WHERE f.company_id = c.id AND f.key = 'uptime_percent'"
     " ORDER BY f.observed_at DESC, f.created_at DESC LIMIT 1) AS stored"
     " FROM company c LEFT JOIN uptime_check u ON u.company_id = c.id"
@@ -4412,6 +4426,7 @@ UPTIME_COUNTS = (
 # company that was never checked comes first, the newest first.
 UPTIME_DUE = (
     f"{UPTIME_COUNTS} WHERE c.stage IN ('LEAD', 'PROSPECT') AND c.archived_at IS NULL AND c.website IS NOT NULL"
+    " AND c.domain IS NOT NULL"  # a page on a shared site says nothing about the business, and is not ours to call
     " GROUP BY c.id HAVING COUNT(u.id) < ?"
     " AND (MAX(u.checked_at) IS NULL OR MAX(u.checked_at) < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
     " ORDER BY MAX(u.checked_at) IS NOT NULL, MAX(u.checked_at), c.created_at DESC LIMIT ?"
@@ -4468,7 +4483,12 @@ async def uptime_company(request: Request, company_id: str) -> Row | None:
 
 
 def may_measure(company: Row) -> bool:
-    return company["stage"] in ("LEAD", "PROSPECT") and not company["archived_at"] and pages.site_url(company["website"]) is not None
+    return (
+        company["stage"] in ("LEAD", "PROSPECT")
+        and not company["archived_at"]
+        and bool(company.get("domain"))  # not a page on a shared site
+        and pages.site_url(company["website"]) is not None
+    )
 
 
 @app.get("/api/v1/companies/{company_id}/uptime", response_model=contract.Uptime)
