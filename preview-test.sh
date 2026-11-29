@@ -281,6 +281,25 @@ expect 200 '"service_ids":\["web-development"\]' "${BASE}/deals/${DEAL}"
 # The change log (specs/018-change-log/spec.md): an edit of any record leaves the old value on the timeline.
 expect 200 '"city":"Atlanta"' -X PATCH "${JSON[@]}" -d '{"city":"Atlanta"}' "${BASE}/companies/${ID}"
 expect 200 "The city of the company Smoke Test ${RUN} has been set to "'\\"Atlanta\\"\.' "${BASE}/companies/${ID}/activities?kind=SYSTEM"
+# Two edits of one field at the same moment (specs/060-true-old-value/spec.md): both are stored, and
+# only one of the two entries says that it replaced Atlanta; the other names the first one's value.
+edit() {
+    curl -s -o /dev/null --write-out '%{http_code}' -X PATCH "${JSON[@]}" -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
+        -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" -d "$1" "${BASE}/companies/${ID}"
+}
+edit '{"city":"Boston"}' > "${FILE}.a" &
+edit '{"city":"Chicago"}' > "${FILE}.b" &
+wait
+if [[ "$(cat "${FILE}.a" "${FILE}.b"; rm -f "${FILE}.a" "${FILE}.b")" != "200200" ]]; then
+    echo "FAILED: two edits of a company at the same moment should both succeed"
+    exit 1
+fi
+expect 200 '"kind":"SYSTEM"' "${BASE}/companies/${ID}/activities?kind=SYSTEM&limit=200"
+if [[ "$(jq '[.items[] | select(.body | contains("has changed from \"Atlanta\" to"))] | length' "${BODY}")" != "1" ]]; then
+    echo "FAILED: of two edits at the same moment, one entry should name Atlanta as the old value: $(jq -c '[.items[].body | select(contains("city"))]' "${BODY}")"
+    exit 1
+fi
+echo "ok: two edits at the same moment left entries that name the values they replaced"
 expect 200 '"title":"Smoke task 2"' -X PATCH "${JSON[@]}" -d '{"title":"Smoke task 2"}' "${BASE}/tasks/${TASK}"
 expect 200 'The title of the task Smoke task has changed from \\"Smoke task\\" to \\"Smoke task 2\\"\.' "${BASE}/companies/${ID}/activities?kind=SYSTEM&limit=200"
 

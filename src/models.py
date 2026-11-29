@@ -61,6 +61,7 @@ class Agreement(Row):
     end_basis_reason: str | None
     term_months: int | None
     proposals_started_at: str | None = Field(description="A time in UTC, ISO 8601")
+    renewal_day: int | None
 
 
 class AgreementService(Row):
