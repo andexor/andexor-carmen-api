@@ -23,7 +23,7 @@ def field(body: Any, name: str) -> Any:
 
 class Default(asgi.entrypoint(app)):
     """Requests go to the FastAPI application. A message on the RUNS queue carries one AI run, one CSV import,
-    or one proposals job.
+    one proposals job, or the rescore job.
     The Cron Trigger runs the scheduler every hour."""
 
     # The machine methods, for another Worker that calls over a Service Binding: await env.CARMEN.create_lead({...}).
@@ -47,7 +47,7 @@ class Default(asgi.entrypoint(app)):
             elif agreement_id:
                 await process_proposals(env, str(agreement_id), field(message.body, "real") is True, field(message.body, "fresh") is True)
             elif field(message.body, "rescore") is True:
-                await process_rescore(env, field(message.body, "force") is True)  # never raises; a rescoring that fails is made again by the scheduler
+                await process_rescore(env, field(message.body, "force") is True)  # never raises; a job that fails is stopped and reported
             elif not (run_id := field(message.body, "run_id")):
                 # Only Carmen's own code sends a message, so this is a mistake in a sender. It is said
                 # once and the message is dropped: delivering it again would change nothing.
