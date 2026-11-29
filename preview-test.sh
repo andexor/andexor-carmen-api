@@ -179,12 +179,10 @@ TASK=$(jq -r '.id' "${BODY}")
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"due_date":"13/45/2026"}' "${BASE}/tasks/${TASK}"
 # A date that does not exist is refused too, and is never read as today (specs/065-audit4-input/spec.md).
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"due_date":"feb 30"}' "${BASE}/tasks/${TASK}"
-# A fuzzy date is translated. This also proves that the date library runs in the Worker.
-# A date phrase is counted in the time zone of the setting digest.time_zone, not in UTC
-# (specs/049-audit-fixes-22-26/spec.md).
-expect 200 '"key":"digest.time_zone"' "${BASE}/settings"
-ZONE=$(jq -r '.items[] | select(.key == "digest.time_zone") | .value' "${BODY}")
-expect 200 "\"due_date\":\"$(TZ="${ZONE:-UTC}" date -d tomorrow +%F)\"" -X PATCH "${JSON[@]}" -d '{"due_date":"tomorrow"}' "${BASE}/tasks/${TASK}"
+# A relative date is refused: the API reads only a date stated outright (specs/068-explicit-dates/spec.md).
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"due_date":"tomorrow"}' "${BASE}/tasks/${TASK}"
+TOMORROW=$(date -u -d tomorrow +%F)
+expect 200 "\"due_date\":\"${TOMORROW}\"" -X PATCH "${JSON[@]}" -d "{\"due_date\":\"${TOMORROW}\"}" "${BASE}/tasks/${TASK}"
 expect 200 '"title":"Smoke task"' "${BASE}/companies/${ID}"
 expect 200 '"completed_at":"2' -X PATCH "${JSON[@]}" -d '{"status":"DONE"}' "${BASE}/tasks/${TASK}"
 expect 200 '"title":"Smoke task"' "${BASE}/tasks?status=DONE&company_id=${ID}"

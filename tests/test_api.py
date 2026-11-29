@@ -465,25 +465,29 @@ class Records(unittest.TestCase):
         for text, expected in moments.items():
             self.assertEqual(records.iso_timestamp(text), expected, text)
 
-    def test_a_fuzzy_date_is_tried_last(self):
-        now = datetime.datetime(2026, 11, 23, 15, 0, 0)  # a Monday
-        dates = {
-            "tomorrow": "2026-11-24",
-            "today": "2026-11-23",
-            "yesterday": "2026-11-22",
-            "next week": "2026-11-30",
-            "next Tuesday": "2026-12-01",
-            "Friday": "2026-11-27",
-            "in 3 days": "2026-11-26",
-            "next month": "2026-12-01",
-            "end of month": "2026-11-30",
-        }
-        for text, expected in dates.items():
-            self.assertEqual(records.iso_date(text, now), expected, text)
-        self.assertEqual(records.iso_timestamp("friday at 3pm", now), "2026-11-27T15:00:00Z")
-        self.assertEqual(records.iso_timestamp("noon tomorrow", now), "2026-11-24T12:00:00Z")
-        # A real date is never read as a phrase.
-        self.assertEqual(records.iso_date("Dec 1, 2026", now), "2026-12-01")
+    def test_a_relative_date_is_refused_in_every_field(self):
+        # specs/068-explicit-dates/spec.md: the screen turns "tomorrow" into a date; the API reads only a date stated outright.
+        phrases = ("tomorrow", "today", "yesterday", "next week", "next Tuesday", "Friday", "this friday", "last friday", "in 3 days", "3 months from today", "next month", "end of month", "friday at 3pm", "noon tomorrow", "now")
+        for text in phrases:
+            for convert in (records.iso_date, records.iso_timestamp):
+                with self.assertRaises(records.BadBody, msg=text):
+                    convert(text)
+            with self.assertRaises(records.BadBody, msg=text):
+                records.fact_value(text, "DATE")
+        lists: list[dict[str, type]] = [getattr(records, name) for name in dir(records) if name.endswith("_FIELDS") and isinstance(getattr(records, name), dict)]
+        date_fields = [(fields, field) for fields in lists for field in fields if field.endswith(("_date", "_at"))]
+        self.assertGreaterEqual(len(date_fields), 8)  # every date field of every record, whatever is added later
+        for fields, field in date_fields:
+            with self.assertRaises(records.BadBody, msg=field):
+                records.clean({field: "tomorrow"}, fields)
+        # A date that is stated outright is read as always.
+        self.assertEqual(records.iso_date("Dec 1, 2026"), "2026-12-01")
+        self.assertEqual(records.clean({"expected_close_date": "3/1/2027"}, records.DEAL_FIELDS), {"expected_close_date": "2027-03-01"})
+
+    def test_the_date_library_is_gone(self):
+        self.assertNotIn("parsedatetime", (ROOT / "pyproject.toml").read_text())
+        for module in ("records.py", "app.py"):
+            self.assertNotIn("parsedatetime", (ROOT / "src" / module).read_text(), module)
 
     def test_a_service_id_is_in_the_form_of_a_page_name(self):
         self.assertEqual(records.new_service_id(None, "SEO Audit"), "seo-audit")
@@ -504,12 +508,11 @@ class Records(unittest.TestCase):
             records.clean({"due_date": "13/45/2026"}, records.TASK_FIELDS)
 
     def test_a_date_that_does_not_exist_is_refused_and_never_read_as_today(self):
-        # The phrase library answers the present moment for these; that answer is not a date.
         for text in ("feb 30", "sep 31", "Nov 31, 2027", "30 Feb 2026", "Feb 29 2027", "june 31 2027", "2027-02-29 noon", "02/30/2026 5pm"):
             for convert in (records.iso_date, records.iso_timestamp):
                 with self.assertRaises(records.BadBody, msg=text):
                     convert(text)
-        self.assertEqual(records.iso_date("feb 28", datetime.datetime(2026, 1, 5)), "2026-02-28")  # a real one is still read
+        self.assertEqual(records.iso_date("Feb 28, 2026"), "2026-02-28")  # a real one is still read
 
     def test_clean_reformats_date_columns_only(self):
         self.assertEqual(records.clean({"due_date": " 12/1/2026 ", "title": "12/1/2026"}, records.TASK_FIELDS), {"due_date": "2026-12-01", "title": "12/1/2026"})
@@ -680,10 +683,9 @@ class Records(unittest.TestCase):
             records.iso_timestamp("9999-12-31T23:59:59-05:00")
         self.assertEqual(records.iso_timestamp("12/01/2026 3pm"), records.iso_timestamp("12/01/2026 3:00 PM"))
         self.assertEqual(records.iso_timestamp("12/01/2026 3 PM"), "2026-12-01T15:00:00Z")
-        # Every spelling of a full date with a clock time is taken as stated, whatever the zone of a phrase is.
+        # Every spelling of a full date with a clock time is taken as stated.
         for spelled in ("12/01/2026 3:00pm", "2026-12-01 3pm", "2026-12-01 3:00 PM", "Dec 1, 2026 3:00pm", "12/01/2026 3:00 PM"):
-            self.assertEqual(records.iso_timestamp(spelled, zone="America/New_York"), "2026-12-01T15:00:00Z", spelled)
-            self.assertFalse(records.is_phrase(spelled), spelled)
+            self.assertEqual(records.iso_timestamp(spelled), "2026-12-01T15:00:00Z", spelled)
         # A number setting: no more than nine digits, and limits where each unit costs something.
         for key, bad in (("ai.run.stuck_minutes", "9" * 25), ("ai.run.stuck_minutes", "19"), ("import.max_rows", "9" * 5000), ("uptime.sites_per_run", "101"), ("ai.research.max_searches", "21"), ("ai.research.max_searches", "abc")):
             self.assertIsNotNone(records.setting_problem(key, bad), key)
@@ -936,33 +938,6 @@ class SettingDigitsTest(unittest.TestCase):
         # A superscript two, Arabic-Indic digits, and full-width digits: each is refused, and none raises.
         for value in (chr(0xB2), chr(0x663) + chr(0x660), chr(0xFF13) + chr(0xFF10)):
             self.assertIsNotNone(records.setting_problem("proposal.reuse_minutes", value), ascii(value))
-
-
-class DatePhraseZoneTest(unittest.TestCase):
-    """A date phrase is counted in the given time zone (specs/049-audit-fixes-22-26/spec.md)."""
-
-    EVENING = datetime.datetime(2026, 11, 28, 20, 30)  # 8:30 pm in Atlanta, and already 29 November in UTC
-
-    def test_tomorrow_is_the_day_after_the_local_day(self):
-        self.assertEqual(records.iso_date("tomorrow", self.EVENING, "America/New_York"), "2026-11-29")
-
-    def test_a_time_in_a_phrase_is_local_and_is_stored_in_utc(self):
-        self.assertEqual(records.iso_timestamp("tomorrow at 3pm", self.EVENING, "America/New_York"), "2026-11-29T20:00:00Z")
-
-    def test_with_no_zone_or_an_unknown_one_a_phrase_is_counted_in_utc(self):
-        for zone in (None, "", "Mars/Olympus_Mons"):
-            self.assertEqual(records.iso_timestamp("tomorrow at 3pm", self.EVENING, zone), "2026-11-29T15:00:00Z", zone)
-
-    def test_a_date_that_is_stated_outright_ignores_the_zone(self):
-        self.assertEqual(records.iso_date("2026-12-01", zone="America/New_York"), "2026-12-01")
-        self.assertEqual(records.iso_timestamp("2026-12-01 15:00", zone="America/New_York"), "2026-12-01T15:00:00Z")
-        self.assertEqual(records.clean({"due_date": "12/1/2026"}, records.TASK_FIELDS, "Asia/Tokyo"), {"due_date": "2026-12-01"})
-
-    def test_only_a_phrase_is_a_phrase(self):
-        for text in ("tomorrow", "next Tuesday", "in 3 days"):
-            self.assertTrue(records.is_phrase(text), text)
-        for text in ("2026-12-01", "12/1/2026", "2026-12-01T15:00:00Z", "", "   ", None, 5):
-            self.assertFalse(records.is_phrase(text), text)
 
 
 class TrailingDotTest(unittest.TestCase):
