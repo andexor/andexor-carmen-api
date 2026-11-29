@@ -1493,7 +1493,7 @@ async def rescore_failed(env: Any, job: str, error: Exception, settings: dict[st
             names.append(f"- and {len(left) - 50} more, named in the Worker log")
         subject, body = notify.render(
             "rescore_failed",
-            how=f"was aborted after {ABORT_AFTER_BATCHES} batches in a row failed" if aborted else f"failed {attempt} times",
+            how=f"was aborted after {ABORT_AFTER_BATCHES} batches in a row failed" if aborted else f"failed {attempt} times, for some of the companies",
             count=f"{len(left) + not_reached} companies" if left else "the companies",
             not_reached=str(not_reached),
             reason=reason,

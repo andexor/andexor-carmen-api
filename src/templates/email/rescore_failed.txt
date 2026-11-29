@@ -1,5 +1,5 @@
-The rescoring of all companies failed and has stopped
-The rescoring of all companies {{how}} and is not tried again. The scores of {{count}} may be out of date.
+The rescoring job failed and was stopped
+The job that recomputes the scores of the companies {{how}}. It is not tried again. The scores of {{count}} may be out of date.
 
 Reason: {{reason}}
 Requested: {{requested}}
