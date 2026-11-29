@@ -50,7 +50,7 @@ restore() {
     local body='{"rescore.auto":"ON"'
     [[ -n "${MINC:-}" ]] && body+=",\"score.min_confidence\":\"${MINC}\""
     [[ -n "${ROWS:-}" ]] && body+=",\"import.max_rows\":\"${ROWS}\""
-    curl -s -o /dev/null -X PATCH -H 'Content-Type: application/json' -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
+    curl -s --fail -o /dev/null -X PATCH -H 'Content-Type: application/json' -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" -d "${body}}" "${BASE}/settings" \
         || echo "The settings could not be put back: check score.min_confidence, import.max_rows, and rescore.auto on the preview."
 }
@@ -276,6 +276,8 @@ expect 200 '"closed_at":"2' -X PATCH "${JSON[@]}" -d '{"stage":"WON","monthly_va
 expect 200 "The stage of the deal Smoke Test ${RUN} deal has changed from QUALIFYING to WON\\." "${BASE}/companies/${ID}/activities?kind=STAGE_CHANGE"
 expect 200 "The monthly value of the deal Smoke Test ${RUN} deal has been set to 500.00 USD." "${BASE}/companies/${ID}/activities?kind=SYSTEM"
 expect 200 '"items":\[\]' "${BASE}/deals?company_id=${ID}&open=true"
+# The list with a deal in it, so that a deal in a list is compared with the specification too.
+expect 200 '"items":\[{' "${BASE}/deals?company_id=${ID}"
 expect 200 '"service_ids":\["web-development"\]' "${BASE}/deals/${DEAL}"
 
 # The change log (specs/018-change-log/spec.md): an edit of any record leaves the old value on the timeline.
