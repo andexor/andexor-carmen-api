@@ -630,8 +630,17 @@ expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
 rescored
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
 expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.auto":"MAYBE"}' "${BASE}/settings"
+# A rescoring that fails is tried once more and then stopped, with the switch OFF
+# (specs/053-rescore-failures/spec.md). A failure is not made here. The count is 0 after the
+# rescorings above; it is set to the limit by hand, as a stopped rescoring leaves it, and turning
+# the switch ON puts it back to 0 and runs the waiting rescoring.
+expect 200 '"key":"rescore.failures","value":"0"' "${BASE}/settings"
+expect 200 '"key":"rescore.max_attempts","value":"2"' "${BASE}/settings"
+expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.max_attempts":"0"}' "${BASE}/settings"
+expect 200 '"key":"rescore.failures","value":"2"' "${PATCH[@]}" -d '{"rescore.failures":"2"}' "${BASE}/settings"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d '{"rescore.auto":"ON"}' "${BASE}/settings"
 rescored
+expect 200 '"key":"rescore.failures","value":"0"' "${BASE}/settings"
 expect 200 '"key":"rescore.auto","value":"ON"' "${BASE}/settings"
 
 # Archiving hides a company and unarchiving brings it back; neither removes anything.

@@ -1273,7 +1273,7 @@ async def load_rubric(database: Any) -> tuple[list[Row], list[Row], dict[str, fl
 SCORE_GUARD = "SELECT json_extract(CASE WHEN score_token IS ? THEN '{}' ELSE '{' END, '$') FROM company WHERE id = ?"
 SCORE_TRIES = 5  # enough for five writers of one company at the same moment; measured on the preview
 # What a writer of scores reads of the company. score_writes needs all of it.
-SCORED_COMPANY = "SELECT id, fit_score, need_score, recommendation, score_token FROM company"
+SCORED_COMPANY = "SELECT id, name, domain, fit_score, need_score, recommendation, score_token FROM company"
 
 
 async def score_moved(database: Any, company: Row) -> bool:
@@ -1327,6 +1327,22 @@ def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
 
 # The setting that says every score must be recomputed (specs/034-rescore-retry/spec.md). Empty: nothing waits.
 RESCORE = "rescore.requested"
+# How many times in a row the waiting rescoring failed, and after how many it is stopped
+# (specs/053-rescore-failures/spec.md). The constant is the fallback for a missing setting.
+RESCORE_FAILURES = "rescore.failures"
+RESCORE_ATTEMPTS = "rescore.max_attempts"
+MAX_RESCORE_ATTEMPTS = 2
+ABORT_AFTER_BATCHES = 3  # failed batches in a row that abort a rescoring: the cause is not one company
+
+
+class RescoreFailed(RuntimeError):
+    """A rescoring that did not write every company. left: the id and name of each one whose scores
+    could not be written. aborted: it stopped early, after several batches in a row failed, and
+    not_reached companies were never tried."""
+
+    def __init__(self, left: list[Row], cause: Exception | None, aborted: bool = False, not_reached: int = 0) -> None:
+        super().__init__(f"{len(left)} companies could not be rescored" + (f", and {not_reached} were not reached" if aborted else ""))
+        self.left, self.cause, self.aborted, self.not_reached = left, cause, aborted, not_reached
 
 
 def rescore_mark(database: Any) -> Any:
@@ -1337,7 +1353,9 @@ def rescore_mark(database: Any) -> Any:
     clear its own request and leave a later one. With no such setting the statement changes nothing.
     """
     value = f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ} {uuid.uuid4().hex[:8]}"
-    return database.prepare(f"UPDATE setting SET value = ?, updated_at = {NOW} WHERE key = ?").bind(value, RESCORE)
+    # A new request starts with no failures, so a rescoring that was stopped is tried again.
+    sql = f"UPDATE setting SET value = CASE key WHEN ?2 THEN ?1 ELSE '0' END, updated_at = {NOW} WHERE key IN (?2, ?3)"
+    return database.prepare(sql).bind(value, RESCORE, RESCORE_FAILURES)
 
 
 # The switch for automatic rescoring (specs/040-rescore-switch/spec.md): ON, or OFF while the rubric is edited.
@@ -1366,22 +1384,126 @@ async def queue_rescore(request: Request, force: bool = False) -> None:
 
 
 async def process_rescore(env: Any, force: bool = False) -> None:
-    """The queued rescoring, run by the queue handler. It never raises.
+    """The queued rescoring, run by the queue handler. It never raises."""
+    await rescore_job(env, "queue", force)
 
-    It does nothing when no request waits (an earlier message or the scheduler carried it out) or
-    when the switch is OFF, unless a person asked for it (force). When it fails the request stays
-    set, so the scheduler rescores.
+
+async def rescore_job(env: Any, job: str, force: bool = False) -> int | None:
+    """One attempt at the waiting rescoring, for the queue and for the scheduler. It never raises.
+
+    Returns how many companies were rescored, 0 when there was nothing to do, and None when the
+    attempt failed. There is nothing to do when no request waits (an earlier attempt carried it
+    out), when the switch is OFF unless a person asked (force), and when the rescoring has failed
+    rescore.max_attempts times: then it is stopped until a new request (specs/053-rescore-failures/spec.md).
     """
+    database = env.DB
     try:
-        sql = "SELECT value FROM setting WHERE key = ?"
-        mark = await env.DB.prepare(sql).bind(RESCORE).first()
-        auto = await env.DB.prepare(sql).bind(RESCORE_AUTO).first()
-        if not (mark and mark["value"]) or (not force and auto and auto["value"] == "OFF"):
-            return
-        count = await rescore_all(job_request(env, "rescore"))
-        logger.info(json.dumps({"event": "carmen_rescored", "companies": count}))
+        keys = (RESCORE, RESCORE_AUTO, RESCORE_FAILURES, RESCORE_ATTEMPTS, "digest.recipient")
+        found = await database.prepare(f"SELECT key, value FROM setting WHERE key IN ({', '.join('?' * len(keys))})").bind(*keys).all()
+        settings: dict[str, str] = {row["key"]: row["value"] for row in found["results"]}
+        failures = int(settings.get(RESCORE_FAILURES) or 0)
+        limit = int(settings.get(RESCORE_ATTEMPTS) or MAX_RESCORE_ATTEMPTS)
     except Exception as e:
-        logger.error(json.dumps({"event": "carmen_error", "step": "process_rescore", "error": type(e).__name__, "description": str(e)}))
+        logger.error(json.dumps({"event": "carmen_error", "step": "read_rescore_settings", "error": type(e).__name__, "description": str(e)}))
+        return None
+    if not settings.get(RESCORE) or (not force and settings.get(RESCORE_AUTO) == "OFF") or failures >= limit:
+        return 0
+    try:
+        count = await rescore_all(job_request(env, job))
+    except Exception as e:
+        await rescore_failed(env, job, e, settings, failures + 1, limit)
+        return None
+    logger.info(json.dumps({"event": "carmen_rescored", "job": job, "companies": count}))
+    if failures:
+        try:
+            await database.prepare(f"UPDATE setting SET value = '0', updated_at = {NOW} WHERE key = ?").bind(RESCORE_FAILURES).run()
+        except Exception as e:
+            logger.error(json.dumps({"event": "carmen_error", "step": "clear_rescore_failures", "error": type(e).__name__, "description": str(e)}))
+    return count
+
+
+async def rescore_failed(env: Any, job: str, error: Exception, settings: dict[str, str], attempt: int, limit: int) -> None:
+    """Record a failed attempt at a rescoring. It never raises.
+
+    Every failure goes to the Worker log first and is counted in rescore.failures. The last one
+    allowed also switches automatic rescoring OFF (rescore.auto), goes on the timeline of each
+    company whose scores could not be written, and into one email. A rescoring that was aborted is
+    the last one at once: it is not tried again. Turning the switch ON starts it again.
+    """
+    left: list[Row] = error.left if isinstance(error, RescoreFailed) else []
+    aborted = isinstance(error, RescoreFailed) and error.aborted
+    not_reached = error.not_reached if isinstance(error, RescoreFailed) else 0
+    cause = (error.cause if isinstance(error, RescoreFailed) else None) or error
+    reason = f"{type(cause).__name__}: {cause}"[:300]
+    final = aborted or attempt >= limit
+    record = {
+        "event": "carmen_rescore_failed",
+        "job": job,
+        "attempt": attempt,
+        "max_attempts": limit,
+        "stopped": final,
+        "aborted": aborted,
+        "failure": str(error),
+        "error": type(cause).__name__,
+        "description": str(cause),
+        "requested": settings.get(RESCORE),
+        "companies_left": len(left),
+        "companies_not_reached": not_reached,
+        "companies": left[:100],  # the id and the name of each; the rest are in the batch lines before this one
+    }
+    logger.error(json.dumps(record, default=str))
+    database = env.DB
+    try:
+        # An aborted rescoring counts as all its attempts, so the scheduler does not try it again.
+        count = f"'{limit}'" if aborted else "CAST(CAST(value AS INTEGER) + 1 AS TEXT)"
+        sql = f"UPDATE setting SET value = {count}, updated_at = {NOW} WHERE key = ?"
+        await database.prepare(sql).bind(RESCORE_FAILURES).run()
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_error", "step": "count_rescore_failure", "error": type(e).__name__, "description": str(e)}))
+    if not final:
+        return
+    try:
+        # The switch goes OFF, so nothing rescores until a person has found the cause and turns it ON.
+        change = "The value of the setting rescore.auto has been set to OFF, because the rescoring failed and was stopped."
+        logger.info(json.dumps({"event": "carmen_audit", "change": change, "company_id": None, "by": None, "request_id": job}))
+        await database.prepare(f"UPDATE setting SET value = 'OFF', updated_at = {NOW} WHERE key = ?").bind(RESCORE_AUTO).run()
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_error", "step": "switch_rescoring_off", "error": type(e).__name__, "description": str(e)}))
+    for start in range(0, len(left), 50):  # each batch is one query against the limit of an invocation
+        entries = [
+            {
+                "id": str(uuid.uuid4()),
+                "company_id": company["id"],
+                "kind": "SYSTEM",
+                "body": rescore_entry(company["name"], attempt, reason),  # an aborted one failed once
+            }
+            for company in left[start : start + 50]
+        ]
+        try:
+            await database.batch([insert(database, "activity", entry) for entry in entries])
+        except Exception as e:
+            ids = [entry["company_id"] for entry in entries]
+            logger.error(json.dumps({"event": "carmen_error", "step": "record_rescore_failure", "error": type(e).__name__, "description": str(e), "company_ids": ids}))
+    try:
+        recipient = settings.get("digest.recipient", "")
+        if not recipient:
+            raise notify.NotifyError("the setting digest.recipient is missing, so nothing is sent")
+        names = [f"- {company['name']} ({company['id']})" for company in left[:50]]
+        if len(left) > 50:
+            names.append(f"- and {len(left) - 50} more, named in the Worker log")
+        subject, body = notify.render(
+            "rescore_failed",
+            how=f"was aborted after {ABORT_AFTER_BATCHES} batches in a row failed" if aborted else f"failed {attempt} times",
+            count=f"{len(left) + not_reached} companies" if left else "the companies",
+            not_reached=str(not_reached),
+            reason=reason,
+            requested=settings.get(RESCORE, ""),
+            job=job,
+            companies="\n".join(names) if names else "No company was reached, so none is named.",
+        )
+        await notification(env, notify.provider(getattr(env, "EMAIL_PROVIDER", None)), "RESCORE_FAILED", recipient, subject, body)
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_error", "step": "email_rescore_failure", "error": type(e).__name__, "description": str(e)}))
 
 
 async def rescore_all(request: Request) -> int:
@@ -1396,6 +1518,13 @@ async def rescore_all(request: Request) -> int:
     waiting: set[str] | None = None  # the companies whose scores are still to be written; None: all that have answers
     count = 0
     problem: Exception | None = None
+    names: dict[str, str] = {}  # every company of this rescoring, by id
+    done: set[str] = set()
+    in_a_row = 0  # failed batches, one after the other
+
+    def named(ids: set[str]) -> list[Row]:
+        return [{"id": company_id, "name": name} for company_id, name in names.items() if company_id in ids]
+
     for _ in range(SCORE_TRIES):
         criteria, services, thresholds, (rows, found) = await read_for_scoring(
             database,
@@ -1414,7 +1543,9 @@ async def rescore_all(request: Request) -> int:
         companies: list[Row] = [company for company in found if waiting is None or company["id"] in waiting]
         if waiting is None:
             count = len(companies)
+            names = {company["id"]: company.get("name") or company.get("domain") or company["id"] for company in companies}
         waiting = set()
+        in_a_row = 0  # counted inside one round: a company that several writers want is read again SCORE_TRIES times
         ids: list[str] = []
         for company in [*companies, None]:  # None: the end, where what is left is written
             if company:
@@ -1423,21 +1554,37 @@ async def rescore_all(request: Request) -> int:
             if pending and (company is None or len(pending) >= 50):  # each batch is one transaction; a company's statements stay together
                 try:
                     await database.batch(pending)
+                    done.update(ids)
+                    in_a_row = 0
                 except Exception as e:
                     # Another writer was first for one of these companies, or the database refused: they are read again.
                     waiting.update(ids)
                     problem = e
+                    in_a_row += 1
+                    failed_here = [{"id": company_id, "name": names.get(company_id)} for company_id in ids]
+                    line = {"event": "carmen_rescore_batch_failed", "error": type(e).__name__, "description": str(e), "companies": failed_here}
+                    logger.error(json.dumps(line, default=str))
+                    if in_a_row >= ABORT_AFTER_BATCHES:
+                        # Several batches in a row: the cause is not one company, so the whole job is aborted
+                        # at once, before it asks the database for every other company.
+                        raise RescoreFailed(named(waiting), e, True, len(names) - len(done) - len(waiting)) from e
                 pending, ids = [], []
         if not waiting:
             break
         logger.info(json.dumps({"event": "carmen_rescore_again", "companies": len(waiting), "error": type(problem).__name__}))
     if waiting:
         # The request stays set, so the scheduler rescores again.
-        raise RuntimeError(f"{len(waiting)} companies could not be rescored") from problem
+        raise RescoreFailed(named(waiting), problem) from problem
     if mark and mark["value"]:  # cleared only when it is still the request found above
         sql = f"UPDATE setting SET value = '', updated_at = {NOW} WHERE key = ? AND value = ?"
         await database.prepare(sql).bind(RESCORE, mark["value"]).run()
     return count
+
+
+def rescore_entry(name: str, attempts: int, reason: str) -> str:
+    """The timeline sentence for a company that a stopped rescoring left out."""
+    times = "once" if attempts == 1 else f"{attempts} times"
+    return f"The scores of the company {name} could not be recomputed and may be out of date. The rescoring failed {times} and is not tried again. Reason: {reason}"
 
 
 def scores_body(scores: Row, services: list[Row]) -> Row:
@@ -4171,8 +4318,11 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
         summary["failed"].append("uptime_checks")
     try:
         # A rescoring after a change failed, or a person asked for one. Not while the switch is OFF.
-        if settings.get(RESCORE) and settings.get(RESCORE_AUTO) != "OFF":
-            summary["rescored"] = await rescore_all(job_request(env, "scheduler"))
+        # It is tried once more, then stopped and reported (specs/053-rescore-failures/spec.md).
+        rescored = await rescore_job(env, "scheduler")  # never raises
+        summary["rescored"] = rescored or 0
+        if rescored is None:
+            summary["failed"].append("rescore")
     except Exception as e:
         scheduler_log("failed", f"rescore: {type(e).__name__}: {e}")
         summary["failed"].append("rescore")
@@ -4717,6 +4867,9 @@ async def update_settings(request: Request, body: dict[str, Any]) -> JSONRespons
                 await audit(request, f"the setting {key}", None, {"value": current[key]}, {"value": value})
             sql = f"UPDATE setting SET value = ?, updated_at = {NOW} WHERE key = ?"
             statements = [database.prepare(sql).bind(value, key) for key, value in changed.items()]
+            if changed.get(RESCORE_AUTO) == "ON" and RESCORE_FAILURES not in changed:
+                # The switch is ON again: a rescoring that was stopped after it failed may be tried again.
+                statements.append(database.prepare(f"UPDATE setting SET value = '0', updated_at = {NOW} WHERE key = ?").bind(RESCORE_FAILURES))
             await database.batch(statements + ([rescore_mark(database)] if rescore else []))
         except Exception as e:
             return failed(request, "update_settings", e)
