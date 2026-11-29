@@ -108,7 +108,7 @@ No endpoint is added or removed, and no action changes. `POST /api/v1/scheduler/
 
 ### The email's wording
 
-Changed on 2026-11-29 (issue #122): the subject is "The rescoring job failed and was stopped", and the first sentence is "The job that recomputes the scores of the companies was aborted after 3 batches in a row failed." or "... failed 2 times, for some of the companies." The earlier wording, "The rescoring of all companies failed", read as if every company had failed, which is not so for a job that is aborted after three batches.
+Changed on 2026-11-29 (issue #122): the subject is "The rescore job failed and was stopped", and the first sentence is "The rescore job was aborted after 3 batches in a row failed." or "... failed 2 times, for some of the companies." The earlier wording, "The rescoring of all companies failed", read as if every company had failed, which is not so for a job that is aborted after three batches.
 
 ### Not in this feature
 
