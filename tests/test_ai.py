@@ -471,7 +471,8 @@ class Pages(unittest.TestCase):
     def test_only_a_public_web_address_is_fetched(self):
         self.assertEqual(pages.site_url("acme.com"), "https://acme.com")
         self.assertEqual(pages.site_url(" http://acme.com/x "), "http://acme.com/x")
-        for bad in (None, "", "localhost", "http://localhost:8787", "http://127.0.0.1/", "http://[::1]/", "http://0x7f.0.0.1/", "http://127.1/", "http://2130706433/", "http://acme.com./", "ftp://acme.com", "file:///etc/passwd", "javascript:alert(1)"):
+        self.assertEqual(pages.site_url("acme.com."), "https://acme.com.")  # the same site as acme.com, as in records.derive_domain
+        for bad in (None, "", "localhost", "http://localhost:8787", "http://127.0.0.1/", "http://[::1]/", "http://0x7f.0.0.1/", "http://127.1/", "http://2130706433/", "http://127.0.0.1./", "http://localhost./", "ftp://acme.com", "file:///etc/passwd", "javascript:alert(1)"):
             self.assertIsNone(pages.site_url(bad), bad)
         for broken in ("acme.com]", "http://[acme", "[oops"):  # not an address at all: skipped, never an error
             self.assertIsNone(pages.site_url(broken), broken)

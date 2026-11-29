@@ -704,7 +704,8 @@ async def delete_company(request: Request, company_id: str) -> Response:
 
     try:
         # The timeline is deleted with the company, so the Worker log is the only record of this delete.
-        log_change(request, describe_change(company_label(row), held(row, COMPANY_FIELDS), None), company_id)
+        # audit names the owner and keeps the stored values in the line; with no company it gives no statement.
+        await audit(request, company_label(row), None, {"id": company_id, **held(row, COMPANY_FIELDS)}, None)
         # Everything else under the company goes with it: the foreign keys cascade.
         await db(request).prepare("DELETE FROM company WHERE id = ?").bind(company_id).run()
     except Exception as e:
@@ -1892,14 +1893,15 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
         try:
             for entry in cast(list[Any], entries):
                 given: Row = cast(Row, entry) if isinstance(entry, dict) else {}
-                criterion = in_use.get(given.get("criterion_id"))
+                named = given.get("criterion_id")
+                criterion = in_use.get(named) if isinstance(named, str) else None  # a list or an object cannot be looked up
                 if criterion is None:
                     raise BadBody("an answer names no criterion in use")
                 value = given.get("value")
                 if value is None or value == "":
                     # Cleared: the criterion is unknown again.
                     if criterion["id"] in answers:
-                        before[criterion["prompt"]], after[criterion["prompt"]] = answers[criterion["id"]], None
+                        before[criterion["id"]], after[criterion["id"]] = answers[criterion["id"]], None
                     answers.pop(criterion["id"], None)
                     sql = "DELETE FROM rubric_answer WHERE company_id = ? AND criterion_id = ?"
                     statements.append(database.prepare(sql).bind(company_id, criterion["id"]))
@@ -1914,7 +1916,7 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                     # as they were. A screen may send the whole form (specs/041-unchanged-answers/spec.md).
                     continue
                 if answers.get(criterion["id"], text) != text:
-                    before[criterion["prompt"]], after[criterion["prompt"]] = answers[criterion["id"]], text
+                    before[criterion["id"]], after[criterion["id"]] = answers[criterion["id"]], text
                 answers[criterion["id"]] = text
                 sql = (
                     "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, answered_by)"
@@ -1930,7 +1932,8 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
 
         try:
             # A changed or cleared answer is recorded first. The answers and their scores are one transaction.
-            record = await audit(request, "the answers", company_id, before, after, answer_subject()) if after else []
+            prompts = {criterion["id"]: criterion["prompt"] for criterion in criteria}
+            record = await audit(request, "the answers", company_id, before, after, answer_subject(prompts)) if after else []
             await database.batch(record + statements + score_writes(request, company, scores))
         except Exception as e:
             if attempt + 1 < SCORE_TRIES and await score_moved(database, company):
@@ -1977,9 +1980,15 @@ def log_change(request: Request, change: str, company_id: str | None, detail: Va
     logger.info(json.dumps(record, default=str))
 
 
-def answer_subject(model: str | None = None) -> Callable[[str], str]:
-    """The start of the sentence for a changed answer: it names the question, and the run that replaced the answer."""
-    return lambda prompt: f'With the run by {model}, the answer to "{prompt}"' if model else f'The answer to "{prompt}"'
+def answer_subject(prompts: dict[str, str], model: str | None = None) -> Callable[[str], str]:
+    """The start of the sentence for a changed answer: it names the question, and the run that replaced
+    the answer. Answers are kept by the question's id, so two questions with one wording stay two."""
+
+    def start(criterion_id: str) -> str:
+        prompt = prompts.get(criterion_id, criterion_id)
+        return f'With the run by {model}, the answer to "{prompt}"' if model else f'The answer to "{prompt}"'
+
+    return start
 
 
 def held(row: Row, fields: dict[str, type]) -> Row:
@@ -2533,19 +2542,29 @@ async def link_outside(database: Any, values: Values, company_id: str) -> str | 
     return None
 
 
-def company_stage_move(request: Request, company_id: str, old: str, new: str, why: str) -> list[Any]:
-    """The statements for a stage change that follows from a fact: the Worker log first, then the timeline."""
+STILL_ACTIVE = "EXISTS (SELECT 1 FROM agreement WHERE company_id = company.id AND status = 'ACTIVE')"
+
+
+def company_stage_move(request: Request, company_id: str, old: str, new: str, why: str, sure: bool = True) -> list[Any]:
+    """The statements for a stage change that follows from a fact: the Worker log first, then the timeline.
+
+    The change is decided where it is written (specs/057-audit2-remaining/spec.md): both statements
+    apply only while the company still has the stage old, and a move to FORMER only while no
+    agreement is active. They go after the agreement's own write in the same batch, so two people
+    who end or start agreements at the same moment leave the right stage and one entry. sure is
+    false when the read before the batch saw another active agreement: the move happens only if
+    that one ended too, and the log line says so.
+    """
     moved = f"The stage of this company has changed from {old} to {new}, because {why}."
-    log_change(request, moved, company_id)
-    entry = {
-        "id": str(uuid.uuid4()),
-        "company_id": company_id,
-        "kind": "STAGE_CHANGE",
-        "body": moved,
-        "created_by": request.state.identity["id"],
-    }
-    sql = f"UPDATE company SET stage = ?, updated_at = {NOW} WHERE id = ?"
-    return [db(request).prepare(sql).bind(new, company_id), insert(db(request), "activity", entry)]
+    log_change(request, moved if sure else f"{moved[:-1]}, if no other agreement is still active.", company_id)
+    still = "stage = ?" + (f" AND NOT {STILL_ACTIVE}" if new == "FORMER" else "")
+    entry = "INSERT INTO activity (id, company_id, kind, body, created_by) SELECT ?, id, 'STAGE_CHANGE', ?, ? FROM company WHERE id = ? AND "
+    change = f"UPDATE company SET stage = ?, updated_at = {NOW} WHERE id = ? AND "
+    database = db(request)
+    return [
+        database.prepare(entry + still).bind(str(uuid.uuid4()), moved, request.state.identity["id"], company_id, old),
+        database.prepare(change + still).bind(new, company_id, old),
+    ]
 
 
 @app.get("/api/v1/agreements", response_model=Page[contract.AgreementOut])
@@ -2709,8 +2728,10 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         if changed.get("status") == "ACTIVE" and company["stage"] != "CUSTOMER":
             statements += company_stage_move(request, company_id, company["stage"], "CUSTOMER", "an agreement became active")
         ended = "status" in changed and current["status"] == "ACTIVE"
-        if ended and not company["other_active"] and company["stage"] == "CUSTOMER":
-            statements += company_stage_move(request, company_id, "CUSTOMER", "FORMER", "the last active agreement ended")
+        if ended and company["stage"] == "CUSTOMER":
+            statements += company_stage_move(
+                request, company_id, "CUSTOMER", "FORMER", "the last active agreement ended", sure=not company["other_active"]
+            )
         await database.batch(statements)
         row = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(agreement_id).first()
     except Exception as e:
@@ -2805,7 +2826,7 @@ async def delete_agreement(request: Request, agreement_id: str) -> Response:
         return error(request, 409)  # only a draft with no children can be deleted
 
     current = agreement_out(found)
-    was = {**held(current, AGREEMENT_FIELDS), "service_ids": current["service_ids"]}
+    was = {**held(current, AGREEMENT_FIELDS), **({"service_ids": current["service_ids"]} if current["service_ids"] else {})}
     try:
         statements = [
             *await audit(request, agreement_label(current), current["company_id"], was, None),
@@ -3645,10 +3666,11 @@ async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
                     new[row["criterion_id"]] = row["value"]
                     inserts.append(database.prepare(sql).bind(company_id, row["criterion_id"], row["value"], earned, run_id, caller))
             # An answer that changes or goes away is an edit, and is recorded first. A first answer is not.
-            before = {by_id[key]["prompt"]: value for key, value in old.items() if new.get(key) != value}
-            after = {by_id[key]["prompt"]: new.get(key) for key, value in old.items() if new.get(key) != value}
+            before = {key: value for key, value in old.items() if new.get(key) != value}
+            after = {key: new.get(key) for key in before}
             scores = score(criteria, new, services, thresholds)
-            statements = await audit(request, "the answers", company_id, before, after, answer_subject(run["model_label"])) if after else []
+            prompts = {key: by_id[key]["prompt"] for key in before}
+            statements = await audit(request, "the answers", company_id, before, after, answer_subject(prompts, run["model_label"])) if after else []
             statements.append(database.prepare("DELETE FROM rubric_answer WHERE company_id = ?").bind(company_id))
             statements += inserts
             statements += score_writes(request, company, scores)
@@ -3939,7 +3961,8 @@ async def undo_import(request: Request, import_id: str) -> JSONResponse:
         rows: list[Row] = found["results"]
         for row in rows:
             # The timeline is deleted with the company, so the Worker log is the only record of this delete.
-            log_change(request, describe_change(company_label(row), held(row, COMPANY_FIELDS), None), row["id"])
+            was = held(row, COMPANY_FIELDS)
+            log_change(request, describe_change(company_label(row), was, None), row["id"], {"before": was, "after": None})
         outcome = await database.batch(
             [
                 database.prepare(f"DELETE FROM company WHERE {UNTOUCHED}").bind(import_id),

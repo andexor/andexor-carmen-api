@@ -16,7 +16,7 @@ src/worker.py        the Worker entry point: requests, the queue, the hourly sch
 src/app.py           the FastAPI application: identity, role check, endpoints
 src/records.py       what a caller may write to each kind of record, the date rule, and the domain rule
 src/scoring.py       the scoring engine: points, Fit, Need, confidence, recommendation
-src/ai.py            AI adapters (stub, Claude), and the cleaning of what a model returns
+src/ai.py            AI adapters (stub, Claude, Workers AI, Jev), and the cleaning of what a model returns
 src/prompts/         the prompts a model is given, as files with {{name}} placeholders
 src/pages.py         reads a company's own website for a model that cannot search
 src/imports.py       the rules of a CSV import: reading the file, the column mapping, one row

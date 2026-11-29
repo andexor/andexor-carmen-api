@@ -137,6 +137,10 @@ AGREEMENT_CODES = {
 }
 MODEL_CODES = {"provider": "AI_PROVIDER"}
 CRITERION_CODES = {"section": "RUBRIC_SECTION", "answer_type": "ANSWER_TYPE"}
+# Every column that holds a code. A change log sentence shows such a value without quotation marks.
+CODE_COLUMNS = frozenset({"currency"}).union(
+    COMPANY_CODES, CONTACT_CODES, ACTIVITY_CODES, TASK_CODES, SERVICE_CODES, DEAL_CODES, AGREEMENT_CODES, MODEL_CODES, CRITERION_CODES
+)
 
 
 class BadBody(Exception):
@@ -146,7 +150,7 @@ class BadBody(Exception):
 # Formats tried, after ISO 8601, when a date arrives in another form. A date that starts with the
 # month and day (12/01/2026, 12-01-2026) is read month first. Each may be followed by a time.
 DATE_FORMATS = ("%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y", "%Y/%m/%d", "%B %d, %Y", "%b %d, %Y", "%d %B %Y", "%d %b %Y")
-TIME_FORMATS = ("", " %H:%M", " %H:%M:%S", " %I:%M %p")
+TIME_FORMATS = ("", " %H:%M", " %H:%M:%S", " %I:%M %p", " %I%p", " %I %p")
 
 
 def fuzzy_moment(text: str, now: datetime) -> datetime | None:
@@ -217,8 +221,11 @@ def iso_timestamp(text: str, now: datetime | None = None, zone: str | None = Non
     """The moment as YYYY-MM-DDTHH:MM:SSZ in UTC. A time with no zone is taken as UTC. Raises BadBody
     when the text is not understood."""
     moment = parse_moment(text, now, zone)
-    if moment.tzinfo:
-        moment = moment.astimezone(UTC)
+    try:
+        if moment.tzinfo:
+            moment = moment.astimezone(UTC)
+    except OverflowError as e:  # the last hours of the year 9999 in a zone behind UTC
+        raise BadBody("a date is too far away") from e
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -353,7 +360,11 @@ def field_label(column: str) -> str:
 
 
 def shown(column: str, value: Any, names: dict[str, str], currency: str | None = None) -> str:
-    """A stored value as a person reads it: a name for a link, an amount for cents, yes or no for a switch."""
+    """A stored value as a person reads it: a name for a link, an amount for cents, yes or no for a switch.
+
+    column is the column the value is stored in. It is empty for a value that is not a column's (an
+    answer, a decision on a proposed fact): then no column rule applies, and a word in capitals is a code.
+    """
     if value is None or value == [] or value == "":
         return "nothing"
     if isinstance(value, list):
@@ -365,7 +376,8 @@ def shown(column: str, value: Any, names: dict[str, str], currency: str | None =
     if column.endswith("_cents") and isinstance(value, int):
         return f"{value / 100:,.2f} {currency}" if currency else f"{value / 100:,.2f}"
     text = str(value)
-    if not isinstance(value, str) or column.endswith(("_date", "_at")) or re.fullmatch(r"[A-Z][A-Z0-9_]*", text):
+    code = column in CODE_COLUMNS or (not column and re.fullmatch(r"[A-Z][A-Z0-9_]*", text))
+    if not isinstance(value, str) or column.endswith(("_date", "_at")) or code:
         return text  # a number, a date, or a code
     return f'"{text}"'
 
@@ -394,7 +406,8 @@ def describe_change(
     sentences: list[str] = []
     for column, value in after.items():
         start = subject(column) if subject else f"The {field_label(column)} of {what}"
-        old, new = shown(column, before.get(column), names, currency), shown(column, value, names, currency)
+        rule = "" if subject else column  # a key that is no column gets no column rule, whatever its name
+        old, new = shown(rule, before.get(column), names, currency), shown(rule, value, names, currency)
         if old == "nothing":
             sentences.append(f"{start} has been set to {new}.")
         elif new == "nothing":
@@ -492,7 +505,7 @@ def _email(text: str) -> bool:
     # No regular expression: a pattern with two repeats around the dot backtracks on a long value.
     local, _, domain = text.partition("@")
     host, _, tail = domain.rpartition(".")
-    return bool(local and host and tail) and not any(c in "@,;" or c.isspace() for c in local + domain)
+    return bool(local and host and tail) and not any(c in "@,;<>" or c.isspace() for c in local + domain)
 
 
 def primary_change(company: str | None, old: str | None, new: str | None) -> str:

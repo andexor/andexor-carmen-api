@@ -82,7 +82,7 @@ def read(html: str) -> tuple[str, list[tuple[str, str]]]:
 
 
 def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").removeprefix("www.")
+    return (urlsplit(url).hostname or "").rstrip(".").removeprefix("www.")
 
 
 def site_url(website: object) -> str | None:
@@ -95,7 +95,7 @@ def site_url(website: object) -> str | None:
         parts = urlsplit(url)
     except ValueError:  # an unbalanced bracket, as in "acme.com]"
         return None
-    host = parts.hostname or ""
+    host = (parts.hostname or "").rstrip(".")  # "acme.com." is the same site as "acme.com", as in records.derive_domain
     # A name with a dot whose last label starts with a letter: no localhost, and no address literal
     # in any spelling (decimal, octal, hexadecimal, or IPv6), since those end in a number.
     if parts.scheme not in ("http", "https") or "." not in host or not re.fullmatch(r"[a-z][a-z0-9-]*", host.rsplit(".", 1)[-1]):
