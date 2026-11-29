@@ -868,6 +868,14 @@ class Config(unittest.TestCase):
         self.assertNotEqual(preview["d1_databases"][0]["database_id"], self.config["d1_databases"][0]["database_id"])
         self.assertNotEqual(preview["r2_buckets"][0]["bucket_name"], self.config["r2_buckets"][0]["bucket_name"])
         self.assertNotEqual(preview["queues"]["producers"][0]["queue"], self.config["queues"]["producers"][0]["queue"])
+        # A missing key under env.preview is inherited from production, so each of these is looked at itself.
+        # The preview has a route of its own: with none it would take production's address.
+        self.assertEqual(len(preview["routes"]), 1)
+        self.assertNotEqual(preview["routes"][0]["pattern"], self.config["routes"][0]["pattern"])
+        # The preview sends no real email and pays for no model, and only it marks its subjects and lets a service token act as ADMIN.
+        self.assertEqual((preview["vars"]["EMAIL_PROVIDER"], preview["vars"]["PROPOSAL_MODELS"], preview["vars"]["EMAIL_SUBJECT_PREFIX"]), ("STUB", "STUB", "PREV"))
+        for only_preview in ("EMAIL_SUBJECT_PREFIX", "SERVICE_TOKENS_ARE_ADMIN"):
+            self.assertNotIn(only_preview, self.config["vars"])
         for environment in (self.config, preview):
             self.assertEqual(environment["d1_databases"][0]["binding"], "DB")
             self.assertEqual(environment["r2_buckets"][0]["binding"], "DOCS")

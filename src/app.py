@@ -543,6 +543,13 @@ def takes_over(request: Request, changed: Values, owner_id: object) -> bool:
     return "owner_id" in changed and not may_delete(request, owner_id)
 
 
+def whole_setting(value: object, fallback: int, least: int = 0) -> int:
+    """A setting that is a whole number: the stored value, or the fallback when it is missing, is not
+    plain digits (nine at most, as records.setting_problem allows), or is under least."""
+    text = str(value) if value is not None else ""
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 9 and int(text) >= least else fallback
+
+
 def may_delete(request: Request, owner_id: object) -> bool:
     """True for a role that may delete anything, and for the caller's own record (a note they logged, a task they own)."""
     identity: Identity = request.state.identity
@@ -2361,8 +2368,7 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
     try:
         found = await database.prepare(sql).all()
         settings: dict[str, str] = {row["key"]: row["value"] for row in found["results"]}
-        notice = settings.get("renewal.default_notice_days", "")
-        notice_days = int(notice) if notice.isdigit() else 30
+        notice_days = whole_setting(settings.get("renewal.default_notice_days"), 30)
     except Exception as e:
         return failed(request, "load_today_settings", e)
 
@@ -3042,7 +3048,7 @@ async def upload_document(
     try:
         company = await database.prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
         limit = await database.prepare("SELECT value FROM setting WHERE key = 'document.max_size_bytes'").first()
-        max_size = int(limit["value"]) if limit and str(limit["value"]).isdigit() else 26214400
+        max_size = whole_setting(limit and limit["value"], 26214400)
         attached = True
         if agreement_id is not None:
             sql = "SELECT 1 AS found FROM agreement WHERE id = ? AND company_id = ?"
@@ -3459,6 +3465,9 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
     known = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
     output = await call_twice(run, lambda: ai.ADAPTERS[model["provider"]].research(env, model, company))
     facts = ai.clean_facts(output.get("facts"), {row["key"]: row["value_type"] for row in known["results"]})
+    # A fact that only the checker measures is not proposed, so it cannot be accepted and then answer
+    # the measured question in place of the measurement.
+    facts = [fact for fact in facts if fact["key"] not in CHECKER_FACTS]
     dossier = str(output.get("dossier") or "").strip()[:200000] or None
     statements = [
         insert(database, "ai_run_fact", {"id": str(uuid.uuid4()), "ai_run_id": run["id"], **fact}) for fact in facts
@@ -3587,9 +3596,8 @@ async def stop_stuck_runs(env: Any, settings: dict[str, str]) -> int:
     """The scheduler's step for runs that nothing works on any more: every run that has been QUEUED
     or RUNNING longer than the setting ai.run.stuck_minutes is marked FAILED, with a log line and a
     timeline entry (fail_run). Returns how many. No run is started again."""
-    wanted = settings.get(STUCK_RUN_SETTING, "")
     # Never under STUCK_RUN_FLOOR: a run may work for some minutes, and one that is stopped while it works is lost.
-    age = f"-{int(wanted) if wanted.isascii() and wanted.isdigit() and len(wanted) <= 9 and int(wanted) >= STUCK_RUN_FLOOR else STUCK_RUN_MINUTES} minutes"
+    age = f"-{whole_setting(settings.get(STUCK_RUN_SETTING), STUCK_RUN_MINUTES, STUCK_RUN_FLOOR)} minutes"
     found = await env.DB.prepare(STUCK_RUNS).bind(age, age).all()
     for run in found["results"]:
         await fail_run(env, run, STUCK_RUN)
@@ -3962,9 +3970,18 @@ IMPORT_CHUNK = 50  # rows stored in one transaction
 DEFAULT_MAX_ROWS = 2000  # used only when the setting import.max_rows is missing
 PREVIEW_ROWS = 10
 # A company the import created that nobody has worked on since: undo may delete it.
-UNTOUCHED = "import_batch_id = ?1 AND stage = 'LEAD' AND archived_at IS NULL AND updated_at = created_at" + "".join(
-    f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE company_id = company.id)"
-    for table in ("activity", "task", "deal", "agreement", "document", "ai_run", "rubric_answer")
+# A contact or a fact added later leaves no other trace (no timeline entry, no change of the company),
+# so each is looked at itself: a fact that the file did not bring, and a contact that was stored more
+# than a minute after its company, which the import stores in one transaction with it.
+UNTOUCHED = (
+    "import_batch_id = ?1 AND stage = 'LEAD' AND archived_at IS NULL AND updated_at = created_at"
+    + "".join(
+        f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE company_id = company.id)"
+        for table in ("activity", "task", "deal", "agreement", "document", "ai_run", "rubric_answer")
+    )
+    + " AND NOT EXISTS (SELECT 1 FROM enrichment_fact WHERE company_id = company.id AND source != 'CSV')"
+    + " AND NOT EXISTS (SELECT 1 FROM contact WHERE company_id = company.id"
+    + " AND strftime('%s', contact.created_at) - strftime('%s', company.created_at) > 60)"
 )
 
 CsvRows = list[tuple[int, list[str]]]
@@ -4003,7 +4020,7 @@ async def read_csv(request: Request, body: dict[str, Any]) -> tuple[str, list[st
         limit = await db(request).prepare("SELECT value FROM setting WHERE key = 'import.max_rows'").first()
     except Exception as e:
         return failed(request, "load_import_limit", e)
-    most = int(limit["value"]) if limit and str(limit["value"]).isdigit() else DEFAULT_MAX_ROWS
+    most = whole_setting(limit and limit["value"], DEFAULT_MAX_ROWS)
     if len(rows) > most:
         return error(request, 413)
     return text, headers, rows
@@ -4421,11 +4438,14 @@ async def machine_facts(request: Request, body: dict[str, Any]) -> JSONResponse:
 
 DIGEST_ROWS = 50  # the most rows of one list in a digest, and the most alerts of one run
 # An alert made up to a day before the notice date counts: the stored moment is UTC, the date is local.
+# It counts only for the end date it was made for, which its subject ends with (the template
+# renewal.txt): after an approved renewal the new term gets its own alert, also when its notice date
+# lies before the day the earlier alert was made.
 ALERTS_DUE = (
     f"SELECT a.*, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
     " JOIN company c ON c.id = a.company_id WHERE a.status = 'ACTIVE' AND a.end_date >= ?"
     f" AND {NOTICE_DATE} <= ? AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.kind = 'RENEWAL_ALERT'"
-    f" AND n.agreement_id = a.id AND n.created_at >= date({NOTICE_DATE}, '-1 day'))"
+    f" AND n.agreement_id = a.id AND n.created_at >= date({NOTICE_DATE}, '-1 day') AND n.subject LIKE '%ends ' || a.end_date)"
     " ORDER BY a.end_date, a.id LIMIT ?"
 )
 
@@ -4447,7 +4467,7 @@ async def notification(
 ) -> Row | None:
     """Record one message, send it, and record what happened (specs/037-record-email-first/spec.md).
     Returns the row as it is stored, or None when nothing was sent: with since, a message of the same
-    kind and agreement that was recorded at or after that moment means another run has this one.
+    kind, agreement, and subject that was recorded at or after that moment means another run has this one.
 
     The record comes first, as QUEUED, so a message is never sent twice because its record could not
     be stored: with no record nothing is sent, and the caller's step fails and is tried again. A task
@@ -4464,9 +4484,10 @@ async def notification(
     sql = (
         "INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, status)"
         " SELECT ?, ?, ?, ?, ?, ?, 'QUEUED' WHERE ? IS NULL OR NOT EXISTS"
-        " (SELECT 1 FROM notification WHERE kind = ? AND agreement_id IS ? AND created_at >= ?) RETURNING *"
+        " (SELECT 1 FROM notification WHERE kind = ? AND agreement_id IS ? AND created_at >= ? AND subject = ?) RETURNING *"
     )
-    statements = [database.prepare(sql).bind(row_id, kind, recipient, subject, body, agreement_id, since, kind, agreement_id, since)]
+    # The same message has the same subject: an alert for another end date of the agreement is another message.
+    statements = [database.prepare(sql).bind(row_id, kind, recipient, subject, body, agreement_id, since, kind, agreement_id, since, subject)]
     if task:
         given = {column: value for column, value in task.items() if value is not None}
         marks = ", ".join("?" * len(given))
@@ -4521,6 +4542,7 @@ async def end_agreements(env: Any, date: str) -> dict[str, int]:
     sql = "SELECT * FROM agreement WHERE status = 'ACTIVE' AND end_date < ? AND renewal_policy IN ('ONE_TIME', 'APPROVAL') LIMIT ?"
     found = await database.prepare(sql).bind(date, DIGEST_ROWS).all()
     statements: list[Any] = []
+    places: list[int] = []
     counts = {"COMPLETED": 0, "EXPIRED": 0}
     for agreement in found["results"]:
         status = ENDED_STATUS[agreement["renewal_policy"]]
@@ -4534,7 +4556,7 @@ async def end_agreements(env: Any, date: str) -> dict[str, int]:
         still = "status = 'ACTIVE' AND end_date < ?"
         entry = f"INSERT INTO activity (id, company_id, kind, body) SELECT ?, ?, 'SYSTEM', ? WHERE EXISTS (SELECT 1 FROM agreement WHERE id = ? AND {still})"
         ending = f"UPDATE agreement SET status = ?, updated_at = {NOW} WHERE id = ? AND {still} RETURNING id"
-        statements += [
+        own = [
             database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"], date),
             database.prepare(ending).bind(status, agreement["id"], date),
             # The last active agreement of a customer ended: the company is a former customer. The two
@@ -4543,9 +4565,11 @@ async def end_agreements(env: Any, date: str) -> dict[str, int]:
                 job_request(env, "scheduler"), agreement["company_id"], "CUSTOMER", "FORMER", "the last active agreement ended", sure=False
             ),
         ]
+        places.append(len(statements) + 1)  # the update is the second statement of each agreement
+        statements += own
     results: list[Any] = await database.batch(statements) if statements else []
-    # What this run ended, by the rows its updates returned: four statements for each agreement, the update second.
-    ended = [agreement for place, agreement in enumerate(found["results"]) if results[4 * place + 1]["results"]]
+    # What this run ended, by the rows its updates returned.
+    ended = [agreement for place, agreement in zip(places, found["results"]) if results[place]["results"]]
     for agreement in ended:
         status = ENDED_STATUS[agreement["renewal_policy"]]
         counts[status] += 1
@@ -4642,8 +4666,7 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
     except Exception as e:
         scheduler_log("failed", f"load_settings: {type(e).__name__}: {e}")
         return {**summary, "failed": ["load_settings"]}
-    notice = settings.get("renewal.default_notice_days", "")
-    notice_days = int(notice) if notice.isdigit() else 30
+    notice_days = whole_setting(settings.get("renewal.default_notice_days"), 30)
     date, _ = local_date(settings.get("digest.time_zone"))
     recipient = settings.get("digest.recipient", "")
 
@@ -4761,8 +4784,7 @@ UPTIME_DUE = (
 
 def uptime_setting(settings: dict[str, str], key: str) -> int:
     """A setting of the checker: the stored value first, and the fallback when it is missing or not a whole number of at least 1."""
-    wanted = settings.get(key, "")
-    return int(wanted) if wanted.isdecimal() and int(wanted) > 0 else UPTIME_SETTINGS[key]
+    return whole_setting(settings.get(key), UPTIME_SETTINGS[key], 1)
 
 
 def uptime_writes(database: Any, company: Row, check: Row) -> list[Any]:
@@ -4956,7 +4978,7 @@ async def queue_proposals(env: Any, agreement_id: str, real: bool = False, fresh
     try:
         database = env.DB
         found = await database.prepare("SELECT value FROM setting WHERE key = 'proposal.reuse_minutes'").first()
-        minutes = int(found["value"]) if found and str(found["value"]).isdecimal() else PROPOSAL_REUSE
+        minutes = whole_setting(found and found["value"], PROPOSAL_REUSE)
         # One statement, so of two starts at the same moment only one gets the agreement.
         sql = (
             f"UPDATE agreement SET proposals_started_at = {NOW} WHERE id = ? AND (? = 1 OR proposals_started_at IS NULL"
@@ -5092,15 +5114,13 @@ async def fresh_scores(
     database = env.DB
     runs: list[Row] = []
     if real or str(getattr(env, "PROPOSAL_MODELS", "")) == "DEFAULT":
-        wanted = settings.get("proposal.max_tries", "")
-        tries = int(wanted) if wanted.isdecimal() and int(wanted) > 0 else PROPOSAL_TRIES
+        tries = whole_setting(settings.get("proposal.max_tries"), PROPOSAL_TRIES, 1)
         researchers = await proposal_models(database, settings.get("ai.default_research_model", ""), "can_research", tries)
         scorers = await proposal_models(database, settings.get("ai.default_scoring_model", ""), "can_score", tries)
     else:
         found = await database.prepare("SELECT * FROM ai_model WHERE provider = 'STUB' ORDER BY sort_order LIMIT 1").all()
         researchers = scorers = cast(list[Row], found["results"])
-    wanted = settings.get("proposal.reuse_minutes", "")
-    minutes = 0 if fresh else int(wanted) if wanted.isdecimal() else PROPOSAL_REUSE
+    minutes = 0 if fresh else whole_setting(settings.get("proposal.reuse_minutes"), PROPOSAL_REUSE)
     research = await recent_run(database, company_id, "RESEARCH", researchers, minutes)
     scoring = await recent_run(database, company_id, "SCORING", scorers, minutes, research["id"]) if research else None
     for run in (research, scoring):
