@@ -12,4 +12,6 @@ Companies that were not reached before the rescoring stopped: {{not_reached}}
 
 Each company named above has an entry on its timeline. The Worker log holds every failure under the event carmen_rescore_failed.
 
-To try again: fix the cause, then ask for a recompute (POST /api/v1/rubric/recompute), or change the rubric. Either one starts a new rescoring.
+Automatic rescoring is now switched off (the setting rescore.auto is OFF), so no change to the rubric rescores anything.
+
+To start again: fix the cause, then set rescore.auto to ON. The waiting rescoring then runs once, at once.

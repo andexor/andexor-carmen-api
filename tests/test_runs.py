@@ -307,6 +307,9 @@ class RescoreFailureTest(unittest.TestCase):
         sentence = "The scores of the company c1 could not be recomputed and may be out of date. The rescoring failed 2 times and is not tried again. Reason: RuntimeError: the batch was refused"
         self.assertIn(sentence, entry.values)
         self.assertIn("c1", entry.values)
+        switch = [statement for statement in database.written if statement.values == (api.RESCORE_AUTO,)]
+        self.assertEqual([("'OFF'" in statement.sql) for statement in switch], [True])  # automatic rescoring is switched off
+        self.assertIn("set rescore.auto to ON", str(sent[0][5]))
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0][2], "RESCORE_FAILED")
         self.assertIn("- c1 (c1)", str(sent[0][5]))
@@ -347,6 +350,7 @@ class RescoreFailureTest(unittest.TestCase):
         entries = [statement for statement in database.written if statement.sql.startswith("INSERT INTO activity")]
         self.assertEqual(len(entries), line["companies_left"])  # only the companies that were tried
         self.assertTrue(any("failed once and is not tried again" in str(value) for value in entries[0].values))
+        self.assertTrue(any(statement.values == (api.RESCORE_AUTO,) for statement in database.written))  # switched off
         self.assertEqual(len(sent), 1)
         self.assertIn("was aborted after 3 batches in a row failed", str(sent[0][5]))
         self.assertIn(f"not reached before the rescoring stopped: {line['companies_not_reached']}", str(sent[0][5]))

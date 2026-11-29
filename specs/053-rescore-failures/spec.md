@@ -12,7 +12,7 @@ Author: Ed Jenkins
 
 **Status**: Implemented, and live on the preview.
 
-**Input**: Issue #120. On 2026-11-28 Ed asked whether a rescoring that fails keeps repeating, and asked for: one retry for a failed run, an abort of the whole job after several failures in a row, and a record in the Worker log, on the company timeline, and by email, with the error type, the error message, the reason, and the id and name of each company. On 2026-11-29 Ed added: with many customers a rescoring in which every company fails must stop and alert at once, before its first pass ends, not after a second pass. The settings and the email kind come from `specs/024-rescore-failure-settings/spec.md` in `andexor-carmen-main`. This spec changes `specs/034-rescore-retry/spec.md`, `specs/051-rescore-on-queue/spec.md`, and `specs/052-recompute-on-queue/spec.md`. Where this spec and an earlier document differ, this spec governs.
+**Input**: Issue #120. On 2026-11-28 Ed asked whether a rescoring that fails keeps repeating, and asked for: one retry for a failed run, an abort of the whole job after several failures in a row, and a record in the Worker log, on the company timeline, and by email, with the error type, the error message, the reason, and the id and name of each company. On 2026-11-29 Ed added: with many customers a rescoring in which every company fails must stop and alert at once, before its first pass ends, not after a second pass; and a stopped rescoring switches automatic rescoring off, so Ed turns it on again after he has found and fixed the cause. The settings and the email kind come from `specs/024-rescore-failure-settings/spec.md` in `andexor-carmen-main`. This spec changes `specs/034-rescore-retry/spec.md`, `specs/051-rescore-on-queue/spec.md`, and `specs/052-recompute-on-queue/spec.md`. Where this spec and an earlier document differ, this spec governs.
 
 ## Why
 
@@ -32,13 +32,16 @@ A rescoring that failed left its request set, and the scheduler tried it again e
 2. **Given** `rescore.failures` is 1 and `rescore.max_attempts` is 2,\
    **When** the next attempt fails,\
    **Then** `rescore.failures` becomes 2, the failure is written to the Worker log, to the timeline of each company that was left out, and into one email, and the rescoring is not tried again.
-3. **Given** a stopped rescoring,\
-   **When** the scheduler runs,\
-   **Then** nothing is rescored and nothing more is reported.
-4. **Given** a stopped rescoring,\
-   **When** a change asks for a rescoring, or a person asks for a recompute,\
-   **Then** `rescore.failures` is 0 and the rescoring is tried again.
-5. **Given** `rescore.failures` is 1,\
+3. **Given** a rescoring is stopped,\
+   **When** it is recorded,\
+   **Then** the setting `rescore.auto` is `OFF`, so neither the scheduler nor a change to the rubric rescores anything, and every digest names the switch until it is `ON` again (`specs/040-rescore-switch/spec.md`).
+4. **Given** a stopped rescoring and the cause is fixed,\
+   **When** a person sets `rescore.auto` to `ON`,\
+   **Then** `rescore.failures` is 0 and the waiting rescoring runs once, on the queue.
+5. **Given** a stopped rescoring,\
+   **When** a person asks for a recompute,\
+   **Then** `rescore.failures` is 0 and the rescoring is tried, whatever the switch says; the switch stays `OFF`.
+6. **Given** `rescore.failures` is 1,\
    **When** the next attempt succeeds,\
    **Then** `rescore.failures` is 0.
 
@@ -96,6 +99,7 @@ A rescoring that failed left its request set, and the scheduler tried it again e
 - **FR-006**: `rescore_all` MUST abort with `RescoreFailed` after `ABORT_AFTER_BATCHES` (3) failed batches in a row in one round. `left` names the id and name of each company whose scores could not be written, `aborted` says that it stopped early, and `not_reached` counts the companies it never tried. Each failed batch MUST be logged with its companies.
 - **FR-008**: An aborted rescoring MUST be the last attempt at once: `rescore.failures` is set to the limit, and the timeline entries and the email are written by that same attempt. Only a rescoring that went through every company and left some out is tried once more.
 - **FR-009**: Timeline entries MUST be written only for the companies in `left`, never for the companies that were not reached, so a stopped rescoring writes at most a few batches.
+- **FR-010**: The attempt that stops a rescoring MUST set `rescore.auto` to `OFF` and write that change to the Worker log first. `PATCH /api/v1/settings` MUST put `rescore.failures` back to 0 in the same batch when it sets `rescore.auto` to `ON`, so the waiting rescoring runs.
 - **FR-007**: `rescore.failures` MUST be a whole number of at least 0 and `rescore.max_attempts` a whole number of at least 1 (`records.setting_problem`).
 
 ### Endpoints
@@ -104,7 +108,7 @@ No endpoint is added or removed, and no action changes. `POST /api/v1/scheduler/
 
 ### Not in this feature
 
-- A line in the digest for a stopped rescoring. The email at the moment of the stop tells the recipient once.
+- A new line in the digest for a stopped rescoring. The email tells the recipient at the moment of the stop, and the digest's line for a switch that is `OFF` with a rescoring waiting repeats it every day.
 - The same limit for other jobs (imports, AI runs, proposals). Each has its own record of a failure already.
 
 ### What is not tested

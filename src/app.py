@@ -1426,8 +1426,9 @@ async def rescore_failed(env: Any, job: str, error: Exception, settings: dict[st
     """Record a failed attempt at a rescoring. It never raises.
 
     Every failure goes to the Worker log first and is counted in rescore.failures. The last one
-    allowed also goes on the timeline of each company whose scores could not be written, and into
-    one email. A rescoring that was aborted is the last one at once: it is not tried again.
+    allowed also switches automatic rescoring OFF (rescore.auto), goes on the timeline of each
+    company whose scores could not be written, and into one email. A rescoring that was aborted is
+    the last one at once: it is not tried again. Turning the switch ON starts it again.
     """
     left: list[Row] = error.left if isinstance(error, RescoreFailed) else []
     aborted = isinstance(error, RescoreFailed) and error.aborted
@@ -1461,6 +1462,13 @@ async def rescore_failed(env: Any, job: str, error: Exception, settings: dict[st
         logger.error(json.dumps({"event": "carmen_error", "step": "count_rescore_failure", "error": type(e).__name__, "description": str(e)}))
     if not final:
         return
+    try:
+        # The switch goes OFF, so nothing rescores until a person has found the cause and turns it ON.
+        change = "The value of the setting rescore.auto has been set to OFF, because the rescoring failed and was stopped."
+        logger.info(json.dumps({"event": "carmen_audit", "change": change, "company_id": None, "by": None, "request_id": job}))
+        await database.prepare(f"UPDATE setting SET value = 'OFF', updated_at = {NOW} WHERE key = ?").bind(RESCORE_AUTO).run()
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_error", "step": "switch_rescoring_off", "error": type(e).__name__, "description": str(e)}))
     for start in range(0, len(left), 50):  # each batch is one query against the limit of an invocation
         entries = [
             {
@@ -4859,6 +4867,9 @@ async def update_settings(request: Request, body: dict[str, Any]) -> JSONRespons
                 await audit(request, f"the setting {key}", None, {"value": current[key]}, {"value": value})
             sql = f"UPDATE setting SET value = ?, updated_at = {NOW} WHERE key = ?"
             statements = [database.prepare(sql).bind(value, key) for key, value in changed.items()]
+            if changed.get(RESCORE_AUTO) == "ON" and RESCORE_FAILURES not in changed:
+                # The switch is ON again: a rescoring that was stopped after it failed may be tried again.
+                statements.append(database.prepare(f"UPDATE setting SET value = '0', updated_at = {NOW} WHERE key = ?").bind(RESCORE_FAILURES))
             await database.batch(statements + ([rescore_mark(database)] if rescore else []))
         except Exception as e:
             return failed(request, "update_settings", e)
