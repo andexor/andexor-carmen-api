@@ -329,6 +329,7 @@ class SchedulerRun(Row):
     expired: int
     uptime: int
     rescored: int
+    runs_stopped: int
     alerts: int
     digest: str | None
     failed: list[str]
