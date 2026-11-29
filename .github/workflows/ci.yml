@@ -46,7 +46,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Install dependencies
         run: |
-          npm install -g cf@latest
+          npm install -g cf@1.0.0-rc.6  # a fixed version: this job holds a Cloudflare token
           uv sync
       - name: Migrate, deploy the preview, and smoke test
         run: ./preview-test.sh
@@ -70,7 +70,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Install dependencies
         run: |
-          npm install -g cf@latest
+          npm install -g cf@1.0.0-rc.6  # a fixed version: this job holds a Cloudflare token
           uv sync
       - name: Migrate the production database
         run: python3 carmen-main/tools/migrate.py prod

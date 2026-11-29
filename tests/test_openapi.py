@@ -82,6 +82,24 @@ def get(path: str, env: SimpleNamespace) -> tuple[int, bytes]:
     return int(sent[0]["status"]), b"".join(message.get("body", b"") for message in sent[1:])
 
 
+class NeverCalledTest(unittest.TestCase):
+    """A route that the smoke test never calls fails the contract check (specs/059-audit2-smaller/spec.md)."""
+
+    def test_a_route_with_no_call_is_named_and_a_delete_and_an_allowed_one_are_not(self):
+        paths: dict[str, Any] = {"/api/v1/x": {"get": {}, "delete": {}}, "/api/v1/y": {"patch": {}}, "/api/v1/rubric": {"post": {}, "get": {}}}
+        missing = contract_check.never_called({"paths": paths}, {"GET /api/v1/rubric", "GET /api/v1/x"})
+        self.assertEqual(missing, ["PATCH /api/v1/y"])
+        self.assertIn("POST /api/v1/rubric", contract_check.NOT_CALLED)
+
+    def test_every_allowed_route_exists_and_none_is_added_without_a_reason(self):
+        spec = api.app.openapi()
+        for name, reason in contract_check.NOT_CALLED.items():
+            method, path = name.split(" ")
+            self.assertIn(method.lower(), spec["paths"][path], name)
+            self.assertTrue(reason)
+        self.assertEqual(len(contract_check.NOT_CALLED), 3)  # a new entry is a decision: change this number with it
+
+
 class Specification(unittest.TestCase):
     def fetched(self) -> dict[str, Any]:
         status, body = get(api.OPENAPI_PATH, signed_in(READER))

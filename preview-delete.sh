@@ -8,9 +8,9 @@
 #
 #   1. Deletes the preview Worker named in env.preview of wrangler.jsonc, and with it its route.
 #   2. Deletes the preview D1 database, including all of its data.
-#   4. Deletes the preview queue for AI runs.
 #   3. Deletes the preview R2 bucket for documents, if it is empty. Cloudflare refuses to delete a
 #      bucket that holds objects, so delete the documents first if the script says it could not.
+#   4. Deletes the preview queue for AI runs.
 #
 # It never touches the production Worker, the production database, the production bucket, or the
 # production route.
@@ -25,6 +25,8 @@
 # Requires: cf (logged in), jq, uv. wrangler.jsonc must be plain JSON, with no comments.
 
 set -euo pipefail
+# Say where and why the script stops: under pipefail a command that fails inside a pipe ends it with no word.
+trap 'echo "FAILED at line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
 cd "$(dirname "$0")"
 
@@ -92,6 +94,7 @@ echo "This will delete:"
 echo "  Worker ${PREVIEW_WORKER_NAME}: ${WORKER_FOUND:-not found}"
 echo "  D1 database ${PREVIEW_DB_NAME}: ${DB_ID:-not found}, including all its data"
 echo "  R2 bucket ${PREVIEW_BUCKET:-none configured}: ${BUCKET_FOUND:-not found}, only if it is empty"
+echo "  Queue $(jq -r '.env.preview.queues.producers[0].queue // "none configured"' "${WRANGLER_FILE}"), if it is not production's"
 echo "Production is not touched."
 
 if [[ "${ASSUME_YES}" != true ]]; then

@@ -71,6 +71,27 @@ def problems_of(spec: dict[str, Any], calls: list[dict[str, Any]]) -> tuple[list
     return list(found), checked, seen
 
 
+# Operations the smoke test may leave out, each with its reason. Everything else must be called, so
+# that a new route cannot ship with an answer that was never compared with its model.
+NOT_CALLED: dict[str, str] = {
+    # Each of these adds a record that stays on the preview, because no test deletes there, and a new
+    # rubric question or service would change every score of every later run.
+    "POST /api/v1/rubric": "would add a rubric question to the preview on every run",
+    "POST /api/v1/services": "would add a service to the preview on every run",
+    "POST /api/v1/ai/models": "would add an AI model to the preview on every run",
+}
+
+
+def never_called(spec: dict[str, Any], seen: set[str]) -> list[str]:
+    """The operations of the specification that no recorded call exercised with a 2xx answer.
+
+    A DELETE is left out: no test deletes on the preview (specs/030-keep-preview-data/spec.md).
+    """
+    methods = ("get", "post", "put", "patch")
+    every = {f"{method.upper()} {path}" for path, operations in spec["paths"].items() for method in operations if method in methods}
+    return sorted(name for name in every - seen if name not in NOT_CALLED)
+
+
 def urlpath(url: str) -> str:
     return "/" + url.split("://", 1)[-1].split("/", 1)[-1].split("?", 1)[0]
 
@@ -82,6 +103,7 @@ if __name__ == "__main__":
     except (OSError, ValueError, IndexError) as e:
         raise SystemExit(f"FAILED: the specification or the recorded calls could not be read: {e}") from e
     wrong_ones, count, exercised = problems_of(specification, recorded)
+    wrong_ones += [f"{name}: the smoke test never calls it with success, so its answer was not compared" for name in never_called(specification, exercised)]
     for line in wrong_ones:
         print(f"FAILED: {line}")
     if wrong_ones:

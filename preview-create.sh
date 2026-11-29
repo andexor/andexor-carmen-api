@@ -24,6 +24,8 @@
 # Set CARMEN_MAIN to the andexor-carmen-main checkout if it is not beside this repo.
 
 set -euo pipefail
+# Say where and why the script stops: under pipefail a command that fails inside a pipe ends it with no word.
+trap 'echo "FAILED at line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
 cd "$(dirname "$0")"
 
