@@ -470,12 +470,12 @@ def edit_guard(database: Any, table: str, row_id: str, before: Row, after: Value
 def still_proposed(database: Any, fact_ids: list[str]) -> Any:
     """A statement that fails, like edit_guard, unless every one of these facts of a run is still
     PROPOSED: two decisions at the same moment then store an accepted fact once."""
-    marks = ", ".join("?" * len(fact_ids))
+    # The ids are one JSON value: a statement takes at most 100 bound values, and a run may propose more facts.
     sql = (
-        f"SELECT CASE WHEN (SELECT COUNT(*) FROM ai_run_fact WHERE id IN ({marks}) AND decision = 'PROPOSED') = ?"
-        " THEN 1 ELSE abs(-9223372036854775808) END"
+        "SELECT CASE WHEN (SELECT COUNT(*) FROM ai_run_fact WHERE id IN (SELECT value FROM json_each(?))"
+        " AND decision = 'PROPOSED') = ? THEN 1 ELSE abs(-9223372036854775808) END"
     )
-    return database.prepare(sql).bind(*fact_ids, len(fact_ids))
+    return database.prepare(sql).bind(json.dumps(fact_ids), len(fact_ids))
 
 
 def reread(handler: Callable[..., Awaitable[Response]]) -> Callable[..., Awaitable[Response]]:
@@ -535,6 +535,12 @@ def page(result: Any, limit: int, cursor: int) -> JSONResponse:
     rows: list[Any] = result["results"]
     next_cursor = str(cursor + limit) if len(rows) > limit else None
     return JSONResponse({"items": rows[:limit], "next_cursor": next_cursor})
+
+
+def takes_over(request: Request, changed: Values, owner_id: object) -> bool:
+    """Whether an edit changes the owner of a record that the caller may not delete. Refused: a
+    MEMBER who made themselves the owner could then delete what is not theirs."""
+    return "owner_id" in changed and not may_delete(request, owner_id)
 
 
 def may_delete(request: Request, owner_id: object) -> bool:
@@ -799,7 +805,9 @@ async def set_archived(request: Request, company_id: str, archive: bool) -> JSON
             "body": change,
             "created_by": request.state.identity["id"],
         }
-        statements = [insert(db(request), "activity", entry), db(request).prepare(sql).bind(company_id)]
+        # Written only while the archive mark is still as it was read: two calls leave one entry.
+        still = edit_guard(db(request), "company", company_id, current, {"archived_at": None})
+        statements = [still, insert(db(request), "activity", entry), db(request).prepare(sql).bind(company_id)]
         results = await db(request).batch(statements)
         row = results[-1]["results"][0]
     except Exception as e:
@@ -811,12 +819,14 @@ async def set_archived(request: Request, company_id: str, archive: bool) -> JSON
 
 @app.post("/api/v1/companies/{company_id}/archive", response_model=models.Company)
 @action(WRITE)
+@reread
 async def archive_company(request: Request, company_id: str) -> JSONResponse:
     return await set_archived(request, company_id, True)
 
 
 @app.post("/api/v1/companies/{company_id}/unarchive", response_model=models.Company)
 @action(WRITE)
+@reread
 async def unarchive_company(request: Request, company_id: str) -> JSONResponse:
     return await set_archived(request, company_id, False)
 
@@ -866,6 +876,7 @@ async def list_contacts(request: Request, company_id: str) -> JSONResponse:
 @app.post("/api/v1/companies/{company_id}/contacts", response_model=models.Contact, status_code=201)
 @action(WRITE)
 @takes(models.ContactBody)
+@reread
 async def create_contact(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, CONTACT_FIELDS)
@@ -889,6 +900,8 @@ async def create_contact(request: Request, company_id: str, body: dict[str, Any]
     statements = [insert(db(request), "contact", values)]
     if values.get("is_primary"):
         statements.insert(0, db(request).prepare(CLEAR_PRIMARY).bind(company_id, values["id"]))
+        # As in update_contact: written only while the primary contact is still the one that was read.
+        statements.insert(0, db(request).prepare(PRIMARY_STILL).bind(company_id, values["id"], company["id"]))
         replaced = company["name"] or company["email"]
         if replaced:
             # A new contact is not recorded, but the contact it replaces as primary is edited, so that is.
@@ -973,6 +986,7 @@ def contact_label(contact: Row) -> str:
 
 @app.delete("/api/v1/contacts/{contact_id}", status_code=204)
 @action(DELETE)
+@reread
 async def delete_contact(request: Request, contact_id: str) -> Response:
     try:
         current = await db(request).prepare("SELECT * FROM contact WHERE id = ?").bind(contact_id).first()
@@ -983,7 +997,7 @@ async def delete_contact(request: Request, contact_id: str) -> Response:
 
     try:
         statements = [
-            *await audit(request, contact_label(current), current["company_id"], held(current, CONTACT_FIELDS), None),
+            *await audit(request, contact_label(current), current["company_id"], held(current, CONTACT_FIELDS), None, guard=("contact", contact_id)),
             db(request).prepare("DELETE FROM contact WHERE id = ?").bind(contact_id),
         ]
         await db(request).batch(statements)
@@ -1113,6 +1127,7 @@ async def update_activity(request: Request, activity_id: str, body: dict[str, An
 # WRITE, not DELETE: a MEMBER may delete an entry they logged. may_delete decides.
 @app.delete("/api/v1/activities/{activity_id}", status_code=204)
 @action(WRITE)
+@reread
 async def delete_activity(request: Request, activity_id: str) -> Response:
     sql = "SELECT * FROM activity WHERE id = ?"
     try:
@@ -1128,7 +1143,7 @@ async def delete_activity(request: Request, activity_id: str) -> Response:
 
     try:
         statements = [
-            *await audit(request, f"the {current['kind'].lower().replace('_', ' ')} entry", current["company_id"], held(current, ACTIVITY_FIELDS), None),
+            *await audit(request, f"the {current['kind'].lower().replace('_', ' ')} entry", current["company_id"], held(current, ACTIVITY_FIELDS), None, guard=("activity", activity_id)),
             db(request).prepare("DELETE FROM activity WHERE id = ?").bind(activity_id),
         ]
         await db(request).batch(statements)
@@ -1219,6 +1234,9 @@ async def create_task(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
         column = await unknown_code(db(request), values, TASK_CODES)
         values["company_id"] = await linked_company(db(request), values)
+        if values["company_id"] is None:
+            # specs/066-audit4-writes/spec.md: a task belongs to a company from the start.
+            raise BadBody("company_id is required, or a deal or an agreement, which gives the task its company")
     except Exception as e:
         return failed(request, "check_task", e)
     if column:
@@ -1251,10 +1269,15 @@ async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> J
         return JSONResponse(current)
 
     changed = {column: value for column, value in values.items() if value != current[column]}
+    if takes_over(request, changed, current["owner_id"]):
+        return error(request, 403)
     try:
         column = await unknown_code(db(request), changed, TASK_CODES)
         # The whole task is checked, not only what changed: a new company must fit the deal it keeps.
         company_id = await linked_company(db(request), {**current, **changed})
+        if current["company_id"] is not None and company_id != current["company_id"]:
+            # A task stays with its company. Only a task from before that rule, with none, can be given one.
+            raise BadBody("a task stays with its company: company_id cannot be changed")
     except Exception as e:
         return failed(request, "check_task", e)
     if column:
@@ -1274,9 +1297,9 @@ async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> J
     # Only what changed is written, and the time of completion with a changed status.
     write: Values = {**changed, **({"completed_at": values["completed_at"]} if "status" in changed else {})}
     try:
-        # A task with no company has no timeline to write to: the Worker log is then its only record.
+        # The entry goes to the task's company, which for a task that had none is the one it is given now.
         statements = [
-            *await audit(request, f"the task {current['title']}", current["company_id"], current, changed, guard=("task", task_id)),
+            *await audit(request, f"the task {current['title']}", company_id, current, changed, guard=("task", task_id)),
             update(db(request), "task", write, task_id, stamp=False),
         ]
         results = await db(request).batch(statements)
@@ -1289,6 +1312,7 @@ async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> J
 # WRITE, not DELETE: a MEMBER may delete a task they own. may_delete decides.
 @app.delete("/api/v1/tasks/{task_id}", status_code=204)
 @action(WRITE)
+@reread
 async def delete_task(request: Request, task_id: str) -> Response:
     try:
         current = await db(request).prepare("SELECT * FROM task WHERE id = ?").bind(task_id).first()
@@ -1301,7 +1325,7 @@ async def delete_task(request: Request, task_id: str) -> Response:
 
     try:
         statements = [
-            *await audit(request, f"the task {current['title']}", current["company_id"], held(current, TASK_FIELDS), None),
+            *await audit(request, f"the task {current['title']}", current["company_id"], held(current, TASK_FIELDS), None, guard=("task", task_id)),
             db(request).prepare("DELETE FROM task WHERE id = ?").bind(task_id),
         ]
         await db(request).batch(statements)
@@ -1360,20 +1384,9 @@ SCORE_TRIES = 5  # enough for five writers of one company at the same moment; me
 SCORED_COMPANY = "SELECT id, name, domain, fit_score, need_score, recommendation, score_token FROM company"
 
 
-async def score_moved(database: Any, company: Row) -> bool:
-    """Whether another writer wrote the company's scores since company was read. A batch that failed
-    is then no error: the writer reads again. False when it cannot be told, and the failure stands."""
-    try:
-        row = await database.prepare("SELECT score_token FROM company WHERE id = ?").bind(company["id"]).first()
-    except Exception as e:
-        logger.error(json.dumps({"event": "carmen_error", "step": "check_score_mark", "error": type(e).__name__, "description": str(e)}))
-        return False
-    return bool(row) and row["score_token"] != company["score_token"]
-
-
 async def scores_moved(database: Any, companies: list[Row]) -> bool:
     """Whether another writer wrote the scores of one of these companies, or deleted one, since they
-    were read: score_moved for the companies of one batch, in one query. A batch that failed is
+    were read, in one query. A batch that failed is
     then no error. False when it cannot be told, and the failure stands."""
     try:
         ids = [company["id"] for company in companies]
@@ -1465,7 +1478,12 @@ async def rescore_after(request: Request) -> None:
     rescoring is switched off (specs/051-rescore-on-queue/spec.md). The change has recorded the request
     with rescore_mark, so nothing is lost: with the switch OFF the rescoring runs when it is ON again,
     and when the message cannot be sent the scheduler rescores. A missing setting is ON."""
-    found = await db(request).prepare("SELECT value FROM setting WHERE key = ?").bind(RESCORE_AUTO).first()
+    try:
+        found = await db(request).prepare("SELECT value FROM setting WHERE key = ?").bind(RESCORE_AUTO).first()
+    except Exception as e:
+        # The change is stored. Left to the scheduler, which reads the switch itself within the hour.
+        log_error(request, "read_rescore_switch", e)
+        return
     if found and found["value"] == "OFF":
         return
     await queue_rescore(request.scope["env"])
@@ -1979,6 +1997,7 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
         before: Row = {}
         after: Values = {}
         statements: list[Any] = []
+        named_once: set[str] = set()
         try:
             for entry in cast(list[Any], entries):
                 given: Row = cast(Row, entry) if isinstance(entry, dict) else {}
@@ -1986,6 +2005,9 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                 criterion = in_use.get(named) if isinstance(named, str) else None  # a list or an object cannot be looked up
                 if criterion is None:
                     raise BadBody("an answer names no criterion in use")
+                if criterion["id"] in named_once:
+                    raise BadBody("a criterion is answered twice")  # the second would be recorded against the first
+                named_once.add(criterion["id"])
                 value = given.get("value")
                 if value is None or value == "":
                     # Cleared: the criterion is unknown again.
@@ -2025,7 +2047,7 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
             record = await audit(request, "the answers", company_id, before, after, answer_subject(prompts)) if after else []
             await database.batch(record + statements + score_writes(request, company, scores))
         except Exception as e:
-            if attempt + 1 < SCORE_TRIES and await score_moved(database, company):
+            if attempt + 1 < SCORE_TRIES and await scores_moved(database, [company]):
                 # Another writer was first: read again, and put these answers on what is stored now.
                 logger.info(json.dumps({"event": "carmen_scores_again", "step": "store_answers", "company_id": company_id}))
                 continue
@@ -2124,9 +2146,9 @@ async def audit(
 ) -> list[Any]:
     """Record an edit (after is the new values) or a delete (after is None) before it is carried out.
 
-    guard names the table and the id of the record of an edit. The statements then start with
-    edit_guard, so the entry and the edit are written only while the old values are still the ones
-    this entry names; the handler carries reread.
+    guard names the table and the id of the record. The statements then start with edit_guard, so
+    the entry and the change are written only while the old values are still the ones this entry
+    names (for a delete: while the record is still there); the handler carries reread.
 
     The order is fixed: first a line in the Worker log, written here and now; then the timeline entry
     and the change itself, sent together. This returns the statement that adds the permanent SYSTEM
@@ -2150,7 +2172,8 @@ async def audit(
         "body": body,
         "created_by": request.state.identity["id"],
     }
-    held_still = [edit_guard(db(request), guard[0], guard[1], before, after)] if guard and after is not None else []
+    # For a delete the guard only holds that the record is still there: a second delete writes no second entry.
+    held_still = [edit_guard(db(request), guard[0], guard[1], before, after or {})] if guard else []
     return [*held_still, insert(db(request), "activity", entry)]
 
 
@@ -2289,6 +2312,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
 
 @app.delete("/api/v1/facts/{fact_id}", status_code=204)
 @action(WRITE)
+@reread
 async def delete_fact(request: Request, fact_id: str) -> Response:
     sql = "SELECT company_id, key, value, source, source_detail, notes, observed_at FROM enrichment_fact WHERE id = ?"
     try:
@@ -2302,7 +2326,7 @@ async def delete_fact(request: Request, fact_id: str) -> Response:
         # The record of what is deleted is written first, in the same transaction as the delete.
         kept = {column: value for column, value in current.items() if column not in ("company_id", "key")}
         statements = [
-            *await audit(request, f"the fact {current['key']}", current["company_id"], kept, None),
+            *await audit(request, f"the fact {current['key']}", current["company_id"], kept, None, guard=("enrichment_fact", fact_id)),
             db(request).prepare("DELETE FROM enrichment_fact WHERE id = ?").bind(fact_id),
         ]
         await db(request).batch(statements)
@@ -2484,7 +2508,10 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
             "body": moved,
             "created_by": request.state.identity["id"],
         }
-        statements.append(insert(database, "activity", entry))
+        # Before the move, and only while the company is still a lead: two first deals leave one entry.
+        marks = ", ".join("?" * len(entry))
+        sql = f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} FROM company WHERE id = ? AND stage = 'LEAD'"
+        statements.insert(len(statements) - 1, database.prepare(sql).bind(*entry.values(), company_id))
     try:
         await database.batch(statements)
         # Read back: the database sets closed_at for a deal created as WON or LOST.
@@ -2530,6 +2557,8 @@ async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> J
         services = None
     if not changed and services is None:
         return JSONResponse(current)
+    if takes_over(request, changed, current["owner_id"]):
+        return error(request, 403)
     try:
         column = await unknown_code(database, changed, DEAL_CODES)
         outside = await contact_outside(database, changed, current["company_id"])
@@ -2577,6 +2606,7 @@ async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> J
 # WRITE, not DELETE: a MEMBER may delete a deal they own. may_delete decides.
 @app.delete("/api/v1/deals/{deal_id}", status_code=204)
 @action(WRITE)
+@reread
 async def delete_deal(request: Request, deal_id: str) -> Response:
     database = db(request)
     try:
@@ -2595,7 +2625,7 @@ async def delete_deal(request: Request, deal_id: str) -> Response:
     try:
         # The record of what is deleted comes first, in the same transaction as the delete.
         statements = [
-            *await audit(request, f"the deal {current['name']}", current["company_id"], was, None),
+            *await audit(request, f"the deal {current['name']}", current["company_id"], was, None, guard=("deal", deal_id)),
             database.prepare("DELETE FROM deal WHERE id = ?").bind(deal_id),
         ]
         await database.batch(statements)
@@ -2620,6 +2650,10 @@ DOCUMENT_COLUMNS = "id, company_id, agreement_id, file_name, content_type, size_
 def agreement_out(row: Row) -> Row:
     """An agreement as returned to a caller: the services it covers are a list."""
     return {**row, "service_ids": sorted(row["service_ids"].split(",")) if row["service_ids"] else []}
+
+
+# The open tasks that renewal alerts made for an agreement.
+RENEWAL_TASKS = "FROM task WHERE agreement_id = ? AND status = 'OPEN' AND title LIKE 'Renewal:%'"
 
 
 def agreement_label(agreement: Row) -> str:
@@ -2655,7 +2689,8 @@ def company_stage_move(request: Request, company_id: str, old: str, new: str, wh
     that one ended too, and the log line says so.
     """
     moved = f"The stage of this company has changed from {old} to {new}, because {why}."
-    log_change(request, moved if sure else f"{moved[:-1]}, if no other agreement is still active.", company_id)
+    unsure = "if no other agreement is still active" if new == "FORMER" else "unless it is a customer already"
+    log_change(request, moved if sure else f"{moved[:-1]}, {unsure}.", company_id)
     # A move to CUSTOMER holds for any stage but CUSTOMER, not only the one that was read: a first deal
     # in the same moment must not leave a company with an active agreement a prospect. The entry
     # therefore takes the old stage from the row itself.
@@ -2739,8 +2774,11 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
     if values.get("status") == "TERMINATED" and not values.get("terminated_at"):
         values["terminated_at"] = utc_now()
     statements = [insert(database, "agreement", values), *agreement_services(database, values["id"], services)]
-    if values.get("status") == "ACTIVE" and company["stage"] != "CUSTOMER":
-        statements += company_stage_move(request, company_id, company["stage"], "CUSTOMER", "an agreement became active")
+    if values.get("status") == "ACTIVE":
+        # Always added: the statements do nothing for a customer, and the stage that was read may be old.
+        statements += company_stage_move(
+            request, company_id, company["stage"], "CUSTOMER", "an agreement became active", sure=company["stage"] != "CUSTOMER"
+        )
     try:
         await database.batch(statements)
         row = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(values["id"]).first()
@@ -2799,6 +2837,8 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         services = None
     if not changed and services is None:
         return JSONResponse(current)
+    if takes_over(request, changed, current["owner_id"]):
+        return error(request, 403)
     if "status" in changed and "terminated_at" not in values:
         # Terminating records when; any other status clears it.
         changed["terminated_at"] = utc_now() if changed["status"] == "TERMINATED" else None
@@ -2833,8 +2873,11 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
             statements.append(database.prepare(f"UPDATE agreement SET updated_at = {NOW} WHERE id = ?").bind(agreement_id))
             statements.append(database.prepare("DELETE FROM agreement_service WHERE agreement_id = ?").bind(agreement_id))
             statements += agreement_services(database, agreement_id, services)
-        if changed.get("status") == "ACTIVE" and company["stage"] != "CUSTOMER":
-            statements += company_stage_move(request, company_id, company["stage"], "CUSTOMER", "an agreement became active")
+        if changed.get("status") == "ACTIVE":
+            # Always added: the statements do nothing for a customer, and the stage that was read may be old.
+            statements += company_stage_move(
+                request, company_id, company["stage"], "CUSTOMER", "an agreement became active", sure=company["stage"] != "CUSTOMER"
+            )
         ended = "status" in changed and current["status"] == "ACTIVE"
         if ended and company["stage"] == "CUSTOMER":
             statements += company_stage_move(
@@ -2884,6 +2927,9 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         end_date = add_months(str(found["end_date"]), int(found["term_months"]), day)
         change = f"The renewal of {agreement_label(found)} has been approved for {found['term_months']} months."
         change = f"{change} The end date has changed from {found['end_date']} to {end_date}."
+        tasks = await database.prepare(f"SELECT COUNT(*) AS open {RENEWAL_TASKS}").bind(agreement_id).first()
+        if tasks and tasks["open"]:
+            change = f"{change} The renewal task was closed."
         log_change(request, change, found["company_id"])
         entry = {
             "id": str(uuid.uuid4()),
@@ -2902,11 +2948,12 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
                 f"UPDATE agreement SET end_date = ?, renewal_day = COALESCE(renewal_day, ?), updated_at = {NOW}"
                 " WHERE id = ? AND end_date = ? AND status = 'ACTIVE' RETURNING id"
             ).bind(end_date, day, agreement_id, seen),
-            # The task that the alert made is done: the renewal it asked for was decided.
+            # The task that the alert made is done: the renewal it asked for was decided. Closed only
+            # when the statement above took effect, so a refused approval leaves the task open.
             database.prepare(
-                f"UPDATE task SET status = 'DONE', completed_at = {NOW} WHERE agreement_id = ? AND status = 'OPEN'"
-                " AND title LIKE 'Renewal:%'"
-            ).bind(agreement_id),
+                f"UPDATE task SET status = 'DONE', completed_at = {NOW} WHERE id IN (SELECT id {RENEWAL_TASKS})"
+                " AND EXISTS (SELECT 1 FROM agreement WHERE id = ? AND end_date = ? AND status = 'ACTIVE')"
+            ).bind(agreement_id, agreement_id, end_date),
         ]
         results = await database.batch(statements)
         row = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(agreement_id).first()
@@ -2923,6 +2970,7 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
 # WRITE, not DELETE: a MEMBER may delete an agreement they own. may_delete decides.
 @app.delete("/api/v1/agreements/{agreement_id}", status_code=204)
 @action(WRITE)
+@reread
 async def delete_agreement(request: Request, agreement_id: str) -> Response:
     database = db(request)
     try:
@@ -2944,7 +2992,9 @@ async def delete_agreement(request: Request, agreement_id: str) -> Response:
     was = {**held(current, AGREEMENT_FIELDS), **({"service_ids": current["service_ids"]} if current["service_ids"] else {})}
     try:
         statements = [
-            *await audit(request, agreement_label(current), current["company_id"], was, None),
+            # Deleted only while it is still a draft: one that became active in between is read again and refused.
+            edit_guard(database, "agreement", agreement_id, found, {"status": "DRAFT"}),
+            *await audit(request, agreement_label(current), current["company_id"], was, None, guard=("agreement", agreement_id)),
             database.prepare("DELETE FROM agreement WHERE id = ?").bind(agreement_id),
         ]
         await database.batch(statements)
@@ -3105,6 +3155,7 @@ async def download_document(request: Request, document_id: str) -> Response:
 # WRITE, not DELETE: a MEMBER may delete a document they uploaded. may_delete decides.
 @app.delete("/api/v1/documents/{document_id}", status_code=204)
 @action(WRITE)
+@reread
 async def delete_document(request: Request, document_id: str) -> Response:
     database = db(request)
     try:
@@ -3119,7 +3170,7 @@ async def delete_document(request: Request, document_id: str) -> Response:
     was = {column: row[column] for column in ("content_type", "size_bytes", "sha256", "agreement_id") if row[column] is not None}
     try:
         statements = [
-            *await audit(request, f"the document {row['file_name']}", row["company_id"], was, None),
+            *await audit(request, f"the document {row['file_name']}", row["company_id"], was, None, guard=("document", document_id)),
             database.prepare("DELETE FROM document WHERE id = ?").bind(document_id),
         ]
         await database.batch(statements)
@@ -3613,6 +3664,10 @@ async def process_run(env: Any, run_id: str) -> bool:
         searches = output.get("search_count") if isinstance(output.get("search_count"), int) else None
         # An alias can move, so the version that answered replaces the name that was asked for.
         used = output.get("model_id_used") if isinstance(output.get("model_id_used"), str) else None
+        # First: nothing of the result is stored unless the run is still RUNNING. One that was failed
+        # meanwhile keeps no facts, no answers, and no "finished" entry.
+        still = "SELECT CASE WHEN EXISTS (SELECT 1 FROM ai_run WHERE id = ? AND status = 'RUNNING') THEN 1 ELSE abs(-9223372036854775808) END"
+        statements.insert(0, database.prepare(still).bind(run_id))
         statements.append(database.prepare(finish).bind(now_ms(), *results, tokens_in, tokens_out, searches, model_ms, used, run_id))
         statements.append(
             insert(database, "activity", run_entry(run, f"{run['kind'].capitalize()} run by {run['label']} finished: {said}"))
@@ -3629,6 +3684,9 @@ async def process_run(env: Any, run_id: str) -> bool:
             # The first read failed, so nothing is known of the run but its id. It is ended by that id
             # and the message is settled: delivering it again would start the work a second time.
             await fail_unread_run(env, run_id)
+            return True
+        if MOVED in str(e):
+            run_log(run_id, "skipped", "the run was ended while it worked, so its result is not stored")
             return True
         try:
             if run and not stored:  # a run whose result is stored stays SUCCEEDED
@@ -3868,7 +3926,7 @@ async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
             statements.append(database.prepare(f"UPDATE ai_run SET applied_at = {NOW} WHERE id = ?").bind(run_id))
             await database.batch(statements)
         except Exception as e:
-            if attempt + 1 < SCORE_TRIES and await score_moved(database, company):
+            if attempt + 1 < SCORE_TRIES and await scores_moved(database, [company]):
                 # Another writer was first: read again, and apply the run to what is stored now.
                 logger.info(json.dumps({"event": "carmen_scores_again", "step": "apply_run", "company_id": company_id}))
                 continue
