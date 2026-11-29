@@ -13,6 +13,7 @@ import pathlib
 import sqlite3
 import sys
 import unittest
+import unittest.mock
 from collections.abc import Callable
 from typing import Any
 
@@ -243,6 +244,68 @@ class Handlers(unittest.TestCase):
         self.assertEqual(self.get("SELECT status FROM ai_run WHERE id = 'r2'"), ["FAILED"])
         self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run_fact WHERE ai_run_id = 'r2'"), [0])
         self.assertEqual(len([body for body in self.entries() if "finished" in body]), 1)  # the first run's alone
+
+    def test_a_research_run_does_not_propose_a_fact_that_only_the_checker_measures(self):
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'RESEARCH', id, 'QUEUED' FROM ai_model WHERE provider = 'STUB' AND can_research = 1 LIMIT 1")
+        said = [{"key": "uptime_percent", "value": "99.9"}, {"key": "employee_count", "value": "12"}]
+        with unittest.mock.patch.object(api.ai, "clean_facts", return_value=said):
+            self.assertTrue(asyncio.run(api.process_run(type("Env", (), {"DB": self.database})(), "r1")))
+        self.assertEqual(self.get("SELECT key FROM ai_run_fact WHERE ai_run_id = 'r1'"), ["employee_count"])
+
+    # ---- Import undo ----
+
+    def test_undo_of_an_import_keeps_a_company_that_got_a_contact_or_a_fact_later(self):
+        self.put("INSERT INTO import_batch (id, source, file_name) VALUES ('i1', 'CSV', 'leads.csv')")
+        at = "'2026-11-01T10:00:00Z'"
+        for company in ("k1", "k2", "k3", "k4"):
+            self.put(f"INSERT INTO company (id, name, stage, import_batch_id, created_at, updated_at) VALUES (?, ?, 'LEAD', 'i1', {at}, {at})", company, company)
+        # k1: only what the file brought. k2: a contact added an hour later. k3: a fact added by a person. k4: a fact from another service.
+        self.put(f"INSERT INTO contact (id, company_id, name, created_at) VALUES ('p1', 'k1', 'From the file', {at}), ('p2', 'k2', 'Added later', '2026-11-01T11:00:00Z')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'k1', 'founded', '1999', 'CSV'), ('f3', 'k3', 'founded', '1999', 'MANUAL'), ('f4', 'k4', 'founded', '1999', 'API')")
+        self.assertEqual(self.get(f"SELECT id FROM company WHERE {api.UNTOUCHED} ORDER BY id", "i1"), ["k1"])
+
+    # ---- The scheduler ----
+
+    def alerts(self, date: str) -> list[Any]:
+        return self.get(api.ALERTS_DUE, 30, date, 30, date, 30, api.DIGEST_ROWS)
+
+    def test_a_renewed_term_gets_its_own_alert_also_when_the_notice_is_longer_than_the_term(self):
+        fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months, renewal_notice_days)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', '2027-02-15', 1, 60)")
+        self.assertEqual(self.alerts("2027-01-15"), ["a1"])
+        subject, _ = api.notify.render("renewal", heading="Renewal", title="Hosting", company="Acme", end_date="2027-02-15", notice_date="2026-12-17", what_happens="x")
+        self.put("INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, status, created_at) VALUES ('n1', 'RENEWAL_ALERT', 'r', ?, 'b', 'a1', 'SENT', '2027-01-15T12:00:00Z')", f"PREV: {subject}")
+        self.assertEqual(self.alerts("2027-01-16"), [])  # this end date has its alert
+        # The renewal is approved: the new term ends a month later, and its notice date lies before the first alert.
+        self.put("UPDATE agreement SET end_date = '2027-03-15' WHERE id = 'a1'")
+        self.assertEqual(self.alerts("2027-01-16"), ["a1"])
+
+    def test_the_same_message_is_recorded_once_and_an_alert_for_another_end_date_is_another_message(self):
+        class Stub:
+            status = "STUBBED"
+
+            async def send(self, env: Any, recipient: str, subject: str, body: str) -> str | None:
+                return None
+
+        env = type("Env", (), {"DB": self.database})()
+        send: Callable[[str], Any] = lambda subject: asyncio.run(api.notification(env, Stub(), "RENEWAL_ALERT", "Ann <ann@test.example>", subject, "b", None, "2020-01-01"))  # noqa: E731
+        self.assertIsNotNone(send("Renewal: Hosting ends 2027-02-15"))
+        self.assertIsNone(send("Renewal: Hosting ends 2027-02-15"))
+        self.assertIsNotNone(send("Renewal: Hosting ends 2027-03-15"))
+
+    def test_the_scheduler_counts_only_the_agreements_it_ended(self):
+        self.put("UPDATE company SET stage = 'CUSTOMER'")
+        fields = "(id, company_id, type, status, renewal_policy, end_date, term_months)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', '2026-11-01', 6), ('a2', 'c2', 'MSA', 'ACTIVE', 'APPROVAL', '2026-11-01', 6)")
+        self.later("UPDATE agreement SET end_date = '2027-05-01' WHERE id = 'a2'")  # its renewal is approved in between
+        counts = asyncio.run(api.end_agreements(type("Env", (), {"DB": self.database})(), "2026-11-29"))
+        self.assertEqual(counts, {"COMPLETED": 0, "EXPIRED": 1})
+        self.assertEqual(self.get("SELECT status FROM agreement ORDER BY id"), ["EXPIRED", "ACTIVE"])
+        self.assertEqual(self.get("SELECT stage FROM company ORDER BY id"), ["FORMER", "CUSTOMER"])
+
+    def test_a_number_setting_is_its_digits_or_the_fallback(self):
+        for stored, least, wanted in (("45", 0, 45), ("0", 0, 0), ("0", 1, 7), ("", 0, 7), (None, 0, 7), ("-3", 0, 7), ("4.5", 0, 7), ("\u00b2", 0, 7), ("1" * 10, 0, 7), ("19", 20, 7)):
+            self.assertEqual(api.whole_setting(stored, 7, least), wanted, repr(stored))
 
 
 if __name__ == "__main__":
