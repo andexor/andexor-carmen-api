@@ -149,8 +149,8 @@ class BadBody(Exception):
 
 # Formats tried, after ISO 8601, when a date arrives in another form. A date that starts with the
 # month and day (12/01/2026, 12-01-2026) is read month first. Each may be followed by a time.
-DATE_FORMATS = ("%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y", "%Y/%m/%d", "%B %d, %Y", "%b %d, %Y", "%d %B %Y", "%d %b %Y")
-TIME_FORMATS = ("", " %H:%M", " %H:%M:%S", " %I:%M %p", " %I%p", " %I %p")
+DATE_FORMATS = ("%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y", "%Y/%m/%d", "%Y-%m-%d", "%B %d, %Y", "%b %d, %Y", "%d %B %Y", "%d %b %Y")
+TIME_FORMATS = ("", " %H:%M", " %H:%M:%S", " %I:%M %p", " %I:%M%p", " %I%p", " %I %p")
 
 
 def fuzzy_moment(text: str, now: datetime) -> datetime | None:
@@ -429,11 +429,15 @@ def derive_domain(website: str | None, shared: str = SHARED_HOSTS) -> str | None
         return None
     text = website.strip()
     try:
-        host = urlsplit(text if "//" in text else f"//{text}").hostname
+        # The same reading as pages.site_url: a scheme only before "://", so "acme.com/a//b" is the
+        # host acme.com, and "https:/acme.com", which is no address, gives no host with a dot.
+        host = urlsplit(text if "://" in text else "//" + text.lstrip("/")).hostname
     except ValueError:
         return None
     # A name may be written with a dot at its end (acme.com.). It is the same site.
     host = (host or "").rstrip(".").removeprefix("www.")
+    if "." not in host:
+        return None  # a single word is not the name of a site
     for name in shared.lower().split(","):
         if name.strip() and (host == name.strip() or host.endswith("." + name.strip())):
             return None
@@ -489,7 +493,8 @@ DAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
 def _whole(text: str, low: int, high: int | None = None) -> bool:
     # ASCII only: isdigit alone is true for a superscript two, which int cannot read, and for digits
     # of other scripts, which would be stored as typed. A screen in another language sends 0 to 9.
-    return text.isascii() and text.isdigit() and low <= int(text) and (high is None or int(text) <= high)
+    # At most nine digits: a longer number is a typing mistake, and Python refuses to read thousands of digits.
+    return text.isascii() and text.isdigit() and len(text) <= 9 and low <= int(text) and (high is None or int(text) <= high)
 
 
 def _zone(text: str) -> bool:
@@ -569,6 +574,10 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _whole(text, 0), "a whole number of minutes"
     elif key == "renewal.default_notice_days":
         ok, wanted = _whole(text, 0), "a whole number of days"
+    elif key == "uptime.sites_per_run":
+        ok, wanted = _whole(text, 1, 100), "a whole number from 1 to 100"  # each site is a request of one run of the scheduler
+    elif key == "ai.research.max_searches":
+        ok, wanted = _whole(text, 1, 20), "a whole number from 1 to 20"  # each search is billed
     elif key in ("document.max_size_bytes", "import.max_rows", "ai.research.max_pages", "proposal.max_tries", "ai.run.stuck_minutes") or key.startswith("uptime."):
         ok, wanted = _whole(text, 1), "a whole number of at least 1"
     else:
