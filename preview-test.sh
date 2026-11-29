@@ -635,7 +635,7 @@ expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.auto":"MAYBE"}' "
 # rescorings above; it is set to the limit by hand, as a stopped rescoring leaves it, and turning
 # the switch ON puts it back to 0 and runs the waiting rescoring.
 expect 200 '"key":"rescore.failures","value":"0"' "${BASE}/settings"
-expect 200 '"key":"rescore.max_attempts","value":"2"' "${BASE}/settings"
+expect 200 '"key":"rescore.max_attempts","value":"1"' "${BASE}/settings"
 expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.max_attempts":"0"}' "${BASE}/settings"
 expect 200 '"key":"rescore.failures","value":"2"' "${PATCH[@]}" -d '{"rescore.failures":"2"}' "${BASE}/settings"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d '{"rescore.auto":"ON"}' "${BASE}/settings"
