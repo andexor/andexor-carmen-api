@@ -620,6 +620,10 @@ fi
 echo "ok: the renewal moved the end date forward by the term"
 expect 200 "has been approved for 6 months. The end date has changed from" "${BASE}/companies/${SCO}/activities?kind=SYSTEM"
 expect 200 '"status":"DONE"' "${BASE}/tasks?company_id=${SCO}"
+# The renewal kept the day of the month the term ended on, so a later renewal goes back to it after a
+# short month. An end date set by hand empties it (specs/061-renewal-day/spec.md).
+expect 200 "\"renewal_day\":$((10#${ENDS:8:2}))[,}]" "${BASE}/agreements/${RENEWING}"
+expect 200 '"renewal_day":null' -X PATCH -H 'Content-Type: application/json' -d "{\"end_date\":\"$(date -u -d "${RENEWED} +1 day" +%F)\"}" "${BASE}/agreements/${RENEWING}"
 
 # Settings (specs/016-settings/spec.md). A change is put back, so the preview keeps its values.
 expect 200 '"key":"digest.hour_local"' "${BASE}/settings"

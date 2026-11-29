@@ -238,6 +238,13 @@ class RenewalPolicy(unittest.TestCase):
         self.assertEqual(records.add_months("2026-11-24", 6), "2027-05-24")
         self.assertEqual(records.add_months("2026-12-15", 1), "2027-01-15")
         self.assertEqual(records.add_months("2027-01-31", 1), "2027-02-28")  # February has no 31st
+        # A renewal keeps the agreement's day: after a short month it goes back to it (specs/061-renewal-day/spec.md).
+        ends = "2027-01-31"
+        for expected in ("2027-02-28", "2027-03-31", "2027-04-30", "2027-05-31"):
+            ends = records.add_months(ends, 1, 31)
+            self.assertEqual(ends, expected)
+        self.assertEqual(records.add_months("2027-02-28", 12, 29), "2028-02-29")  # a leap day comes back too
+        self.assertEqual(records.add_months("2027-01-15", 1, 15), "2027-02-15")
         self.assertEqual(records.add_months("2024-02-29", 12), "2025-02-28")
         self.assertEqual(records.add_months("2026-03-31", 12), "2027-03-31")
 

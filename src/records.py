@@ -468,11 +468,15 @@ def renewal_problem(agreement: Values) -> str | None:
     return None
 
 
-def add_months(day: str, months: int) -> str:
-    """The date that many months later. A day the later month does not have becomes its last day."""
+def add_months(day: str, months: int, keep: int | None = None) -> str:
+    """The date that many months later. A day the later month does not have becomes its last day.
+
+    keep is the day of the month to land on when it is not the start's own: a renewal after a short
+    month goes back to the agreement's day, so January 31 gives February 28 and then March 31.
+    """
     start = date.fromisoformat(day)
     year, month = divmod(start.year * 12 + start.month - 1 + months, 12)
-    return start.replace(year=year, month=month + 1, day=min(start.day, calendar.monthrange(year, month + 1)[1])).isoformat()
+    return start.replace(year=year, month=month + 1, day=min(keep or start.day, calendar.monthrange(year, month + 1)[1])).isoformat()
 
 
 # ---- Settings ------------------------------------------------------------------------------------
