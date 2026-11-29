@@ -649,6 +649,56 @@ class Records(unittest.TestCase):
             self.assertIsNotNone(records.setting_problem("digest.recipient", bad), bad)
         self.assertIsNone(records.setting_problem("digest.recipient", "Some One <someone@test.example>"))
 
+    def test_an_edit_is_guarded_by_the_values_it_read(self):
+        class Kept:
+            def prepare(self, sql: str) -> "Kept":
+                self.sql = sql
+                return self
+
+            def bind(self, *values: object) -> tuple[str, tuple[object, ...]]:
+                return (self.sql, values)
+
+        before = {"city": "Atlanta", "phone": None, "service_ids": ["s1"], "name": "Acme"}
+        sql, values = api.edit_guard(Kept(), "company", "c1", before, {"city": "Boston", "phone": "555", "service_ids": ["s2"]})
+        self.assertEqual(sql, "SELECT CASE WHEN city IS ? AND phone IS ? THEN 1 ELSE abs(-9223372036854775808) END FROM company WHERE id = ?")
+        self.assertEqual(values, ("Atlanta", None, "c1"))  # the services are no column, and name does not change
+        # With a company, audit puts the guard before the entry; with no guard it gives the entry alone.
+        request = api.job_request(SimpleNamespace(DB=Kept()), "test")
+        with self.assertLogs(api.logger, "INFO"):
+            guarded = asyncio.run(api.audit(request, "the company Acme", "c1", before, {"city": "Boston"}, guard=("company", "c1")))
+            plain = asyncio.run(api.audit(request, "the company Acme", "c1", before, {"city": "Boston"}))
+        self.assertEqual([statement[0].split(" ")[0] for statement in guarded], ["SELECT", "INSERT"])
+        self.assertEqual(len(plain), 1)
+
+    def test_an_edit_whose_record_moved_is_read_again(self):
+        request = api.job_request(SimpleNamespace(DB=None), "test")
+        calls: list[int] = []
+
+        async def edit(request: api.Request, moved: int) -> api.Response:
+            calls.append(1)
+            if len(calls) <= moved:
+                # What a handler does when its batch fails: it asks failed, which sees the guard's error.
+                return api.failed(request, "update_company", RuntimeError("D1_ERROR: integer overflow: SQLITE_ERROR"))
+            return api.JSONResponse({"ok": True})
+
+        with self.assertLogs(api.logger, "INFO") as logged:
+            answer = asyncio.run(api.reread(edit)(request=request, moved=2))
+        self.assertEqual((answer.status_code, len(calls)), (200, 3))  # read again twice, then stored
+        self.assertEqual("".join(logged.output).count("carmen_edit_again"), 2)
+        calls.clear()
+        with self.assertLogs(api.logger, "INFO"):
+            answer = asyncio.run(api.reread(edit)(request=request, moved=9))
+        self.assertEqual((answer.status_code, len(calls)), (409, api.EDIT_TRIES))
+        # Any other failure is answered as before, and nothing is tried again.
+        with self.assertLogs(api.logger, "ERROR"):
+            self.assertEqual(api.failed(request, "update_company", RuntimeError("the database is away")).status_code, 500)
+
+    def test_every_edit_with_a_timeline_entry_is_read_again(self):
+        guarded = {"update_company", "update_contact", "update_activity", "update_task", "update_fact", "update_deal", "update_agreement", "rate_run"}
+        for name in guarded:
+            self.assertTrue(hasattr(getattr(api, name), "__wrapped__"), name)  # it carries reread
+            self.assertTrue(hasattr(getattr(api, name), "action"), name)  # and still its action
+
     def test_today_is_the_date_in_the_time_zone(self):
         late = datetime.datetime(2026, 11, 24, 3, 30, tzinfo=datetime.UTC)  # 22:30 on the 23rd in New York
         self.assertEqual(records.local_date("America/New_York", late), ("2026-11-23", "America/New_York"))

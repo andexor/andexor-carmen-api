@@ -26,6 +26,7 @@ inline try/except, which logs the step, the error, and the line. Detail stays in
 """
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -443,7 +444,49 @@ def db_status(e: Exception) -> int:
     return 500
 
 
+# An edit is written only while every field it changes still holds the value the edit read
+# (specs/060-true-old-value/spec.md). edit_guard is the statement that holds that: it fails with an
+# integer overflow when a value has changed, and a failed statement undoes its whole batch. failed
+# then raises RecordMoved, and reread runs the handler again, from its read, at most EDIT_TRIES times.
+EDIT_TRIES = 3
+MOVED = "integer overflow"  # what the database says when edit_guard fails; measured on the preview
+
+
+class RecordMoved(Exception):
+    """A record changed between an edit's read and its write."""
+
+
+def edit_guard(database: Any, table: str, row_id: str, before: Row, after: Values) -> Any:
+    """A statement that fails unless each column in after still holds its value in before. A value
+    that is a list is no column (the services of a deal), and is left out."""
+    columns = [column for column in after if column in before and not isinstance(before[column], (list, dict))]
+    same = " AND ".join(f"{column} IS ?" for column in columns) or "1"
+    sql = f"SELECT CASE WHEN {same} THEN 1 ELSE abs(-9223372036854775808) END FROM {table} WHERE id = ?"
+    return database.prepare(sql).bind(*(before[column] for column in columns), row_id)
+
+
+def reread(handler: Callable[..., Awaitable[Response]]) -> Callable[..., Awaitable[Response]]:
+    """Run an edit again, from its read, when the record changed between its read and its write, so
+    that its change log entry names the value it really replaced. The later edit still wins."""
+
+    @functools.wraps(handler)
+    async def again(*args: Any, **kwargs: Any) -> Response:
+        request: Request = kwargs["request"] if "request" in kwargs else args[0]
+        for attempt in range(EDIT_TRIES):
+            try:
+                return await handler(*args, **kwargs)
+            except RecordMoved:
+                # The audit line written before this try names an old value that was already replaced.
+                record = {"event": "carmen_edit_again", "try": attempt + 1, "request_id": request.state.request_id}
+                logger.info(json.dumps(record))
+        return error(request, 409)
+
+    return again
+
+
 def failed(request: Request, step: str, e: Exception) -> JSONResponse:
+    if MOVED in str(e):
+        raise RecordMoved(step) from e
     log_error(request, step, e)
     return error(request, db_status(e))
 
@@ -631,6 +674,7 @@ async def get_company(request: Request, company_id: str) -> JSONResponse:
 @app.patch("/api/v1/companies/{company_id}", response_model=models.Company)
 @action(WRITE)
 @takes(models.CompanyBody)
+@reread
 async def update_company(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, COMPANY_FIELDS)
@@ -659,7 +703,7 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
 
     # Every edit is recorded: the Worker log first, then the timeline entry with the change, in one transaction.
     edits = {column: value for column, value in changed.items() if column != "stage"}
-    statements = await audit(request, company_label(current), company_id, current, edits) if edits else []
+    statements = await audit(request, company_label(current), company_id, current, edits, guard=("company", company_id)) if edits else []
     statements.append(update(db(request), "company", values, company_id))
     if "stage" in changed:
         moved = f"The stage of {company_label(current)} has changed from {current['stage']} to {changed['stage']}."
@@ -836,6 +880,7 @@ async def create_contact(request: Request, company_id: str, body: dict[str, Any]
 @app.patch("/api/v1/contacts/{contact_id}", response_model=models.Contact)
 @action(WRITE)
 @takes(models.ContactBody)
+@reread
 async def update_contact(request: Request, contact_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, CONTACT_FIELDS)
@@ -873,7 +918,7 @@ async def update_contact(request: Request, contact_id: str, body: dict[str, Any]
     # The primary mark gets its own sentence, which names both contacts; the other fields are recorded as always.
     other = {column: value for column, value in changed.items() if column != "is_primary"}
     if other:
-        statements = await audit(request, contact_label(current), company_id, current, other) + statements
+        statements = await audit(request, contact_label(current), company_id, current, other, guard=("contact", contact_id)) + statements
     if before:
         after = {**current, **changed}
         this = after["name"] or after["email"]
@@ -988,6 +1033,7 @@ async def create_activity(request: Request, company_id: str, body: dict[str, Any
 @app.patch("/api/v1/activities/{activity_id}", response_model=models.Activity)
 @action(WRITE)
 @takes(models.ActivityBody)
+@reread
 async def update_activity(request: Request, activity_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, ACTIVITY_FIELDS, await phrase_zone(request, body))
@@ -1020,7 +1066,7 @@ async def update_activity(request: Request, activity_id: str, body: dict[str, An
         return JSONResponse(current)
     try:
         statements = [
-            *await audit(request, f"the {current['kind'].lower().replace('_', ' ')} entry", current["company_id"], current, changed),
+            *await audit(request, f"the {current['kind'].lower().replace('_', ' ')} entry", current["company_id"], current, changed, guard=("activity", activity_id)),
             update(db(request), "activity", changed, activity_id, stamp=False),
         ]
         results = await db(request).batch(statements)
@@ -1154,6 +1200,7 @@ async def create_task(request: Request, body: dict[str, Any]) -> JSONResponse:
 @app.patch("/api/v1/tasks/{task_id}", response_model=models.Task)
 @action(WRITE)
 @takes(models.TaskBody)
+@reread
 async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, TASK_FIELDS, await phrase_zone(request, body))
@@ -1193,7 +1240,7 @@ async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> J
     try:
         # A task with no company has no timeline to write to: the Worker log is then its only record.
         statements = [
-            *await audit(request, f"the task {current['title']}", current["company_id"], current, changed),
+            *await audit(request, f"the task {current['title']}", current["company_id"], current, changed, guard=("task", task_id)),
             update(db(request), "task", values, task_id, stamp=False),
         ]
         results = await db(request).batch(statements)
@@ -2036,8 +2083,13 @@ async def audit(
     before: Row,
     after: Values | None,
     subject: Callable[[str], str] | None = None,
+    guard: tuple[str, str] | None = None,
 ) -> list[Any]:
     """Record an edit (after is the new values) or a delete (after is None) before it is carried out.
+
+    guard names the table and the id of the record of an edit. The statements then start with
+    edit_guard, so the entry and the edit are written only while the old values are still the ones
+    this entry names; the handler carries reread.
 
     The order is fixed: first a line in the Worker log, written here and now; then the timeline entry
     and the change itself, sent together. This returns the statement that adds the permanent SYSTEM
@@ -2061,7 +2113,8 @@ async def audit(
         "body": body,
         "created_by": request.state.identity["id"],
     }
-    return [insert(db(request), "activity", entry)]
+    held_still = [edit_guard(db(request), guard[0], guard[1], before, after)] if guard and after is not None else []
+    return [*held_still, insert(db(request), "activity", entry)]
 
 
 @app.get("/api/v1/facts/keys", response_model=Items[contract.FactKey])
@@ -2155,6 +2208,7 @@ async def create_facts(request: Request, company_id: str, body: dict[str, Any]) 
 @app.patch("/api/v1/facts/{fact_id}", response_model=models.EnrichmentFact)
 @action(WRITE)
 @takes(contract.FactIn)
+@reread
 async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = fact_fields(body)
@@ -2186,7 +2240,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
     try:
         # The record of the old values is written first, in the same transaction as the edit.
         statements = [
-            *await audit(request, f"the fact {current['key']}", current["company_id"], current, changed),
+            *await audit(request, f"the fact {current['key']}", current["company_id"], current, changed, guard=("enrichment_fact", fact_id)),
             update(db(request), "enrichment_fact", changed, fact_id, stamp=False),
         ]
         results = await db(request).batch(statements)
@@ -2416,6 +2470,7 @@ async def get_deal(request: Request, deal_id: str) -> JSONResponse:
 @app.patch("/api/v1/deals/{deal_id}", response_model=contract.DealOut)
 @action(WRITE)
 @takes(contract.DealBody)
+@reread
 async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, DEAL_FIELDS, await phrase_zone(request, body))
@@ -2453,7 +2508,7 @@ async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> J
     try:
         if edits:
             # The record of the old values comes first, in the same transaction as the edit.
-            statements += await audit(request, f"the deal {current['name']}", current["company_id"], current, edits)
+            statements += await audit(request, f"the deal {current['name']}", current["company_id"], current, edits, guard=("deal", deal_id))
         if "stage" in changed:
             moved = f"The stage of the deal {current['name']} has changed from {current['stage']} to {changed['stage']}."
             log_change(request, moved, current["company_id"])  # the Worker log first, then the timeline
@@ -2675,6 +2730,7 @@ async def get_agreement(request: Request, agreement_id: str) -> JSONResponse:
 @app.patch("/api/v1/agreements/{agreement_id}", response_model=contract.AgreementOut)
 @action(WRITE)
 @takes(contract.AgreementBody)
+@reread
 async def update_agreement(request: Request, agreement_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, AGREEMENT_FIELDS, await phrase_zone(request, body))
@@ -2723,7 +2779,7 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         edits["service_ids"] = services
     try:
         # The record of the old values comes first, in the same transaction as the edit.
-        statements = await audit(request, agreement_label(current), company_id, current, edits)
+        statements = await audit(request, agreement_label(current), company_id, current, edits, guard=("agreement", agreement_id))
         if changed:
             statements.append(update(database, "agreement", changed, agreement_id))
         if services is not None:
@@ -3600,6 +3656,7 @@ async def get_run(request: Request, run_id: str) -> JSONResponse:
 @app.patch("/api/v1/runs/{run_id}", response_model=contract.RunOut)
 @action(WRITE)
 @takes(models.RunBody)
+@reread
 async def rate_run(request: Request, run_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, RUN_FIELDS)
@@ -3620,7 +3677,7 @@ async def rate_run(request: Request, run_id: str, body: dict[str, Any]) -> JSONR
     try:
         what = f"the {current['kind'].lower()} run by {current['model_label']}"
         statements = [
-            *await audit(request, what, current["company_id"], current, changed),
+            *await audit(request, what, current["company_id"], current, changed, guard=("ai_run", run_id)),
             update(database, "ai_run", changed, run_id, stamp=False),
         ]
         await database.batch(statements)
