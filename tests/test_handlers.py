@@ -252,6 +252,20 @@ class Handlers(unittest.TestCase):
             self.assertTrue(asyncio.run(api.process_run(type("Env", (), {"DB": self.database})(), "r1")))
         self.assertEqual(self.get("SELECT key FROM ai_run_fact WHERE ai_run_id = 'r1'"), ["employee_count"])
 
+    def test_the_fact_names_in_use_are_listed_through_the_index(self):
+        known = self.get("SELECT key FROM enrichment_key WHERE active = 1 ORDER BY sort_order IS NULL, sort_order, key")
+        self.assertEqual(self.get(api.FACT_KEYS), known)  # no fact yet: the well-known keys alone
+        for number, key in enumerate(("zeta", "alpha", known[0], "alpha", "zeta", "mid")):
+            self.put("INSERT INTO enrichment_fact (id, company_id, key, value) VALUES (?, 'c1', ?, 'v')", f"f{number}", key)
+        status, body = self.call(api.list_fact_keys)
+        self.assertEqual((status, [item["key"] for item in body["items"]]), (200, [*known, "alpha", "mid", "zeta"]))  # each once, after the known ones
+        # The same names as the query it replaces, and found through the index, not by reading every fact.
+        old = "SELECT DISTINCT key FROM enrichment_fact WHERE key NOT IN (SELECT key FROM enrichment_key) ORDER BY key"
+        self.assertEqual(self.get(api.FACT_KEYS)[len(known) :], self.get(old))
+        plan = " ".join(str(row) for row in self.database.link.execute(f"EXPLAIN QUERY PLAN {api.FACT_KEYS}").fetchall())
+        self.assertIn("enrichment_fact_key_idx", plan)
+        self.assertNotIn("SCAN enrichment_fact", plan)
+
     # ---- Import undo ----
 
     def test_undo_of_an_import_keeps_a_company_that_got_a_contact_or_a_fact_later(self):

@@ -2168,17 +2168,23 @@ async def audit(
     return [*held_still, insert(db(request), "activity", entry)]
 
 
+# For auto-complete: the well-known keys, then any other key already in use. The keys in use are
+# found by stepping through the index enrichment_fact_key_idx from one key to the next, one row
+# read for each key (specs/069-fact-names-by-index/spec.md). SELECT DISTINCT read every fact.
+FACT_KEYS = (
+    "WITH RECURSIVE used(key) AS (SELECT MIN(key) FROM enrichment_fact"
+    " UNION ALL SELECT (SELECT MIN(key) FROM enrichment_fact WHERE key > used.key) FROM used WHERE used.key IS NOT NULL)"
+    " SELECT * FROM (SELECT key, label, value_type, description, sort_order FROM enrichment_key WHERE active = 1"
+    " UNION ALL SELECT key, NULL, 'TEXT', NULL, NULL FROM used"
+    " WHERE key IS NOT NULL AND key NOT IN (SELECT key FROM enrichment_key)) ORDER BY sort_order IS NULL, sort_order, key"
+)
+
+
 @app.get("/api/v1/facts/keys", response_model=Items[contract.FactKey])
 @action(READ)
 async def list_fact_keys(request: Request) -> JSONResponse:
-    # For auto-complete: the well-known keys, then any other key already in use.
-    sql = (
-        "SELECT * FROM (SELECT key, label, value_type, description, sort_order FROM enrichment_key WHERE active = 1"
-        " UNION ALL SELECT DISTINCT key, NULL, 'TEXT', NULL, NULL FROM enrichment_fact"
-        " WHERE key NOT IN (SELECT key FROM enrichment_key)) ORDER BY sort_order IS NULL, sort_order, key"
-    )
     try:
-        result = await db(request).prepare(sql).all()
+        result = await db(request).prepare(FACT_KEYS).all()
     except Exception as e:
         return failed(request, "list_fact_keys", e)
     return JSONResponse({"items": result["results"]})
