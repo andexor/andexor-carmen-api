@@ -165,9 +165,13 @@ def fuzzy_moment(text: str, now: datetime) -> datetime | None:
     parsedatetime: Any = importlib.import_module("parsedatetime")
     calendar = parsedatetime.Calendar(version=parsedatetime.VERSION_CONTEXT_STYLE)
     found = calendar.nlp(text, sourceTime=now)
-    if found and len(found) == 1 and found[0][2] == 0 and found[0][3] == len(text):
-        return found[0][0]
-    return None
+    if not (found and len(found) == 1 and found[0][2] == 0 and found[0][3] == len(text)):
+        return None
+    # For a date that does not exist ("feb 30") the library answers the present moment and says it
+    # found neither a date nor a time. A date in digits was already refused by fixed_moment.
+    if not found[0][1].hasDateOrTime or re.search(r"\d[/-]\d", text):
+        return None
+    return found[0][0]
 
 
 def fixed_moment(text: str) -> datetime | None:

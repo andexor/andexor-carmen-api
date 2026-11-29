@@ -228,6 +228,9 @@ class Score(unittest.TestCase):
     def test_halves_round_up(self):
         criteria = [criterion("x", "RATING", weight=1), criterion("y", weight=7)]
         self.assertEqual(self.score({"x": "5", "y": "NO"}, criteria=criteria)["fit_score"], 13)  # 12.5
+        # 22.5, although 3 x 0.3 is a little under 0.9 in floating point.
+        choice = criterion("c", "CHOICE", weight=3, config={"choices": [{"code": "A", "points": 0.3}]})
+        self.assertEqual(self.score({"c": "A", "y": "NO"}, criteria=[choice, criterion("y", weight=1)])["fit_score"], 23)
 
 
 class Notable(unittest.TestCase):

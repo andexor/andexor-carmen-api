@@ -23,7 +23,7 @@ logger = logging.getLogger("carmen")
 
 TEMPLATES = pathlib.Path(__file__).parent / "templates" / "email"
 DEFAULT_HOUR = 7  # used only when the setting digest.hour_local is missing or is not an hour
-DAY_NAMES = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+DAY_NAMES = records.DAYS
 DEFAULT_DAYS = frozenset(DAY_NAMES[:5])  # used only when the setting digest.days is missing or names no day
 # What a digest says on a day with nothing to report. It is still sent: silence would not say that Carmen looked.
 NOTHING = "Nothing to report"
@@ -68,11 +68,13 @@ def render(name: str, **values: str) -> tuple[str, str]:
         text = (TEMPLATES / f"{name}.txt").read_text()
     except OSError as e:
         raise NotifyError(f"the template {name} could not be read: {type(e).__name__}") from e
+    # Split before filling: a name with a line break would otherwise end the subject early.
+    subject, _, body = text.partition("\n")
     try:
-        text = records.fill(text, values)
+        subject = records.fill(subject, {key: " ".join(value.split()) for key, value in values.items()})
+        body = records.fill(body, values)
     except KeyError as e:
         raise NotifyError(f"the template {name} has a placeholder with no value") from e
-    subject, _, body = text.partition("\n")
     return subject.strip(), body.strip() + "\n"
 
 

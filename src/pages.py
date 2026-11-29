@@ -112,10 +112,17 @@ def site_url(website: object) -> str | None:
     return url
 
 
+def same_page(url: str) -> str:
+    """What two spellings of one page have in common: the host without "www.", and the path without
+    its last slash. The scheme and the query are left out ("/about", "/about/", "/about?ref=nav")."""
+    parts = urlsplit(url)
+    return f"{(parts.hostname or '').removeprefix('www.')}{parts.path.rstrip('/')}".lower()
+
+
 def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]:
     """Up to limit pages of the same site that look like about, services, or contact pages.
     Pages nearer the top of the site come first."""
-    found: dict[str, int] = {}
+    found: dict[str, tuple[int, str]] = {}
     home = urldefrag(base).url.rstrip("/")
     for href, label in links:
         try:
@@ -129,8 +136,8 @@ def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]
         path = parts.path.lower()
         if path.endswith(NOT_PAGES) or not any(word in path or word in label.lower() for word in WANTED):
             continue
-        found.setdefault(url, path.strip("/").count("/"))
-    return sorted(found, key=lambda url: found[url])[: max(0, limit)]
+        found.setdefault(same_page(url), (path.strip("/").count("/"), url))
+    return [url for _, url in sorted(found.values(), key=lambda page: page[0])][: max(0, limit)]
 
 
 def trim(pages: list[tuple[str, str]], budget: int) -> list[tuple[str, str]]:
@@ -241,6 +248,7 @@ async def read_site(website: object, max_pages: int, fetch: Any = fetch_page) ->
     text, links = read(home[1])
     pages = [(home[0], text)] if text else []
     skipped = [] if text else [_skipped(home[0], "no text could be read from the page")]
+    seen = {same_page(home[0])}
     for url in pick_links(home[0], links, max_pages - 1):
         got = await fetch(url)
         if isinstance(got, str):
@@ -248,8 +256,11 @@ async def read_site(website: object, max_pages: int, fetch: Any = fetch_page) ->
         elif _host(got[0]) != _host(home[0]):
             # A redirect can lead off the site, so the final address is checked again.
             skipped.append(_skipped(url, "redirected to another site"))
+        elif same_page(got[0]) in seen:
+            continue  # a redirect led to a page that was already read; it is not sent twice
         elif more := read(got[1])[0]:
             pages.append((got[0], more))
+            seen.add(same_page(got[0]))
         else:
             skipped.append(_skipped(got[0], "no text could be read from the page"))
     return pages, skipped

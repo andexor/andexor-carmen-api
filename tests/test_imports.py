@@ -83,6 +83,14 @@ class RowValues(unittest.TestCase):
         self.assertEqual(contact, {"name": "Ann Lee", "email": "ann@acme.example"})  # two columns joined
         self.assertEqual(facts, [("founded", "1999")])
 
+    def test_two_columns_for_one_website_or_email_keep_the_first_and_are_not_joined(self):
+        headers = ["Company", "Website", "Domain", "Email", "Contact Email", "Address", "Address 2"]
+        cells = ["Acme", "https://www.acme.example", "acme.example", "", "ann@acme.example", "1 Main St", "Suite 2"]
+        company, contact, _ = imports.row_values(headers, cells, {header: target for header, target in imports.suggest(headers).items() if target}, {})
+        self.assertEqual((company["website"], company["domain"]), ("https://www.acme.example", "acme.example"))
+        self.assertEqual(contact, {"email": "ann@acme.example"})  # the first column was empty, so the second is used
+        self.assertEqual(company["street"], "1 Main St Suite 2")  # address lines are still joined
+
     def test_a_name_alone_is_enough_and_makes_no_contact(self):
         company, contact, facts = imports.row_values(self.headers, self.rows[1][1], MAPPING, {})
         self.assertEqual((company, contact, facts), ({"name": "Beta", "domain": None}, {}, []))

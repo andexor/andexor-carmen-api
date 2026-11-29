@@ -148,6 +148,10 @@ class Messages(unittest.TestCase):
         self.assertEqual(subject, "Carmen digest for 2026-11-24")
         self.assertEqual(body, "Tasks due today (1)\n- Call\n")  # no greeting: the body starts with the first list
 
+    def test_a_line_break_in_a_value_does_not_end_the_subject(self):
+        subject, body = notify.render("digest", date="2026-11-24\nx", sections="s")
+        self.assertEqual((subject, body), ("Carmen digest for 2026-11-24 x", "s\n"))
+
     def test_a_template_with_a_missing_value_or_no_file_is_an_error(self):
         with self.assertRaises(notify.NotifyError):
             notify.render("renewal", title="MSA")
