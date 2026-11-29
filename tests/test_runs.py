@@ -446,7 +446,7 @@ class ScoreMarkTest(unittest.TestCase):
         with self.assertLogs("carmen"), self.assertRaises(RuntimeError):
             asyncio.run(api.rescore_all(api.job_request(SimpleNamespace(DB=database), "test")))
         self.assertEqual(database.reads, api.SCORE_TRIES)
-        self.assertEqual(database.written, [])  # the request stays, so the scheduler rescores again
+        self.assertEqual(database.written, [])  # the request stays set
 
     def answer(self, database: Scores, value: str = "yes") -> int:
         request = api.job_request(SimpleNamespace(DB=database), "test")

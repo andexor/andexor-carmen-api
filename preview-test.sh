@@ -44,7 +44,17 @@ FILE=$(mktemp)
 # Every call and its answer, and the specification the Worker serves: compared at the end.
 CALLS=$(mktemp)
 SPEC=$(mktemp)
-trap 'rm -f "${BODY}" "${HEAD}" "${FILE}" "${CALLS}" "${SPEC}"' EXIT
+# A run that stops halfway puts back the settings it changed (specs/057-audit2-remaining/spec.md), so
+# the next run does not take a changed value for the original. MINC and ROWS are set where they are read.
+restore() {
+    local body='{"rescore.auto":"ON"'
+    [[ -n "${MINC:-}" ]] && body+=",\"score.min_confidence\":\"${MINC}\""
+    [[ -n "${ROWS:-}" ]] && body+=",\"import.max_rows\":\"${ROWS}\""
+    curl -s -o /dev/null -X PATCH -H 'Content-Type: application/json' -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
+        -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" -d "${body}}" "${BASE}/settings" \
+        || echo "The settings could not be put back: check score.min_confidence, import.max_rows, and rescore.auto on the preview."
+}
+trap 'code=$?; [[ ${code} -ne 0 && -n "${BASE:-}" ]] && restore; rm -f "${BODY}" "${HEAD}" "${FILE}" "${CALLS}" "${SPEC}"' EXIT
 
 # expect <status> <text the body must contain, or '' for any body> <curl arguments, the URL last>
 expect() {
@@ -529,6 +539,10 @@ for wanted in 1 2; do
         [[ "$(jq -r '.items | length' "${BODY}")" -ge "${wanted}" ]] && break
         sleep 2
     done
+    if [[ "$(jq -r '.items | length' "${BODY}")" -lt "${wanted}" ]]; then
+        echo "FAILED: proposals email ${wanted} was not stored: $(cat "${BODY}")"
+        exit 1
+    fi
     echo "ok: proposals email ${wanted} was stored after ${attempt} checks"
     expect 200 "\"subject\":\"PREV: Proposals for Scheduler ${STAG}\"" "${PROPOSALS}"
     if [[ "$(jq -c '[.items[] | (.status == "STUBBED" and (.body | contains("failed") | not) and (.body | contains("Research with")) and (.body | contains("Scoring with")))] | all' "${BODY}")" != "true" ]]; then

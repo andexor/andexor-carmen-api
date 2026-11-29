@@ -535,12 +535,12 @@ class Records(unittest.TestCase):
     def test_a_change_is_described_with_the_old_values(self):
         before = {"value": "YES", "notes": None, "source": "MANUAL"}
         what = "the fact has_website"
-        self.assertEqual(records.describe_change(what, before, {"value": "NO"}), "The value of the fact has_website has changed from YES to NO.")
+        self.assertEqual(records.describe_change(what, before, {"value": "NO"}), 'The value of the fact has_website has changed from "YES" to "NO".')
         self.assertEqual(
             records.describe_change(what, before, {"value": "NO", "notes": "checked"}),
-            'The value of the fact has_website has changed from YES to NO. The notes of the fact has_website has been set to "checked".',
+            'The value of the fact has_website has changed from "YES" to "NO". The notes of the fact has_website has been set to "checked".',
         )
-        self.assertEqual(records.describe_change(what, before, None), "The fact has_website has been deleted. It held: value YES, source MANUAL.")
+        self.assertEqual(records.describe_change(what, before, None), 'The fact has_website has been deleted. It held: value "YES", source MANUAL.')
 
     def test_a_change_is_written_for_a_person(self):
         deal = {"name": "Renewal", "monthly_value_cents": 50000, "currency": "USD", "owner_id": "u1", "city": "Atlanta", "service_ids": ["s1"]}
@@ -559,6 +559,95 @@ class Records(unittest.TestCase):
             self.assertEqual(records.describe_change("the deal Renewal", deal, after, names), expected)
         answer = records.describe_change("the answers", {"Is {it} up?": "YES"}, {"Is {it} up?": None}, None, lambda prompt: f'The answer to "{prompt}"')
         self.assertEqual(answer, 'The answer to "Is {it} up?" has been removed. It was YES.')
+
+    def test_only_a_code_field_is_shown_without_quotation_marks(self):
+        cases = [
+            ("city", "NYC", '"NYC"'),  # text in capitals is still text
+            ("notes", "OK", '"OK"'),
+            ("name", "IBM", '"IBM"'),
+            ("stage", "PROSPECT", "PROSPECT"),
+            ("status", "ACTIVE", "ACTIVE"),
+            ("currency", "USD", "USD"),
+            ("", "YES", "YES"),  # an answer or a decision: no column, so a word in capitals is a code
+            ("", "Mostly", '"Mostly"'),
+        ]
+        for column, value, expected in cases:
+            self.assertEqual(records.shown(column, value, {}), expected, column)
+
+    def test_a_key_that_is_no_column_gets_no_column_rule(self):
+        # Decisions on proposed facts: the keys are fact keys, which may be spelled like a column.
+        said = records.describe_change("the proposed facts", {"active": "PROPOSED", "company_id": "PROPOSED"}, {"active": "REJECTED", "company_id": "ACCEPTED"}, None, lambda key: f"The fact {key}")
+        self.assertEqual(said, "The fact active has changed from PROPOSED to REJECTED. The fact company_id has changed from PROPOSED to ACCEPTED.")
+
+    def test_every_link_field_has_a_name_to_show(self):
+        # A field that names another record must be in LINKS, or a timeline would show its id.
+        not_links = {"model_id"}  # a provider's name for a model, not a record of ours
+        for name in dir(records):
+            if name.endswith("_FIELDS"):
+                for column in getattr(records, name):
+                    if column.endswith(("_id", "_ids")) and column not in not_links:
+                        self.assertIn(column, records.LINKS, f"{name}.{column}")
+                    if getattr(records, name)[column] is bool:
+                        self.assertIn(column, records.SWITCHES, f"{name}.{column}")
+
+    def test_the_names_of_linked_records_are_read_in_one_batch(self):
+        sent: list[tuple[str, tuple[object, ...]]] = []
+
+        class Names:
+            def prepare(self, sql: str) -> "Names":
+                self.sql = sql
+                return self
+
+            def bind(self, *values: object) -> tuple[str, tuple[object, ...]]:
+                return (self.sql, values)
+
+            async def batch(self, statements: list[tuple[str, tuple[object, ...]]]) -> list[dict[str, Any]]:
+                sent.extend(statements)
+                return [{"results": [{"id": value, "name": f"Name of {value}"} for value in values]} for _, values in statements]
+
+        request = api.job_request(SimpleNamespace(DB=Names()), "test")
+        before = {"owner_id": "u1", "service_ids": ["s1"], "name": "Renewal"}
+        names = asyncio.run(api.link_names(request, before, {"owner_id": "u2", "service_ids": ["s1", "s2"]}))
+        self.assertEqual(names, {key: f"Name of {key}" for key in ("u1", "u2", "s1", "s2")})
+        self.assertEqual(sorted(sql.split(" FROM ")[1].split(" ")[0] for sql, _ in sent), ["app_user", "service"])
+        self.assertEqual(asyncio.run(api.link_names(request, before, {"name": "Other"})), {})  # no link in the change: no read
+        self.assertEqual(len(sent), 2)
+
+    def test_a_stage_move_is_decided_where_it_is_written(self):
+        class Kept:
+            def prepare(self, sql: str) -> "Kept":
+                self.sql = sql
+                return self
+
+            def bind(self, *values: object) -> tuple[str, tuple[object, ...]]:
+                return (self.sql, values)
+
+        request = api.job_request(SimpleNamespace(DB=Kept()), "test")
+        with self.assertLogs(api.logger, "INFO") as logged:
+            entry, change = api.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
+        for sql, values in (entry, change):
+            self.assertIn("AND stage = ? AND NOT EXISTS (SELECT 1 FROM agreement WHERE company_id = company.id AND status = 'ACTIVE')", sql)
+            self.assertEqual(values[-2:], ("c1", "CUSTOMER"))
+        self.assertTrue(entry[0].startswith("INSERT INTO activity"))  # the entry first: it must see the stage before the change
+        self.assertIn("if no other agreement is still active", "".join(logged.output))
+        with self.assertLogs(api.logger, "INFO"):
+            entry, change = api.company_stage_move(request, "c1", "LEAD", "CUSTOMER", "an agreement became active")
+        self.assertTrue(change[0].endswith("WHERE id = ? AND stage = ?"))
+
+    def test_two_questions_with_one_wording_stay_two_answers(self):
+        start = api.answer_subject({"q1": "Is it so?", "q2": "Is it so?"})
+        said = records.describe_change("the answers", {"q1": "YES", "q2": "NO"}, {"q1": "NO", "q2": "YES"}, None, start)
+        self.assertEqual(said, 'The answer to "Is it so?" has changed from YES to NO. The answer to "Is it so?" has changed from NO to YES.')
+        self.assertTrue(api.answer_subject({"q1": "Is it so?"}, "Stub")("q1").startswith("With the run by Stub, "))
+
+    def test_odd_input_is_refused_not_an_error(self):
+        with self.assertRaises(records.BadBody):
+            records.iso_timestamp("9999-12-31T23:59:59-05:00")
+        self.assertEqual(records.iso_timestamp("12/01/2026 3pm"), records.iso_timestamp("12/01/2026 3:00 PM"))
+        self.assertEqual(records.iso_timestamp("12/01/2026 3 PM"), "2026-12-01T15:00:00Z")
+        for bad in ("someone@test.example>", "a<b@test.example"):
+            self.assertIsNotNone(records.setting_problem("digest.recipient", bad), bad)
+        self.assertIsNone(records.setting_problem("digest.recipient", "Some One <someone@test.example>"))
 
     def test_today_is_the_date_in_the_time_zone(self):
         late = datetime.datetime(2026, 11, 24, 3, 30, tzinfo=datetime.UTC)  # 22:30 on the 23rd in New York
