@@ -300,6 +300,17 @@ if [[ "$(jq '[.items[] | select(.body | contains("has changed from \"Atlanta\" t
     exit 1
 fi
 echo "ok: two edits at the same moment left entries that name the values they replaced"
+# An edit writes only what it changes (specs/063-audit3-edits/spec.md): a body that repeats the stage
+# and the city as they are stored, as a screen that sends its whole form does, changes only the phone.
+expect 200 '"stage":"' "${BASE}/companies/${ID}"
+WHOLE_FORM=$(jq -c '{phone: "555-0100", stage, city}' "${BODY}")
+ENTRIES=$(curl -s -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" "${BASE}/companies/${ID}/activities?limit=200" | jq '.items | length')
+expect 200 '"phone":"555-0100"' -X PATCH "${JSON[@]}" -d "${WHOLE_FORM}" "${BASE}/companies/${ID}"
+expect 200 '"kind":"SYSTEM"' "${BASE}/companies/${ID}/activities?limit=200"
+if [[ "$(jq '.items | length' "${BODY}")" != "$((ENTRIES + 1))" ]]; then
+    echo "FAILED: an edit that changes one field should add one timeline entry, for the phone alone"
+    exit 1
+fi
 expect 200 '"title":"Smoke task 2"' -X PATCH "${JSON[@]}" -d '{"title":"Smoke task 2"}' "${BASE}/tasks/${TASK}"
 expect 200 'The title of the task Smoke task has changed from \\"Smoke task\\" to \\"Smoke task 2\\"\.' "${BASE}/companies/${ID}/activities?kind=SYSTEM&limit=200"
 

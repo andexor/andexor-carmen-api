@@ -457,12 +457,25 @@ class RecordMoved(Exception):
 
 
 def edit_guard(database: Any, table: str, row_id: str, before: Row, after: Values) -> Any:
-    """A statement that fails unless each column in after still holds its value in before. A value
-    that is a list is no column (the services of a deal), and is left out."""
+    """A statement that fails unless the record is still there and each column in after still holds
+    its value in before. A value that is a list is no column (the services of a deal), and is left
+    out. A record deleted in between fails it too, so the second read answers 404 and no entry is
+    written for an edit that did not happen."""
     columns = [column for column in after if column in before and not isinstance(before[column], (list, dict))]
-    same = " AND ".join(f"{column} IS ?" for column in columns) or "1"
-    sql = f"SELECT CASE WHEN {same} THEN 1 ELSE abs(-9223372036854775808) END FROM {table} WHERE id = ?"
-    return database.prepare(sql).bind(*(before[column] for column in columns), row_id)
+    same = "".join(f" AND {column} IS ?" for column in columns)
+    sql = f"SELECT CASE WHEN EXISTS (SELECT 1 FROM {table} WHERE id = ?{same}) THEN 1 ELSE abs(-9223372036854775808) END"
+    return database.prepare(sql).bind(row_id, *(before[column] for column in columns))
+
+
+def still_proposed(database: Any, fact_ids: list[str]) -> Any:
+    """A statement that fails, like edit_guard, unless every one of these facts of a run is still
+    PROPOSED: two decisions at the same moment then store an accepted fact once."""
+    marks = ", ".join("?" * len(fact_ids))
+    sql = (
+        f"SELECT CASE WHEN (SELECT COUNT(*) FROM ai_run_fact WHERE id IN ({marks}) AND decision = 'PROPOSED') = ?"
+        " THEN 1 ELSE abs(-9223372036854775808) END"
+    )
+    return database.prepare(sql).bind(*fact_ids, len(fact_ids))
 
 
 def reread(handler: Callable[..., Awaitable[Response]]) -> Callable[..., Awaitable[Response]]:
@@ -701,11 +714,18 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
     if column:
         return error(request, 400)
 
+    if not changed:
+        return JSONResponse(current)
+
     # Every edit is recorded: the Worker log first, then the timeline entry with the change, in one transaction.
     edits = {column: value for column, value in changed.items() if column != "stage"}
     statements = await audit(request, company_label(current), company_id, current, edits, guard=("company", company_id)) if edits else []
-    statements.append(update(db(request), "company", values, company_id))
+    # Only what changed is written (specs/063-audit3-edits/spec.md): a field the body repeats with the
+    # value that was read must not undo a change another writer made since.
+    statements.append(update(db(request), "company", changed, company_id))
     if "stage" in changed:
+        # The stage has its own entry, so it has its own guard: the entry names the stage it replaced.
+        statements.insert(0, edit_guard(db(request), "company", company_id, current, {"stage": changed["stage"]}))
         moved = f"The stage of {company_label(current)} has changed from {current['stage']} to {changed['stage']}."
         log_change(request, moved, company_id)
         entry = {
@@ -805,10 +825,15 @@ async def unarchive_company(request: Request, company_id: str) -> JSONResponse:
 
 CONTACTS_OF = "SELECT * FROM contact WHERE company_id = ? ORDER BY is_primary DESC, name COLLATE NOCASE, id"
 # A company has at most one primary contact, so the others are cleared in the same transaction.
+# Fails, like edit_guard, unless the company's other primary contact is still the one that was read (or still none).
+PRIMARY_STILL = (
+    "SELECT CASE WHEN (SELECT id FROM contact WHERE company_id = ? AND is_primary = 1 AND id != ?) IS ?"
+    " THEN 1 ELSE abs(-9223372036854775808) END"
+)
 CLEAR_PRIMARY = f"UPDATE contact SET is_primary = 0, updated_at = {NOW} WHERE company_id = ? AND is_primary = 1 AND id != ?"
 # The company's name, and the primary contact that is not the given one (name and email are NULL when there is none).
 PRIMARY_BEFORE = (
-    "SELECT c.name AS company, p.name, p.email FROM company c"
+    "SELECT c.name AS company, p.id, p.name, p.email FROM company c"
     " LEFT JOIN contact p ON p.company_id = c.id AND p.is_primary = 1 AND p.id != ? WHERE c.id = ?"
 )
 
@@ -904,6 +929,9 @@ async def update_contact(request: Request, contact_id: str, body: dict[str, Any]
     if column:
         return error(request, 400)
 
+    if not changed:
+        return JSONResponse(current)
+
     company_id = current["company_id"]
     before: Row | None = None
     if "is_primary" in changed:
@@ -912,8 +940,8 @@ async def update_contact(request: Request, contact_id: str, body: dict[str, Any]
         except Exception as e:
             return failed(request, "load_primary", e)
 
-    statements = [update(db(request), "contact", values, contact_id)]
-    if values.get("is_primary"):
+    statements = [update(db(request), "contact", changed, contact_id)]  # only what changed is written
+    if changed.get("is_primary"):
         statements.insert(0, db(request).prepare(CLEAR_PRIMARY).bind(company_id, contact_id))
     # The primary mark gets its own sentence, which names both contacts; the other fields are recorded as always.
     other = {column: value for column, value in changed.items() if column != "is_primary"}
@@ -924,7 +952,13 @@ async def update_contact(request: Request, contact_id: str, body: dict[str, Any]
         this = after["name"] or after["email"]
         replaced = before["name"] or before["email"]
         names = (replaced, this) if changed["is_primary"] else (this, None)
-        statements = primary_entry(request, company_id, before["company"], *names) + statements
+        # The sentence names the contact that is replaced, so it is written only while that contact is
+        # still the primary one and this contact's mark is still as it was read.
+        guards = [
+            db(request).prepare(PRIMARY_STILL).bind(company_id, contact_id, before["id"]),
+            edit_guard(db(request), "contact", contact_id, current, {"is_primary": changed["is_primary"]}),
+        ]
+        statements = guards + primary_entry(request, company_id, before["company"], *names) + statements
     try:
         results = await db(request).batch(statements)
         row = results[-1]["results"][0]
@@ -1237,11 +1271,13 @@ async def update_task(request: Request, task_id: str, body: dict[str, Any]) -> J
 
     if not changed:
         return JSONResponse(current)
+    # Only what changed is written, and the time of completion with a changed status.
+    write: Values = {**changed, **({"completed_at": values["completed_at"]} if "status" in changed else {})}
     try:
         # A task with no company has no timeline to write to: the Worker log is then its only record.
         statements = [
             *await audit(request, f"the task {current['title']}", current["company_id"], current, changed, guard=("task", task_id)),
-            update(db(request), "task", values, task_id, stamp=False),
+            update(db(request), "task", write, task_id, stamp=False),
         ]
         results = await db(request).batch(statements)
         row = results[-1]["results"][0]
@@ -2510,6 +2546,8 @@ async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> J
             # The record of the old values comes first, in the same transaction as the edit.
             statements += await audit(request, f"the deal {current['name']}", current["company_id"], current, edits, guard=("deal", deal_id))
         if "stage" in changed:
+            # The stage has its own entry, so it has its own guard: the entry names the stage it replaced.
+            statements.append(edit_guard(database, "deal", deal_id, current, {"stage": changed["stage"]}))
             moved = f"The stage of the deal {current['name']} has changed from {current['stage']} to {changed['stage']}."
             log_change(request, moved, current["company_id"])  # the Worker log first, then the timeline
             entry = {
@@ -3696,6 +3734,7 @@ async def rate_run(request: Request, run_id: str, body: dict[str, Any]) -> JSONR
 @app.post("/api/v1/runs/{run_id}/facts/decide", response_model=Items[models.AiRunFact])
 @action(WRITE)
 @takes(contract.DecideBody)
+@reread
 async def decide_facts(request: Request, run_id: str, body: dict[str, Any]) -> JSONResponse:
     database = db(request)
     try:
@@ -3730,6 +3769,8 @@ async def decide_facts(request: Request, run_id: str, body: dict[str, Any]) -> J
     try:
         statements: list[Any] = []
         if decisions:
+            # First: nothing is written unless every one of these facts is still proposed.
+            statements.append(still_proposed(database, list(decisions)))
             before = {open_facts[fact_id]["key"]: "PROPOSED" for fact_id in decisions}
             after = {open_facts[fact_id]["key"]: decision for fact_id, decision in decisions.items()}
             by = run["model_label"]
