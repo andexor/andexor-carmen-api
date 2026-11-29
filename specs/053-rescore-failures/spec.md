@@ -12,7 +12,7 @@ Author: Ed Jenkins
 
 **Status**: Implemented, and live on the preview.
 
-**Input**: Issue #120. On 2026-11-28 Ed asked whether a rescoring that fails keeps repeating, and asked for: one retry for a failed run, an abort of the whole job after several failures in a row, and a record in the Worker log, on the company timeline, and by email, with the error type, the error message, the reason, and the id and name of each company. The settings and the email kind come from `specs/024-rescore-failure-settings/spec.md` in `andexor-carmen-main`. This spec changes `specs/034-rescore-retry/spec.md`, `specs/051-rescore-on-queue/spec.md`, and `specs/052-recompute-on-queue/spec.md`. Where this spec and an earlier document differ, this spec governs.
+**Input**: Issue #120. On 2026-11-28 Ed asked whether a rescoring that fails keeps repeating, and asked for: one retry for a failed run, an abort of the whole job after several failures in a row, and a record in the Worker log, on the company timeline, and by email, with the error type, the error message, the reason, and the id and name of each company. On 2026-11-29 Ed added: with many customers a rescoring in which every company fails must stop and alert at once, before its first pass ends, not after a second pass. The settings and the email kind come from `specs/024-rescore-failure-settings/spec.md` in `andexor-carmen-main`. This spec changes `specs/034-rescore-retry/spec.md`, `specs/051-rescore-on-queue/spec.md`, and `specs/052-recompute-on-queue/spec.md`. Where this spec and an earlier document differ, this spec governs.
 
 ## Why
 
@@ -50,8 +50,11 @@ A rescoring that failed left its request set, and the scheduler tried it again e
 
 1. **Given** a rescoring of many companies,\
    **When** three batches in a row fail in one round,\
-   **Then** the whole job is aborted at once, and every company that was not written is named as left out.
-2. **Given** one company that several writers want at the same moment,\
+   **Then** the whole job is aborted at once: no other company is asked for, the rescoring is stopped with no retry, and the Worker log, the timelines, and the email are written right then.
+2. **Given** an aborted rescoring of 1,000 companies,\
+   **When** it is recorded,\
+   **Then** only the companies of the failed batches get a timeline entry, and the log and the email say how many companies were not reached.
+3. **Given** one company that several writers want at the same moment,\
    **When** its batch fails,\
    **Then** it is read again up to `SCORE_TRIES` times, as before: failed batches are counted inside one round.
 
@@ -66,7 +69,7 @@ A rescoring that failed left its request set, and the scheduler tried it again e
    **Then** the Worker log holds the event `carmen_rescore_batch_failed` with the error type, the error message, and the id and name of each company in the batch.
 2. **Given** an attempt that fails,\
    **When** it is recorded,\
-   **Then** the Worker log holds the event `carmen_rescore_failed` with `job` (queue or scheduler), `attempt`, `max_attempts`, `stopped`, `failure`, `error` (the type), `description` (the message), `requested`, `companies_left`, and `companies` (id and name, at most 100).
+   **Then** the Worker log holds the event `carmen_rescore_failed` with `job` (queue or scheduler), `attempt`, `max_attempts`, `stopped`, `aborted`, `failure`, `error` (the type), `description` (the message), `requested`, `companies_left`, `companies_not_reached`, and `companies` (id and name, at most 100).
 3. **Given** the last attempt failed,\
    **When** it is recorded,\
    **Then** each company that was left out has a SYSTEM entry on its timeline: "The scores of the company Acme could not be recomputed and may be out of date. The rescoring failed 2 times and is not tried again. Reason: RuntimeError: the batch was refused".
@@ -90,7 +93,9 @@ A rescoring that failed left its request set, and the scheduler tried it again e
 - **FR-003**: A failed attempt MUST be written to the Worker log first, then counted in `rescore.failures`.
 - **FR-004**: The attempt that reaches the limit MUST also write a SYSTEM entry on the timeline of each company that was left out, in batches, and send one email of the kind `RESCORE_FAILED` through `notification(...)`, from the template `rescore_failed`.
 - **FR-005**: `rescore_mark` MUST put `rescore.failures` back to 0 in the same statement that records the request. A rescoring that succeeds after a failure MUST put it back to 0 too.
-- **FR-006**: `rescore_all` MUST abort with `RescoreFailed` after `ABORT_AFTER_BATCHES` (3) failed batches in a row in one round, and MUST name in `left` the id and name of every company it did not write. Each failed batch MUST be logged with its companies.
+- **FR-006**: `rescore_all` MUST abort with `RescoreFailed` after `ABORT_AFTER_BATCHES` (3) failed batches in a row in one round. `left` names the id and name of each company whose scores could not be written, `aborted` says that it stopped early, and `not_reached` counts the companies it never tried. Each failed batch MUST be logged with its companies.
+- **FR-008**: An aborted rescoring MUST be the last attempt at once: `rescore.failures` is set to the limit, and the timeline entries and the email are written by that same attempt. Only a rescoring that went through every company and left some out is tried once more.
+- **FR-009**: Timeline entries MUST be written only for the companies in `left`, never for the companies that were not reached, so a stopped rescoring writes at most a few batches.
 - **FR-007**: `rescore.failures` MUST be a whole number of at least 0 and `rescore.max_attempts` a whole number of at least 1 (`records.setting_problem`).
 
 ### Endpoints
@@ -108,5 +113,5 @@ No endpoint is added or removed, and no action changes. `POST /api/v1/scheduler/
 
 ## Success Criteria
 
-- **SC-001**: `./unit-test.sh` passes with the six tests of `RescoreFailureTest`.
+- **SC-001**: `./unit-test.sh` passes with the seven tests of `RescoreFailureTest`.
 - **SC-002**: `./preview-test.sh` passes: every rescoring on the queue still succeeds, `rescore.failures` is 0, and `rescore.max_attempts` is 2 and refuses 0.

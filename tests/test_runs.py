@@ -277,9 +277,9 @@ class RescoreSwitchTest(unittest.TestCase):
 class RescoreFailureTest(unittest.TestCase):
     """A rescoring that fails is tried once more, then stopped and reported (specs/053-rescore-failures/spec.md)."""
 
-    def attempt(self, failures: str, refuse: int = 5, job: str = "scheduler") -> tuple[Scores, int | None, list[tuple[object, ...]], list[str]]:
+    def attempt(self, failures: str, refuse: int = 5, many: int = 1) -> tuple[Scores, int | None, list[tuple[object, ...]], list[str]]:
         database = Scores("request", company=True, refuse=refuse, moves=False)
-        database.failures = failures
+        database.failures, database.many, job = failures, many, "scheduler"
         sent: list[tuple[object, ...]] = []
 
         async def notification(*given: object) -> None:
@@ -330,8 +330,26 @@ class RescoreFailureTest(unittest.TestCase):
         database.many = 200  # more than three batches
         with self.assertRaises(api.RescoreFailed) as raised, self.assertLogs(api.logger, "ERROR"):
             asyncio.run(api.rescore_all(api.job_request(SimpleNamespace(DB=database), "test")))
-        # Three batches were tried, in the first round, and no more; every company is named as left out.
-        self.assertEqual((database.reads, 99 - database.refuse, len(raised.exception.left)), (1, 3, 200))
+        # Three batches were tried, in the first round, and no more.
+        failed = raised.exception
+        self.assertEqual((database.reads, 99 - database.refuse, failed.aborted), (1, 3, True))
+        self.assertEqual(len(failed.left) + failed.not_reached, 200)
+        self.assertGreater(failed.not_reached, 100)  # most companies were never asked for
+
+    def test_an_aborted_rescoring_stops_and_is_reported_at_once(self):
+        database, outcome, sent, logged = self.attempt("0", refuse=3, many=200)
+        self.assertIsNone(outcome)
+        line: dict[str, Any] = json.loads(logged[-1].split(":", 2)[2])
+        self.assertEqual((line["attempt"], line["stopped"], line["aborted"]), (1, True, True))
+        self.assertEqual(line["companies_left"] + line["companies_not_reached"], 200)
+        count = next(statement for statement in database.written if statement.values == (api.RESCORE_FAILURES,))
+        self.assertIn("SET value = '2',", count.sql)  # all its attempts, so it is not tried again
+        entries = [statement for statement in database.written if statement.sql.startswith("INSERT INTO activity")]
+        self.assertEqual(len(entries), line["companies_left"])  # only the companies that were tried
+        self.assertTrue(any("failed once and is not tried again" in str(value) for value in entries[0].values))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("was aborted after 3 batches in a row failed", str(sent[0][5]))
+        self.assertIn(f"not reached before the rescoring stopped: {line['companies_not_reached']}", str(sent[0][5]))
 
     def test_a_new_request_puts_the_count_back(self):
         statement = api.rescore_mark(Scores(""))
