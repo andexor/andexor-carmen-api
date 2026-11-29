@@ -630,6 +630,11 @@ expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
 rescored
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
 expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.auto":"MAYBE"}' "${BASE}/settings"
+# A rescoring that fails is tried once more and then stopped (specs/053-rescore-failures/spec.md).
+# A failure is not made here; the count is 0 after the rescorings above, and the limit is checked.
+expect 200 '"key":"rescore.failures","value":"0"' "${BASE}/settings"
+expect 200 '"key":"rescore.max_attempts","value":"2"' "${BASE}/settings"
+expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.max_attempts":"0"}' "${BASE}/settings"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d '{"rescore.auto":"ON"}' "${BASE}/settings"
 rescored
 expect 200 '"key":"rescore.auto","value":"ON"' "${BASE}/settings"

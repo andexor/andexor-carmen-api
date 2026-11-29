@@ -7,6 +7,7 @@ Also for the record that a rescoring is waiting, for the start of a proposals jo
 Run with ./unit-test.sh."""
 
 import asyncio
+import json
 import types
 import importlib
 import pathlib
@@ -142,6 +143,12 @@ class Statement:
             return {"value": self.database.auto}  # the switch for automatic rescoring
         return {"value": self.database.mark}
 
+    async def all(self) -> dict[str, Any]:
+        # The settings of a rescoring, read together.
+        database = self.database
+        values = {api.RESCORE: database.mark, api.RESCORE_AUTO: database.auto, api.RESCORE_FAILURES: database.failures, "digest.recipient": "Someone <someone@test.example>"}
+        return {"results": [{"key": key, "value": value} for key, value in values.items()]}
+
     async def run(self) -> None:
         self.database.written.append(self)
 
@@ -157,6 +164,8 @@ class Scores:
     def __init__(self, mark: str = "", company: bool = False, refuse: int = 0, moves: bool = True, auto: str = "ON") -> None:
         self.mark, self.company, self.refuse, self.moves, self.auto = mark, company, refuse, moves, auto
         self.token = "t1"
+        self.failures = "0"  # the setting rescore.failures
+        self.many = 1  # how many companies there are, when there is one: c1, c2, ...
         self.stored = ""  # the company's answer to the one question, when it has one
         self.reads = 0
         self.written: list[Statement] = []
@@ -170,7 +179,10 @@ class Scores:
         if sql.startswith("SELECT criterion_id, value FROM rubric_answer"):
             return [{"criterion_id": "q1", "value": self.stored}] if self.stored else []
         if sql.startswith(api.SCORED_COMPANY) and self.company:
-            return [{"id": "c1", "fit_score": None, "need_score": None, "recommendation": None, "score_token": self.token}]
+            return [
+                {"id": f"c{number}", "fit_score": None, "need_score": None, "recommendation": None, "score_token": self.token}
+                for number in range(1, self.many + 1)
+            ]
         return []
 
     async def batch(self, statements: list[Statement]) -> list[dict[str, Any]]:
@@ -259,7 +271,72 @@ class RescoreSwitchTest(unittest.TestCase):
 
     def test_a_queued_rescoring_that_fails_raises_nothing_and_keeps_the_request(self):
         database = self.queued("request", refuse=9)
-        self.assertEqual(database.written, [])
+        self.assertEqual([statement.values for statement in database.written], [(api.RESCORE_FAILURES,)])  # only the count
+
+
+class RescoreFailureTest(unittest.TestCase):
+    """A rescoring that fails is tried once more, then stopped and reported (specs/053-rescore-failures/spec.md)."""
+
+    def attempt(self, failures: str, refuse: int = 5, job: str = "scheduler") -> tuple[Scores, int | None, list[tuple[object, ...]], list[str]]:
+        database = Scores("request", company=True, refuse=refuse, moves=False)
+        database.failures = failures
+        sent: list[tuple[object, ...]] = []
+
+        async def notification(*given: object) -> None:
+            sent.append(given)
+
+        with mock.patch.object(api, "notification", notification), self.assertLogs(api.logger, "ERROR") as logged:
+            outcome = asyncio.run(api.rescore_job(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), job))
+        return database, outcome, sent, logged.output
+
+    def test_the_first_failure_is_logged_and_counted_and_nothing_else(self):
+        database, outcome, sent, logged = self.attempt("0")
+        self.assertIsNone(outcome)
+        self.assertEqual(([statement.values for statement in database.written], sent), ([(api.RESCORE_FAILURES,)], []))
+        line: dict[str, Any] = json.loads(logged[-1].split(":", 2)[2])
+        expected = {"event": "carmen_rescore_failed", "job": "scheduler", "attempt": 1, "max_attempts": 2, "stopped": False}
+        self.assertEqual({key: line[key] for key in expected}, expected)
+        self.assertEqual((line["error"], line["description"]), ("RuntimeError", "the batch was refused"))
+        self.assertEqual((line["companies_left"], line["companies"]), (1, [{"id": "c1", "name": "c1"}]))
+
+    def test_the_last_failure_reaches_the_timeline_and_one_email(self):
+        database, outcome, sent, logged = self.attempt("1")
+        self.assertIsNone(outcome)
+        entry = database.written[-1]
+        self.assertTrue(entry.sql.startswith("INSERT INTO activity"))
+        sentence = "The scores of the company c1 could not be recomputed and may be out of date. The rescoring failed 2 times and is not tried again. Reason: RuntimeError: the batch was refused"
+        self.assertIn(sentence, entry.values)
+        self.assertIn("c1", entry.values)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][2], "RESCORE_FAILED")
+        self.assertIn("- c1 (c1)", str(sent[0][5]))
+        self.assertTrue(json.loads(logged[-1].split(":", 2)[2])["stopped"])
+
+    def test_a_stopped_rescoring_is_not_tried_again(self):
+        database = Scores("request", company=True)
+        database.failures = "2"
+        self.assertEqual(asyncio.run(api.rescore_job(SimpleNamespace(DB=database), "scheduler")), 0)
+        self.assertEqual((database.reads, database.written), (0, []))
+
+    def test_a_rescoring_that_succeeds_after_a_failure_clears_the_count(self):
+        database = Scores("request", company=True)
+        database.failures = "1"
+        self.assertEqual(asyncio.run(api.rescore_job(SimpleNamespace(DB=database), "scheduler")), 1)
+        self.assertEqual(database.written[-1].values, (api.RESCORE_FAILURES,))
+        self.assertIn("'0'", database.written[-1].sql)
+
+    def test_three_failed_batches_in_a_row_abort_the_job(self):
+        database = Scores("request", company=True, refuse=99, moves=False)
+        database.many = 200  # more than three batches
+        with self.assertRaises(api.RescoreFailed) as raised, self.assertLogs(api.logger, "ERROR"):
+            asyncio.run(api.rescore_all(api.job_request(SimpleNamespace(DB=database), "test")))
+        # Three batches were tried, in the first round, and no more; every company is named as left out.
+        self.assertEqual((database.reads, 99 - database.refuse, len(raised.exception.left)), (1, 3, 200))
+
+    def test_a_new_request_puts_the_count_back(self):
+        statement = api.rescore_mark(Scores(""))
+        self.assertEqual(statement.values[1:], (api.RESCORE, api.RESCORE_FAILURES))
+        self.assertIn("ELSE '0'", statement.sql)
 
 
 class ScoreMarkTest(unittest.TestCase):

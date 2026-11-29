@@ -1,0 +1,12 @@
+The rescoring of all companies failed and has stopped
+The rescoring of all companies failed {{attempts}} times and is not tried again. The scores of {{count}} may be out of date.
+
+Reason: {{reason}}
+Requested: {{requested}}
+Last attempt by: {{job}}
+
+{{companies}}
+
+Each of these companies has an entry on its timeline. The Worker log holds every failure under the event carmen_rescore_failed.
+
+To try again: fix the cause, then ask for a recompute (POST /api/v1/rubric/recompute), or change the rubric. Either one starts a new rescoring.
