@@ -611,6 +611,12 @@ class ScoreMarkTest(unittest.TestCase):
             self.assertEqual(self.answer(database, "no"), 200)
         self.assertEqual(sum("INSERT INTO rubric_answer" in statement.sql for statement in database.written), 1)
 
+    def test_a_question_answered_twice_in_one_call_is_refused(self):
+        request = api.job_request(SimpleNamespace(DB=Scores(company=True)), "test")
+        body = {"answers": [{"criterion_id": "q1", "value": "no"}, {"criterion_id": "q1", "value": "yes"}]}
+        with self.assertLogs("carmen", level="ERROR"):
+            self.assertEqual(asyncio.run(api.set_answers(request, "c1", body)).status_code, 400)
+
     def test_saving_answers_is_done_again_when_another_writer_was_first(self):
         database = Scores(company=True, refuse=1)
         self.assertEqual(self.answer(database), 200)

@@ -329,6 +329,9 @@ expect 201 "\"company_id\":\"${ID}\"" -X POST "${JSON[@]}" -d "{\"title\":\"Smok
 LINKED=$(jq -r '.id' "${BODY}")
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d "{\"company_id\":\"${OTHER}\"}" "${BASE}/tasks/${LINKED}"
 expect 200 "\"company_id\":\"${ID}\"" -X PATCH "${JSON[@]}" -d '{"company_id":null,"status":"DONE"}' "${BASE}/tasks/${LINKED}"
+# A task needs a company from the start and keeps it (specs/066-audit4-writes/spec.md).
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"title":"Smoke no company"}' "${BASE}/tasks"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d "{\"company_id\":\"${OTHER}\"}" "${BASE}/tasks/${TASK}"
 
 # Agreements and documents (specs/008-agreements-and-documents/spec.md). The company is a CUSTOMER
 # by hand at this point.
