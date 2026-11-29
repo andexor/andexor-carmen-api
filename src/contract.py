@@ -328,7 +328,7 @@ class SchedulerRun(Row):
     completed: int
     expired: int
     uptime: int
-    rescored: int
+    rescored: int  # 1 when the rescore job was put on the queue, else 0: the scheduler itself rescores nothing
     runs_stopped: int
     alerts: int
     digest: str | None

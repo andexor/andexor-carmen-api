@@ -578,7 +578,9 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _whole(text, 1, 100), "a whole number from 1 to 100"  # each site is a request of one run of the scheduler
     elif key == "ai.research.max_searches":
         ok, wanted = _whole(text, 1, 20), "a whole number from 1 to 20"  # each search is billed
-    elif key in ("document.max_size_bytes", "import.max_rows", "ai.research.max_pages", "proposal.max_tries", "ai.run.stuck_minutes") or key.startswith("uptime."):
+    elif key == "ai.run.stuck_minutes":
+        ok, wanted = _whole(text, 20), "a whole number of minutes, at least 20"  # a run that is stopped while it works is lost
+    elif key in ("document.max_size_bytes", "import.max_rows", "ai.research.max_pages", "proposal.max_tries") or key.startswith("uptime."):
         ok, wanted = _whole(text, 1), "a whole number of at least 1"
     else:
         return None

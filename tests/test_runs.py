@@ -99,6 +99,11 @@ class RunHandlerTest(unittest.TestCase):
 
     def test_the_scheduler_stops_runs_that_nothing_works_on(self):
         class Stuck(Database):
+            def bind(self, *values: object) -> "Stuck":
+                if not hasattr(self, "bound"):
+                    self.bound = values  # the age that is asked for: the first statement, before the runs are failed
+                return self
+
             async def all(self) -> dict[str, Any]:
                 return {"results": [{**RUN, "id": "r7"}, {**RUN, "id": "r8", "status": "RUNNING", "kind": "SCORING"}]}
 
@@ -111,6 +116,12 @@ class RunHandlerTest(unittest.TestCase):
         self.assertEqual(database.sql, ["batch", "batch"])  # one fail_run for each, and no run is started
         self.assertIn("The run did not finish and was stopped", "".join(logged.output))
         self.assertEqual(asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=Stuck(None)), {})), 2)  # no setting: the fallback
+        # The age that reaches the database: the setting, or 60 minutes for none and for one under the floor of 20.
+        for setting, age in ((None, "-60 minutes"), ("30", "-30 minutes"), ("5", "-60 minutes"), ("0", "-60 minutes"), ("abc", "-60 minutes")):
+            asked = Stuck(None)
+            with self.assertLogs("carmen"):
+                asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=asked), {} if setting is None else {"ai.run.stuck_minutes": setting}))
+            self.assertEqual(asked.bound, (age, age), setting)
         self.assertIn("r.status = 'QUEUED' AND r.created_at <", api.STUCK_RUNS)
         self.assertIn("r.status = 'RUNNING' AND r.started_at <", api.STUCK_RUNS)
 
@@ -127,10 +138,72 @@ class RunHandlerTest(unittest.TestCase):
         self.assertIn("another delivery has the run", "".join(logged.output))
         self.assertIn("AND status = 'QUEUED' RETURNING id", database.last)  # the claim was the last statement: no model was called
 
+    def test_a_run_is_failed_only_while_it_is_still_open(self):
+        # Run on SQLite itself: a run that succeeded, or was failed a moment ago, gets no entry and loses no waiting run.
+        import sqlite3
+
+        link = sqlite3.connect(":memory:")
+        link.executescript(
+            "CREATE TABLE ai_run (id TEXT, input_run_id TEXT, status TEXT, error TEXT, finished_at TEXT);"
+            "CREATE TABLE activity (id TEXT, company_id TEXT, kind TEXT, body TEXT, created_by TEXT);"
+            "INSERT INTO ai_run VALUES ('done', NULL, 'SUCCEEDED', NULL, NULL), ('waits1', 'done', 'QUEUED', NULL, NULL),"
+            " ('open', NULL, 'RUNNING', NULL, NULL), ('waits2', 'open', 'QUEUED', NULL, NULL);"
+        )
+
+        class Real:
+            def prepare(self, sql: str) -> "Real":
+                self.sql = sql
+                return self
+
+            def bind(self, *values: object) -> tuple[str, tuple[object, ...]]:
+                return (self.sql, values)
+
+            async def batch(self, statements: list[tuple[str, tuple[object, ...]]]) -> None:
+                for sql, values in statements:
+                    link.execute(sql, values)
+
+        env = SimpleNamespace(DB=Real())
+        with self.assertLogs("carmen"):
+            asyncio.run(api.fail_run(env, {**RUN, "id": "done"}, "late"))
+            asyncio.run(api.fail_run(env, {**RUN, "id": "open"}, "cut off"))
+            asyncio.run(api.fail_run(env, {**RUN, "id": "open"}, "cut off"))  # a second time: nothing more
+        states = dict(link.execute("SELECT id, status FROM ai_run"))
+        self.assertEqual(states, {"done": "SUCCEEDED", "waits1": "QUEUED", "open": "FAILED", "waits2": "FAILED"})
+        self.assertEqual(link.execute("SELECT COUNT(*) FROM activity").fetchone()[0], 1)
+
+    def test_a_lead_that_another_call_beat_is_read_again_and_stored_once(self):
+        class Leads(Database):
+            """Nothing is found, and the first batch is refused as a duplicate: another call was first."""
+
+            def __init__(self) -> None:
+                super().__init__(None)
+                self.batches = 0
+
+            async def all(self) -> dict[str, Any]:
+                return {"results": []}
+
+            async def batch(self, statements: list[Any]) -> None:
+                self.batches += 1
+                if self.batches == 1:
+                    raise RuntimeError("D1_ERROR: UNIQUE constraint failed: contact.company_id")
+
+        database = Leads()
+        body = {"source": "CONTACT_US", "website": "https://acme.example", "contact": {"name": "Ann"}, "note": "Call me"}
+        answer = asyncio.run(api.create_lead(database, body))
+        self.assertEqual((database.batches, answer["created"]), (2, True))  # tried once more, and no third time
+        always = Leads()
+        always.batch = Database(None, writes=False).batch  # every batch fails, and not as a duplicate
+        with self.assertRaises(api.StepFailed):
+            asyncio.run(api.create_lead(always, body))
+
     def test_a_measured_question_reads_the_stored_facts_under_the_run_s_facts(self):
         stored = [{"key": "uptime_percent", "value": "100"}, {"key": "pagespeed_mobile", "value": "40"}]
         of_run = [{"key": "pagespeed_mobile", "value": "95"}, {"key": "has_blog", "value": "YES"}]
         self.assertEqual(api.facts_for_measuring(stored, of_run), {"uptime_percent": "100", "pagespeed_mobile": "95", "has_blog": "YES"})
+        # What only the checker measures is never taken from a research run, which may propose it.
+        proposed = [{"key": "uptime_percent", "value": "100"}]
+        self.assertEqual(api.facts_for_measuring([{"key": "uptime_percent", "value": "80"}], proposed), {"uptime_percent": "80"})
+        self.assertEqual(api.facts_for_measuring([], proposed), {})
 
     def test_a_page_on_a_shared_site_is_not_measured(self):
         lead = {"stage": "LEAD", "archived_at": None, "website": "https://acme.example", "domain": "acme.example"}

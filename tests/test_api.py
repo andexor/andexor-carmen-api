@@ -621,25 +621,45 @@ class Records(unittest.TestCase):
         self.assertEqual(len(sent), 2)
 
     def test_a_stage_move_is_decided_where_it_is_written(self):
-        class Kept:
-            def prepare(self, sql: str) -> "Kept":
+        # Run on SQLite itself: the move follows what is stored at the moment of the write, not what was read.
+        import sqlite3
+
+        link = sqlite3.connect(":memory:")
+        link.executescript(
+            "CREATE TABLE company (id TEXT, stage TEXT, updated_at TEXT);"
+            "CREATE TABLE agreement (id TEXT, company_id TEXT, status TEXT);"
+            "CREATE TABLE activity (id TEXT, company_id TEXT, kind TEXT, body TEXT, created_by TEXT);"
+            "INSERT INTO company VALUES ('c1', 'CUSTOMER', ''), ('c2', 'PROSPECT', ''), ('c3', 'CUSTOMER', '');"
+            "INSERT INTO agreement VALUES ('a1', 'c1', 'COMPLETED'), ('a2', 'c3', 'ACTIVE');"
+        )
+
+        class Real:
+            def prepare(self, sql: str) -> "Real":
                 self.sql = sql
                 return self
 
-            def bind(self, *values: object) -> tuple[str, tuple[object, ...]]:
-                return (self.sql, values)
+            def bind(self, *values: object) -> None:
+                link.execute(self.sql, values)
 
-        request = api.job_request(SimpleNamespace(DB=Kept()), "test")
+        request = api.job_request(SimpleNamespace(DB=Real()), "scheduler")
+
+        def stage(company_id: str) -> tuple[str, list[str]]:
+            entries = [row[0] for row in link.execute("SELECT body FROM activity WHERE company_id = ?", (company_id,))]
+            return link.execute("SELECT stage FROM company WHERE id = ?", (company_id,)).fetchone()[0], entries
+
         with self.assertLogs(api.logger, "INFO") as logged:
-            entry, change = api.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
-        for sql, values in (entry, change):
-            self.assertIn("AND stage = ? AND NOT EXISTS (SELECT 1 FROM agreement WHERE company_id = company.id AND status = 'ACTIVE')", sql)
-            self.assertEqual(values[-2:], ("c1", "CUSTOMER"))
-        self.assertTrue(entry[0].startswith("INSERT INTO activity"))  # the entry first: it must see the stage before the change
+            # No agreement of c1 is active: it becomes a former customer, with one entry.
+            api.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
+            # c3 still has an active agreement: nothing moves and nothing is written.
+            api.company_stage_move(request, "c3", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
+            # c2 was read as a lead but is a prospect by now: it still becomes a customer, and the entry names PROSPECT.
+            api.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
+            # A second move of c2 finds it a customer already: no second entry.
+            api.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
+        self.assertEqual(stage("c1"), ("FORMER", ["The stage of this company has changed from CUSTOMER to FORMER, because the last active agreement ended."]))
+        self.assertEqual(stage("c3"), ("CUSTOMER", []))
+        self.assertEqual(stage("c2"), ("CUSTOMER", ["The stage of this company has changed from PROSPECT to CUSTOMER, because an agreement became active."]))
         self.assertIn("if no other agreement is still active", "".join(logged.output))
-        with self.assertLogs(api.logger, "INFO"):
-            entry, change = api.company_stage_move(request, "c1", "LEAD", "CUSTOMER", "an agreement became active")
-        self.assertTrue(change[0].endswith("WHERE id = ? AND stage = ?"))
 
     def test_two_questions_with_one_wording_stay_two_answers(self):
         start = api.answer_subject({"q1": "Is it so?", "q2": "Is it so?"})
@@ -657,7 +677,7 @@ class Records(unittest.TestCase):
             self.assertEqual(records.iso_timestamp(spelled, zone="America/New_York"), "2026-12-01T15:00:00Z", spelled)
             self.assertFalse(records.is_phrase(spelled), spelled)
         # A number setting: no more than nine digits, and limits where each unit costs something.
-        for key, bad in (("ai.run.stuck_minutes", "9" * 25), ("import.max_rows", "9" * 5000), ("uptime.sites_per_run", "101"), ("ai.research.max_searches", "21"), ("ai.research.max_searches", "abc")):
+        for key, bad in (("ai.run.stuck_minutes", "9" * 25), ("ai.run.stuck_minutes", "19"), ("import.max_rows", "9" * 5000), ("uptime.sites_per_run", "101"), ("ai.research.max_searches", "21"), ("ai.research.max_searches", "abc")):
             self.assertIsNotNone(records.setting_problem(key, bad), key)
         self.assertIsNone(records.setting_problem("uptime.sites_per_run", "100"))
         self.assertIsNone(records.setting_problem("ai.research.max_searches", "5"))

@@ -1500,7 +1500,8 @@ async def process_rescore(env: Any, force: bool = False) -> None:
 
 
 async def rescore_job(env: Any, job: str, force: bool = False) -> int | None:
-    """One attempt at the waiting rescoring, for the queue and for the scheduler. It never raises.
+    """One attempt at the waiting rescoring, on the queue. It never raises. job names who runs it, for
+    the log and the email; the scheduler never calls this, it only puts the job on the queue.
 
     Returns how many companies were rescored, 0 when there was nothing to do, and None when the
     attempt failed. There is nothing to do when no request waits (an earlier attempt carried it
@@ -1803,7 +1804,7 @@ async def update_service(request: Request, service_id: str, body: dict[str, Any]
     except Exception as e:
         return failed(request, "update_service", e)
 
-    if rescore:  # when this fails the request stays recorded, and the scheduler rescores
+    if rescore:  # the request is recorded with the change; this only puts the rescore job on the queue
         try:
             await rescore_after(request)
         except Exception as e:
@@ -2655,13 +2656,19 @@ def company_stage_move(request: Request, company_id: str, old: str, new: str, wh
     """
     moved = f"The stage of this company has changed from {old} to {new}, because {why}."
     log_change(request, moved if sure else f"{moved[:-1]}, if no other agreement is still active.", company_id)
-    still = "stage = ?" + (f" AND NOT {STILL_ACTIVE}" if new == "FORMER" else "")
-    entry = "INSERT INTO activity (id, company_id, kind, body, created_by) SELECT ?, id, 'STAGE_CHANGE', ?, ? FROM company WHERE id = ? AND "
+    # A move to CUSTOMER holds for any stage but CUSTOMER, not only the one that was read: a first deal
+    # in the same moment must not leave a company with an active agreement a prospect. The entry
+    # therefore takes the old stage from the row itself.
+    still = f"stage = 'CUSTOMER' AND NOT {STILL_ACTIVE}" if new == "FORMER" else "stage != 'CUSTOMER'"
+    entry = (
+        "INSERT INTO activity (id, company_id, kind, body, created_by)"
+        " SELECT ?, id, 'STAGE_CHANGE', 'The stage of this company has changed from ' || stage || ?, ? FROM company WHERE id = ? AND "
+    )
     change = f"UPDATE company SET stage = ?, updated_at = {NOW} WHERE id = ? AND "
     database = db(request)
     return [
-        database.prepare(entry + still).bind(str(uuid.uuid4()), moved, request.state.identity["id"], company_id, old),
-        database.prepare(change + still).bind(new, company_id, old),
+        database.prepare(entry + still).bind(str(uuid.uuid4()), f" to {new}, because {why}.", request.state.identity["id"], company_id),
+        database.prepare(change + still).bind(new, company_id),
     ]
 
 
@@ -3408,10 +3415,15 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
     return statements, {**output, "dossier": dossier}, f"{len(facts)} facts proposed{ai.skipped_note(output)}"
 
 
+CHECKER_FACTS = frozenset({"uptime_percent"})  # written by the uptime checker; a model's word for them is not used
+
+
 def facts_for_measuring(stored: list[Row], of_run: list[Row]) -> dict[str, str]:
     """The facts a measured question is answered from: the company's stored facts, with the facts of
-    the research run that is being scored laid over them."""
-    return {fact["key"]: fact["value"] for fact in [*stored, *of_run]}
+    the research run that is being scored laid over them. A fact that only the checker measures is
+    taken from the stored facts alone, whatever a research run proposes for it."""
+    found = [fact for fact in of_run if fact["key"] not in CHECKER_FACTS]
+    return {fact["key"]: fact["value"] for fact in [*stored, *found]}
 
 
 async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
@@ -3457,16 +3469,24 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
 
 
 async def fail_run(env: Any, run: Row, message: str) -> None:
-    """Mark the run FAILED, and with it every run that was waiting to score its dossier."""
+    """Mark the run FAILED, and with it every run that was waiting to score its dossier.
+
+    All three statements hold only while the run is still QUEUED or RUNNING, the run's own update
+    last, so a run that finished or was failed a moment ago gets no second entry and loses no
+    waiting run (specs/064-audit3-scheduler-runs/spec.md).
+    """
     database, now = env.DB, now_ms()
     run_log(run["id"], "failed", message)
-    waiting = "UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE input_run_id = ? AND status = 'QUEUED'"
+    open_still = "EXISTS (SELECT 1 FROM ai_run WHERE id = ? AND status IN ('QUEUED', 'RUNNING'))"
+    entry = run_entry(run, f"{run['kind'].capitalize()} run by {run['label']} failed: {message}")
+    marks = ", ".join("?" * len(entry))
+    waiting = f"UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE input_run_id = ? AND status = 'QUEUED' AND {open_still}"
     statements = [
-        database.prepare("UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ? AND status != 'SUCCEEDED'").bind(
+        database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {open_still}").bind(*entry.values(), run["id"]),
+        database.prepare(waiting).bind("The research run it was to score failed", now, run["id"], run["id"]),
+        database.prepare("UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ? AND status IN ('QUEUED', 'RUNNING')").bind(
             message, now, run["id"]
         ),
-        database.prepare(waiting).bind("The research run it was to score failed", now, run["id"]),
-        insert(database, "activity", run_entry(run, f"{run['kind'].capitalize()} run by {run['label']} failed: {message}")),
     ]
     await database.batch(statements)
 
@@ -3476,6 +3496,7 @@ UNREAD_RUN = "The run could not be read from the database and was stopped; see t
 # run was cut off or its message was lost.
 STUCK_RUN_SETTING = "ai.run.stuck_minutes"
 STUCK_RUN_MINUTES = 60
+STUCK_RUN_FLOOR = 20  # above the longest a queue consumer may work
 STUCK_RUN = "The run did not finish and was stopped"
 STUCK_RUNS = (
     "SELECT r.*, m.label, m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
@@ -3516,7 +3537,8 @@ async def stop_stuck_runs(env: Any, settings: dict[str, str]) -> int:
     or RUNNING longer than the setting ai.run.stuck_minutes is marked FAILED, with a log line and a
     timeline entry (fail_run). Returns how many. No run is started again."""
     wanted = settings.get(STUCK_RUN_SETTING, "")
-    age = f"-{int(wanted) if wanted.isdecimal() and int(wanted) > 0 else STUCK_RUN_MINUTES} minutes"
+    # Never under STUCK_RUN_FLOOR: a run may work for some minutes, and one that is stopped while it works is lost.
+    age = f"-{int(wanted) if wanted.isascii() and wanted.isdigit() and len(wanted) <= 9 and int(wanted) >= STUCK_RUN_FLOOR else STUCK_RUN_MINUTES} minutes"
     found = await env.DB.prepare(STUCK_RUNS).bind(age, age).all()
     for run in found["results"]:
         await fail_run(env, run, STUCK_RUN)
@@ -3585,7 +3607,7 @@ async def process_run(env: Any, run_id: str) -> bool:
             "UPDATE ai_run SET status = 'SUCCEEDED', finished_at = ?, dossier = ?, fit_score = ?, need_score = ?,"
             " confidence = ?, recommendation = ?, input_tokens = ?, output_tokens = ?, search_count = ?, model_ms = ?,"
             " model_id_used = COALESCE(?, model_id_used)"
-            " WHERE id = ?"
+            " WHERE id = ? AND status = 'RUNNING'"  # a run the scheduler stopped meanwhile stays stopped
         )
         results = [output.get(key) for key in ("dossier", "fit_score", "need_score", "confidence", "recommendation")]
         searches = output.get("search_count") if isinstance(output.get("search_count"), int) else None
@@ -4444,23 +4466,32 @@ async def end_agreements(env: Any, date: str) -> dict[str, int]:
     counts = {"COMPLETED": 0, "EXPIRED": 0}
     for agreement in found["results"]:
         status = ENDED_STATUS[agreement["renewal_policy"]]
-        counts[status] += 1
         change = describe_change(agreement_label(agreement), {"status": "ACTIVE"}, {"status": status})
         change = f"{change} It ended on {agreement['end_date']}."
         # The record of the change: the Worker log first, then the timeline, in one transaction with the change.
         record = {"event": "carmen_audit", "change": change, "company_id": agreement["company_id"], "by": "scheduler"}
         logger.info(json.dumps(record))
-        # Both hold only while the agreement is still active, so two runs at the same moment end it once.
-        entry = "INSERT INTO activity (id, company_id, kind, body) SELECT ?, ?, 'SYSTEM', ? WHERE EXISTS (SELECT 1 FROM agreement WHERE id = ? AND status = 'ACTIVE')"
-        ending = f"UPDATE agreement SET status = ?, updated_at = {NOW} WHERE id = ? AND status = 'ACTIVE'"
+        # Both hold only while the agreement is still active and still past its end date, so two runs
+        # at the same moment end it once, and a renewal approved in between is left alone.
+        still = "status = 'ACTIVE' AND end_date < ?"
+        entry = f"INSERT INTO activity (id, company_id, kind, body) SELECT ?, ?, 'SYSTEM', ? WHERE EXISTS (SELECT 1 FROM agreement WHERE id = ? AND {still})"
+        ending = f"UPDATE agreement SET status = ?, updated_at = {NOW} WHERE id = ? AND {still} RETURNING id"
         statements += [
-            database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"]),
-            database.prepare(ending).bind(status, agreement["id"]),
+            database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"], date),
+            database.prepare(ending).bind(status, agreement["id"], date),
+            # The last active agreement of a customer ended: the company is a former customer. The two
+            # statements decide that themselves (specs/064-audit3-scheduler-runs/spec.md).
+            *company_stage_move(
+                job_request(env, "scheduler"), agreement["company_id"], "CUSTOMER", "FORMER", "the last active agreement ended", sure=False
+            ),
         ]
-    if statements:
-        await database.batch(statements)
-    for agreement in found["results"]:
-        if ENDED_STATUS[agreement["renewal_policy"]] == "COMPLETED":
+    results: list[Any] = await database.batch(statements) if statements else []
+    # What this run ended, by the rows its updates returned: four statements for each agreement, the update second.
+    ended = [agreement for place, agreement in enumerate(found["results"]) if results[4 * place + 1]["results"]]
+    for agreement in ended:
+        status = ENDED_STATUS[agreement["renewal_policy"]]
+        counts[status] += 1
+        if status == "COMPLETED":
             await queue_proposals(env, agreement["id"])  # logs a failure itself; the agreement stays completed
     return counts
 
