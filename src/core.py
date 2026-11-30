@@ -1,0 +1,740 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Andexor Network, Inc.
+# Author: Ed Jenkins
+
+"""The FastAPI application object, who is calling, and the helpers every part of the API shares:
+database writes and their guards, the change log, and queries that more than one module reads.
+"""
+
+import functools
+import json
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.routing import APIRoute
+from pydantic import BaseModel
+from starlette.exceptions import HTTPException
+
+import access
+import models
+from records import BadBody, LINKS, SHARED_HOSTS, Values, describe_change
+from roles import ADMIN, DELETE, MACHINE_CALLER, PUBLIC, READ, action, allowed
+from scoring import Row
+
+logging.basicConfig(level=logging.INFO)
+
+
+logger = logging.getLogger("carmen")
+
+
+# Who is calling: the app_user row plus "machine". Kept in request.state.identity.
+Identity = dict[str, Any]
+
+
+HEALTH_PATH = "/api/v1/health"
+
+
+ERROR_CODES = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED",
+    409: "CONFLICT",
+    413: "TOO_LARGE",
+}
+
+
+def error(request: Request, status: int) -> JSONResponse:
+    code = ERROR_CODES.get(status, "INTERNAL")
+    return JSONResponse({"ok": False, "error": code, "request_id": request.state.request_id}, status_code=status)
+
+
+def log_error(request: Request, step: str, e: Exception) -> None:
+    logger.error(
+        json.dumps(
+            {
+                "event": "carmen_error",
+                "step": step,
+                "error": type(e).__name__,
+                "description": str(e),
+                "line": e.__traceback__.tb_lineno if e.__traceback__ else None,
+                "request_id": request.state.request_id,
+            }
+        )
+    )
+
+
+def env_var(env: Any, name: str) -> str | None:
+    """A Worker variable, or None when it is not set."""
+    value: Any = getattr(env, name, None)
+    return value if isinstance(value, str) and value else None
+
+
+async def authorize(request: Request) -> None:
+    """Refuse the request unless the route's declared action is allowed for the caller's role."""
+    needed = getattr(request.scope.get("endpoint"), "action", None)
+    if needed == PUBLIC:
+        return
+    identity: Identity | None = getattr(request.state, "identity", None)
+    if needed is None or identity is None or not allowed(identity.get("role"), needed):
+        raise HTTPException(403)
+
+
+# ---- The contract --------------------------------------------------------------------------------
+
+# The OpenAPI 3.1 specification that FastAPI generates from the routes below is the API's contract.
+# It and the Swagger UI are served like every other route: behind Cloudflare Access, with an action.
+# See specs/031-openapi/spec.md.
+
+# The name and the version in pyproject.toml, which is not packaged with the Worker. A unit test compares them.
+APP_NAME = "andexor-carmen-api"
+
+
+APP_VERSION = "1.0.0"
+
+
+OPENAPI_PATH = "/api/openapi.json"
+
+
+DOCS_PATH = "/api/docs"
+
+
+ACCESS_SCHEME = "cloudflareAccess"
+
+
+class ErrorBody(BaseModel):
+    """What every refusal and failure answers."""
+
+    ok: bool
+    error: str
+    request_id: str
+
+
+class HealthBody(models.Row):
+    ok: bool
+
+
+class IdentityBody(models.Row):
+    """The caller: the user's row, or a machine caller, which has no row."""
+
+    id: str | None
+    email: str | None
+    display_name: str | None
+    role: str
+    active: int
+    created_at: str | None
+    machine: bool
+
+
+def describe(schema: dict[str, Any], routes: list[Any]) -> None:
+    """Make the generated specification say what the app does: the action each route needs, the
+    errors it really answers, and that Cloudflare Access stands in front of all but the health check."""
+    refusal = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}}
+    found: dict[str, Any] = {}
+    reasons = {"400": "The request is not valid", "401": "No valid Cloudflare Access token", "403": "The caller's role may not do this", "404": "No such record"}
+    for route in routes:
+        if not isinstance(route, APIRoute) or not route.include_in_schema:
+            continue
+        needed = str(getattr(route.endpoint, "action", ""))
+        for method in route.methods or ():
+            operation: dict[str, Any] | None = schema["paths"].get(route.path, {}).get(method.lower())
+            if operation is None:
+                continue
+            operation["tags"] = [route.path.removeprefix("/api/v1/").split("/")[0]]
+            operation["x-carmen-action"] = needed
+            body: type[BaseModel] | None = getattr(route.endpoint, "body_model", None)
+            if body is not None:
+                # The handler reads the body as a free object and checks it itself; the declared model says what it takes.
+                described: dict[str, Any] = body.model_json_schema(ref_template="#/components/schemas/{model}")
+                found.update(described.pop("$defs", {}))
+                found[body.__name__] = described
+                operation["requestBody"]["content"]["application/json"]["schema"] = {"$ref": f"#/components/schemas/{body.__name__}"}
+            operation["description"] = (operation.get("description", "") + f"\n\nNeeds the action {needed}.").strip()
+            # A request that fails validation is answered 400 with the error body, never FastAPI's 422.
+            invalid = operation["responses"].pop("422", None) is not None or "requestBody" in operation
+            if needed == PUBLIC:
+                operation["security"] = []
+                continue
+            wanted = ["401", "403"] + (["400"] if invalid else []) + (["404"] if "{" in route.path else [])
+            for status in sorted(wanted):
+                operation["responses"][status] = {"description": reasons[status], **refusal}
+    components: dict[str, Any] = schema.setdefault("components", {})
+    schemas: dict[str, Any] = components.setdefault("schemas", {})
+    for unused in ("HTTPValidationError", "ValidationError"):
+        schemas.pop(unused, None)
+    schemas.update(found)
+    schemas["ErrorBody"] = ErrorBody.model_json_schema()
+    about = "The cookie that Cloudflare Access sets after sign-in. A service sends a service token instead."
+    components["securitySchemes"] = {ACCESS_SCHEME: {"type": "apiKey", "in": "cookie", "name": "CF_Authorization", "description": about}}
+    schema["security"] = [{ACCESS_SCHEME: []}]
+
+
+@action(READ)
+async def openapi_document(request: Request) -> JSONResponse:
+    return JSONResponse(request.app.openapi())
+
+
+@action(READ)
+async def swagger_ui(request: Request) -> HTMLResponse:
+    # No favicon is fetched from another site.
+    return get_swagger_ui_html(openapi_url=request.app.openapi_url, title=f"{request.app.title}: Swagger UI", swagger_favicon_url="data:,")
+
+
+class Api(FastAPI):
+    def setup(self) -> None:
+        """FastAPI adds the specification and the Swagger UI as plain routes, which skip the app's
+        dependencies and so would skip authorize. Here they are routes like the others, with an action."""
+        if self.openapi_url:
+            self.add_api_route(self.openapi_url, openapi_document, include_in_schema=False)
+            if self.docs_url:
+                self.add_api_route(self.docs_url, swagger_ui, include_in_schema=False, response_class=HTMLResponse)
+
+    def openapi(self) -> dict[str, Any]:
+        if self.openapi_schema is None:
+            describe(super().openapi(), self.routes)
+        return cast(dict[str, Any], self.openapi_schema)
+
+
+# The same paths in every environment: only /api/* reaches the Worker. ReDoc is not served.
+app = Api(
+    title=APP_NAME,
+    version=APP_VERSION,
+    description="The Carmen API. Every path but the health check is behind Cloudflare Access, and each needs an action that the caller's role allows.",
+    dependencies=[Depends(authorize)],
+    openapi_url=OPENAPI_PATH,
+    docs_url=DOCS_PATH,
+    redoc_url=None,
+)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+    return error(request, exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # A query parameter of the wrong type, or a body that is not a JSON object.
+    return error(request, 400)
+
+
+async def resolve_identity(request: Request) -> tuple[Identity | None, JSONResponse | None]:
+    """Return (identity, None), or (None, error response)."""
+    env: Any = request.scope["env"]
+
+    # Local runs only: act as the person named in .dev.vars. Never set in wrangler.jsonc (a test checks).
+    # Cloudflare adds Cf-Ray to every request it carries, and a local run has none.
+    email: str | None = None
+    try:
+        if "cf-ray" not in request.headers:
+            email = env_var(env, "DEV_USER_EMAIL")
+    except Exception as e:
+        log_error(request, "read_dev_user", e)
+        return None, error(request, 500)
+
+    if email is None:
+        try:
+            claims = await access.verify(
+                request.headers.get("cf-access-jwt-assertion"),
+                env.ACCESS_TEAM_DOMAIN,
+                env.ACCESS_AUD,
+                time.time(),
+            )
+        except access.AccessError as e:
+            log_error(request, "verify_token", e)
+            return None, error(request, 401)
+        except Exception as e:
+            log_error(request, "verify_token", e)
+            return None, error(request, 500)
+
+        email = claims.get("email")
+        if not email:
+            # A service token: a machine caller. It never gets an app_user row. In every environment it
+            # may call the machine methods and nothing else. The preview's test token is the one
+            # exception: it acts as ADMIN, so that the smoke test can call every endpoint.
+            if not claims.get("common_name"):
+                return None, error(request, 403)
+            try:
+                is_admin = env_var(env, "SERVICE_TOKENS_ARE_ADMIN") == "true"
+            except Exception as e:
+                log_error(request, "read_service_token_rule", e)
+                return None, error(request, 500)
+            return {
+                "id": None,
+                "email": None,
+                "display_name": None,
+                "role": ADMIN if is_admin else MACHINE_CALLER,
+                "active": 1,
+                "created_at": None,
+                "machine": True,
+            }, None
+
+    # A person. The role is read on every request and is whatever the database says.
+    email = email.lower()
+    select = "SELECT id, email, display_name, role, active, created_at FROM app_user WHERE email = ?"
+    try:
+        row = await env.DB.prepare(select).bind(email).first()
+        if not row:
+            # First sign-in. No role is supplied: the database defaults and triggers decide it.
+            insert = "INSERT INTO app_user (id, email) VALUES (?, ?) ON CONFLICT(email) DO NOTHING"
+            await env.DB.prepare(insert).bind(str(uuid.uuid4()), email).run()
+            row = await env.DB.prepare(select).bind(email).first()
+        user: Identity = dict(row)  # the Workers runtime returns a row as a dict, and no row as nothing
+    except Exception as e:
+        log_error(request, "load_user", e)
+        return None, error(request, 500)
+
+    if not user["active"]:
+        return None, error(request, 403)
+    return {**user, "machine": False}, None
+
+
+CORS_METHODS = "GET, POST, PUT, PATCH, DELETE"
+
+
+def cors_headers(origin: str | None, allowed: str | None) -> dict[str, str]:
+    """Headers that let a page at an allowed origin read the response. Any other origin gets none.
+
+    allowed is the ALLOWED_ORIGINS variable: exact origins separated by commas. There is no wildcard.
+    """
+    if not origin or origin not in [item.strip() for item in (allowed or "").split(",")]:
+        return {}
+    # Credentials are allowed because the page must send its Cloudflare Access cookie.
+    return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true"}
+
+
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")  # they change nothing: every GET route needs READ or is public
+
+
+def foreign_origin(request: Request, allowed_here: bool) -> bool:
+    """Whether a request that can change something was sent by a page of another site. A browser names
+    that page in Origin, and sends the Access cookie with it, so the cookie alone proves nothing. A
+    request with no Origin is not from a page: a script or another service. allowed_here: the origin
+    is in ALLOWED_ORIGINS."""
+    origin = request.headers.get("origin")
+    if request.method in SAFE_METHODS or origin is None or allowed_here:
+        return False
+    return origin not in (f"https://{request.url.netloc}", f"{request.url.scheme}://{request.url.netloc}")
+
+
+@app.middleware("http")
+async def identify(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    request.state.request_id = request.headers.get("cf-ray") or str(uuid.uuid4())
+    cors: dict[str, str] = {}
+    try:
+        cors = cors_headers(request.headers.get("origin"), env_var(request.scope["env"], "ALLOWED_ORIGINS"))
+    except Exception as e:
+        log_error(request, "read_allowed_origins", e)
+
+    response: Response | None = None
+    if cors and request.method == "OPTIONS" and "access-control-request-method" in request.headers:
+        # A preflight. A browser sends it with no credentials, so it is answered before identity.
+        response = Response(status_code=204)
+        response.headers["Access-Control-Allow-Methods"] = CORS_METHODS
+        response.headers["Access-Control-Max-Age"] = "86400"
+        wanted = request.headers.get("access-control-request-headers")
+        if wanted:
+            response.headers["Access-Control-Allow-Headers"] = wanted
+    elif foreign_origin(request, bool(cors)):
+        record = {"event": "carmen_foreign_origin", "origin": str(request.headers.get("origin"))[:200], "method": request.method}
+        logger.warning(json.dumps({**record, "path": request.url.path[:200], "request_id": request.state.request_id}))
+        response = error(request, 403)
+    elif request.url.path != HEALTH_PATH:
+        request.state.identity, response = await resolve_identity(request)
+    if response is None:
+        response = await call_next(request)
+    response.headers.update(cors)
+    response.headers["Vary"] = "Origin"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
+@app.get(HEALTH_PATH, response_model=HealthBody)
+@action(PUBLIC)
+async def health() -> dict[str, bool]:
+    # Liveness only: touches no dependency.
+    return {"ok": True}
+
+
+@app.get("/api/v1/me", response_model=IdentityBody)
+@action(READ)
+async def me(request: Request) -> Identity:
+    return request.state.identity
+
+
+# ---- Data access helpers -------------------------------------------------------------------------
+
+NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+
+
+def db(request: Request) -> Any:
+    return request.scope["env"].DB
+
+
+def db_status(e: Exception) -> int:
+    """The status for a failed write. The database's constraints and triggers are the last line of defense."""
+    text = str(e)
+    if isinstance(e, BadBody):
+        return 400
+    if "UNIQUE constraint failed" in text:
+        return 409
+    if "constraint failed" in text or "SRT violation" in text or "task link outside" in text:
+        return 400
+    return 500
+
+
+# An edit is written only while every field it changes still holds the value the edit read
+# (specs/060-true-old-value/spec.md). edit_guard is the statement that holds that: it fails with an
+# integer overflow when a value has changed, and a failed statement undoes its whole batch. failed
+# then raises RecordMoved, and reread runs the handler again, from its read, at most EDIT_TRIES times.
+EDIT_TRIES = 3
+
+
+MOVED = "integer overflow"  # what the database says when edit_guard fails; measured on the preview
+
+
+class RecordMoved(Exception):
+    """A record changed between an edit's read and its write."""
+
+
+def edit_guard(database: Any, table: str, row_id: str, before: Row, after: Values) -> Any:
+    """A statement that fails unless the record is still there and each column in after still holds
+    its value in before. A value that is a list is no column (the services of a deal), and is left
+    out. A record deleted in between fails it too, so the second read answers 404 and no entry is
+    written for an edit that did not happen."""
+    columns = [column for column in after if column in before and not isinstance(before[column], (list, dict))]
+    same = "".join(f" AND {column} IS ?" for column in columns)
+    sql = f"SELECT CASE WHEN EXISTS (SELECT 1 FROM {table} WHERE id = ?{same}) THEN 1 ELSE abs(-9223372036854775808) END"
+    return database.prepare(sql).bind(row_id, *(before[column] for column in columns))
+
+
+def still_proposed(database: Any, fact_ids: list[str]) -> Any:
+    """A statement that fails, like edit_guard, unless every one of these facts of a run is still
+    PROPOSED: two decisions at the same moment then store an accepted fact once."""
+    # The ids are one JSON value: a statement takes at most 100 bound values, and a run may propose more facts.
+    sql = (
+        "SELECT CASE WHEN (SELECT COUNT(*) FROM ai_run_fact WHERE id IN (SELECT value FROM json_each(?))"
+        " AND decision = 'PROPOSED') = ? THEN 1 ELSE abs(-9223372036854775808) END"
+    )
+    return database.prepare(sql).bind(json.dumps(fact_ids), len(fact_ids))
+
+
+def reread(handler: Callable[..., Awaitable[Response]]) -> Callable[..., Awaitable[Response]]:
+    """Run an edit again, from its read, when the record changed between its read and its write, so
+    that its change log entry names the value it really replaced. The later edit still wins."""
+
+    @functools.wraps(handler)
+    async def again(*args: Any, **kwargs: Any) -> Response:
+        request: Request = kwargs["request"] if "request" in kwargs else args[0]
+        for attempt in range(EDIT_TRIES):
+            try:
+                return await handler(*args, **kwargs)
+            except RecordMoved:
+                # The audit line written before this try names an old value that was already replaced.
+                record = {"event": "carmen_edit_again", "try": attempt + 1, "request_id": request.state.request_id}
+                logger.info(json.dumps(record))
+        return error(request, 409)
+
+    return again
+
+
+def failed(request: Request, step: str, e: Exception) -> JSONResponse:
+    if MOVED in str(e):
+        raise RecordMoved(step) from e
+    log_error(request, step, e)
+    return error(request, db_status(e))
+
+
+def insert(database: Any, table: str, values: Values) -> Any:
+    """An INSERT statement. A None value is left out, so the column takes its default."""
+    given = {column: value for column, value in values.items() if value is not None}
+    marks = ", ".join("?" * len(given))
+    sql = f"INSERT INTO {table} ({', '.join(given)}) VALUES ({marks}) RETURNING *"
+    return database.prepare(sql).bind(*given.values())
+
+
+def update(database: Any, table: str, values: Values, row_id: str, stamp: bool = True) -> Any:
+    """An UPDATE statement for one row. It also sets updated_at, unless the table has none (stamp=False)."""
+    sets = ", ".join(f"{column} = ?" for column in values) + (f", updated_at = {NOW}" if stamp else "")
+    sql = f"UPDATE {table} SET {sets} WHERE id = ? RETURNING *"
+    return database.prepare(sql).bind(*values.values(), row_id)
+
+
+async def unknown_code(database: Any, values: Values, codes: dict[str, str]) -> str | None:
+    """The first column whose value is not an active code of its domain, or None."""
+    for column, domain in codes.items():
+        if values.get(column) is not None:
+            sql = "SELECT 1 AS found FROM srt WHERE domain = ? AND code = ? AND active = 1"
+            if not await database.prepare(sql).bind(domain, values[column]).first():
+                return column
+    return None
+
+
+def page(result: Any, limit: int, cursor: int) -> JSONResponse:
+    """One page of a list that was read with LIMIT limit + 1 OFFSET cursor."""
+    # shortcut: the cursor is a row offset, so a row added between pages can repeat one; use a keyset when lists grow large
+    rows: list[Any] = result["results"]
+    next_cursor = str(cursor + limit) if len(rows) > limit else None
+    return JSONResponse({"items": rows[:limit], "next_cursor": next_cursor})
+
+
+def takes_over(request: Request, changed: Values, owner_id: object) -> bool:
+    """Whether an edit changes the owner of a record that the caller may not delete. Refused: a
+    MEMBER who made themselves the owner could then delete what is not theirs."""
+    return "owner_id" in changed and not may_delete(request, owner_id)
+
+
+def may_delete(request: Request, owner_id: object) -> bool:
+    """True for a role that may delete anything, and for the caller's own record (a note they logged, a task they own)."""
+    identity: Identity = request.state.identity
+    return allowed(identity.get("role"), DELETE) or (owner_id is not None and owner_id == identity.get("id"))
+
+
+async def duplicate(request: Request, condition: str, value: str | None) -> JSONResponse:
+    """409 with the id of the unarchived company that already holds the domain."""
+    company_id: str | None = None
+    try:
+        sql = f"SELECT id FROM company WHERE archived_at IS NULL AND {condition}"
+        row = await db(request).prepare(sql).bind(value).first()
+        company_id = row["id"] if row else None
+    except Exception as e:
+        log_error(request, "find_duplicate", e)
+    return JSONResponse(
+        {"ok": False, "error": "CONFLICT", "request_id": request.state.request_id, "company_id": company_id},
+        status_code=409,
+    )
+
+
+# ---- What more than one module reads or writes ----------------------------------------------
+
+async def shared_hosts(database: Any) -> str:
+    """The setting company.shared_hosts: the sites whose pages do not say which business they are, so
+    that they give a company no domain. The fallback when it is missing or cannot be read: a write
+    does not fail because of this setting."""
+    try:
+        row = await database.prepare("SELECT value FROM setting WHERE key = 'company.shared_hosts'").first()
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_setting_error", "step": "read_shared_hosts", "error": type(e).__name__}))
+        return SHARED_HOSTS
+    return str(row["value"]) if row else SHARED_HOSTS
+
+
+def company_label(company: Row) -> str:
+    return f"the company {company['name'] or company['domain'] or company['id']}"
+
+
+def utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# Fit first, then each service in catalog order.
+RUBRIC_FROM = "FROM rubric_criterion c LEFT JOIN service s ON s.id = c.service_id"
+
+
+RUBRIC_ORDER = "ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"
+
+
+FACT_COLUMNS = "id, company_id, key, value, source, source_detail, notes, ai_run_id, observed_at, created_at"
+
+
+NEWEST_FACT = "observed_at DESC, created_at DESC, id"
+
+
+# The company's latest fact for each key.
+LATEST_FACTS = (
+    "SELECT key, value FROM (SELECT key, value, ROW_NUMBER() OVER (PARTITION BY key ORDER BY"
+    f" {NEWEST_FACT}) AS place FROM enrichment_fact WHERE company_id = ?) WHERE place = 1 ORDER BY key"
+)
+
+
+def log_change(request: Request, change: str, company_id: str | None, detail: Values | None = None) -> None:
+    """Write a change to the Worker log. Called before the change, and its timeline entry, are sent to the database.
+
+    detail holds the stored values as they are (ids, cents), which the sentence shows in words.
+    """
+    record = {
+        "event": "carmen_audit",
+        "change": change,
+        "company_id": company_id,
+        "by": request.state.identity["id"],
+        "request_id": request.state.request_id,
+        **(detail or {}),
+    }
+    logger.info(json.dumps(record, default=str))
+
+
+def answer_subject(prompts: dict[str, str], model: str | None = None) -> Callable[[str], str]:
+    """The start of the sentence for a changed answer: it names the question, and the run that replaced
+    the answer. Answers are kept by the question's id, so two questions with one wording stay two."""
+
+    def start(criterion_id: str) -> str:
+        prompt = prompts.get(criterion_id, criterion_id)
+        return f'With the run by {model}, the answer to "{prompt}"' if model else f'The answer to "{prompt}"'
+
+    return start
+
+
+def held(row: Row, fields: dict[str, type]) -> Row:
+    """What a record holds, for the record of its deletion: its writable columns that have a value."""
+    return {column: row[column] for column in fields if row.get(column) is not None}
+
+
+async def link_names(request: Request, before: Values, after: Values | None) -> dict[str, str]:
+    """The names of the records that a change points to, by id, so a sentence shows a name and not an id.
+
+    One read, and only when a link is part of the change. It never raises: a name that cannot be
+    read is shown as a record with no name, and the ids are in the Worker log.
+    """
+    wanted: dict[tuple[str, str], set[str]] = {}
+    for column in after if after is not None else before:
+        if column in LINKS:
+            for values in (before.get(column), (after or {}).get(column)):
+                ids = cast(list[Any], values) if isinstance(values, list) else [values]
+                wanted.setdefault(LINKS[column], set()).update(str(one) for one in ids if one)
+    wanted = {link: ids for link, ids in wanted.items() if ids}
+    if not wanted:
+        return {}
+    database = db(request)
+    try:
+        statements = [
+            database.prepare(f"SELECT id, {name} AS name FROM {table} WHERE id IN ({', '.join('?' * len(ids))})").bind(*ids)
+            for (table, name), ids in wanted.items()
+        ]
+        results = await database.batch(statements)
+        return {row["id"]: row["name"] for result in results for row in result["results"] if row["name"]}
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_step_failed", "step": "read_link_names", "error": str(e)}))
+        return {}
+
+
+async def audit(
+    request: Request,
+    what: str,
+    company_id: str | None,
+    before: Row,
+    after: Values | None,
+    subject: Callable[[str], str] | None = None,
+    guard: tuple[str, str] | None = None,
+) -> list[Any]:
+    """Record an edit (after is the new values) or a delete (after is None) before it is carried out.
+
+    guard names the table and the id of the record. The statements then start with edit_guard, so
+    the entry and the change are written only while the old values are still the ones this entry
+    names (for a delete: while the record is still there); the handler carries reread.
+
+    The order is fixed: first a line in the Worker log, written here and now; then the timeline entry
+    and the change itself, sent together. This returns the statement that adds the permanent SYSTEM
+    entry, plain sentences that hold the old values (specs/050-plain-change-entries/spec.md), to the
+    company's timeline. The caller puts that statement first in the same transaction as the change,
+    so the change cannot happen without its record.
+
+    The result is a list of statements. It is empty when there is no company (a service, a rubric
+    question, a task with no company): the timeline belongs to a company, so the Worker log is the
+    only record of such a change.
+    """
+    body = describe_change(what, before, after, await link_names(request, before, after), subject)
+    old = before if after is None else {column: before.get(column) for column in after}
+    log_change(request, body, company_id, {"before": old, "after": after})
+    if company_id is None:
+        return []
+    entry = {
+        "id": str(uuid.uuid4()),
+        "company_id": company_id,
+        "kind": "SYSTEM",
+        "body": body,
+        "created_by": request.state.identity["id"],
+    }
+    # For a delete the guard only holds that the record is still there: a second delete writes no second entry.
+    held_still = [edit_guard(db(request), guard[0], guard[1], before, after or {})] if guard else []
+    return [*held_still, insert(db(request), "activity", entry)]
+
+
+# The date an agreement enters its renewal window: its own notice days before its end, or the default.
+NOTICE_DATE = "date(a.end_date, '-' || COALESCE(a.renewal_notice_days, ?) || ' days')"
+
+
+TODAY_TASKS = (
+    "SELECT t.*, c.name AS company_name FROM task t LEFT JOIN company c ON c.id = t.company_id"
+    " WHERE t.status = 'OPEN' AND t.due_date {} ? ORDER BY t.due_date, t.created_at, t.id LIMIT ?"
+)
+
+
+TODAY_LEADS = "SELECT * FROM company WHERE stage = 'LEAD' AND archived_at IS NULL AND {} LIMIT ?"
+
+
+TODAY_UNSCORED = TODAY_LEADS.format("fit_score IS NULL AND need_score IS NULL ORDER BY created_at DESC, id")
+
+
+# Binds: the default notice days twice, today's date, and the limit.
+TODAY_RENEWING = (
+    f"SELECT a.*, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
+    " JOIN company c ON c.id = a.company_id WHERE a.status = 'ACTIVE' AND a.end_date IS NOT NULL"
+    f" AND {NOTICE_DATE} <= ? ORDER BY a.end_date, a.id LIMIT ?"
+)
+
+
+def agreement_label(agreement: Row) -> str:
+    return f"the agreement {agreement['title'] or agreement['type']}"
+
+
+STILL_ACTIVE = "EXISTS (SELECT 1 FROM agreement WHERE company_id = company.id AND status = 'ACTIVE')"
+
+
+def company_stage_move(request: Request, company_id: str, old: str, new: str, why: str, sure: bool = True) -> list[Any]:
+    """The statements for a stage change that follows from a fact: the Worker log first, then the timeline.
+
+    The change is decided where it is written (specs/057-audit2-remaining/spec.md): both statements
+    apply only while the company still has the stage old, and a move to FORMER only while no
+    agreement is active. They go after the agreement's own write in the same batch, so two people
+    who end or start agreements at the same moment leave the right stage and one entry. sure is
+    false when the read before the batch saw another active agreement: the move happens only if
+    that one ended too, and the log line says so.
+    """
+    moved = f"The stage of this company has changed from {old} to {new}, because {why}."
+    unsure = "if no other agreement is still active" if new == "FORMER" else "unless it is a customer already"
+    log_change(request, moved if sure else f"{moved[:-1]}, {unsure}.", company_id)
+    # A move to CUSTOMER holds for any stage but CUSTOMER, not only the one that was read: a first deal
+    # in the same moment must not leave a company with an active agreement a prospect. The entry
+    # therefore takes the old stage from the row itself.
+    still = f"stage = 'CUSTOMER' AND NOT {STILL_ACTIVE}" if new == "FORMER" else "stage != 'CUSTOMER'"
+    entry = (
+        "INSERT INTO activity (id, company_id, kind, body, created_by)"
+        " SELECT ?, id, 'STAGE_CHANGE', 'The stage of this company has changed from ' || stage || ?, ? FROM company WHERE id = ? AND "
+    )
+    change = f"UPDATE company SET stage = ?, updated_at = {NOW} WHERE id = ? AND "
+    database = db(request)
+    return [
+        database.prepare(entry + still).bind(str(uuid.uuid4()), f" to {new}, because {why}.", request.state.identity["id"], company_id),
+        database.prepare(change + still).bind(new, company_id),
+    ]
+
+
+# The file is an object in the private R2 bucket DOCS, at <company_id>/<document_id>. The row holds
+# its name, type, size, and checksum. The object is written first, then the row; the row is deleted
+# first, then the object.
+
+
+def bucket(request: Request) -> Any:
+    return request.scope["env"].DOCS
+
+
+class StepFailed(Exception):
+    """A database step of a machine method failed. The door that was used logs it and answers."""
+
+    def __init__(self, step: str, cause: Exception) -> None:
+        super().__init__(step)
+        self.step, self.cause = step, cause
+
+
+def job_request(env: Any, name: str) -> Request:
+    """A request for a job that has none, so the job can use the code a person's request uses. It has
+    no caller: the record of a change says the job's name where a request has its id."""
+    return Request({"type": "http", "env": env, "state": {"identity": {"id": None, "machine": True}, "request_id": name}})

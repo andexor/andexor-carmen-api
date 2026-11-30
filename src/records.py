@@ -116,6 +116,10 @@ MODEL_FIELDS: dict[str, type] = {
 }
 RUN_FIELDS: dict[str, type] = {"user_rating": int, "user_note": str}
 
+# Fact sources that only Carmen's own importer and uptime checker write. Undo of an import does not
+# count such a fact as work on the company, so a service that names one is stored as API.
+RESERVED_SOURCES = ("CSV", "UPTIME_CHECK")
+
 # Timeline kinds that only the API writes. An entry of one of these kinds is permanent.
 AUTOMATIC_KINDS = ("STAGE_CHANGE", "SCORE_CHANGE", "SYSTEM")
 
@@ -418,6 +422,11 @@ def fill(template: str, values: dict[str, str]) -> str:
     return re.sub(r"\{\{(\w+)\}\}", lambda found: values[found[1]], template)
 
 
+# Every column renewal_problem reads. An edit of one of them holds all of them in its write
+# (specs/071-audit-quality-fixes/spec.md); a unit test compares this list with what is read.
+RENEWAL_COLUMNS = ("status", "renewal_policy", "end_basis", "end_basis_reason", "end_date", "term_months")
+
+
 def renewal_problem(agreement: Values) -> str | None:
     """Why the agreement may not be active as it stands, or None. See specs/024-renewal-policy/spec.md.
 
@@ -456,6 +465,13 @@ def add_months(day: str, months: int, keep: int | None = None) -> str:
 # here holds any text; a new setting comes with a migration, and its rule is added with it.
 
 DAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+
+
+def whole_setting(value: object, fallback: int, least: int = 0) -> int:
+    """A setting that is a whole number: the stored value, or the fallback when it is missing, is not
+    plain digits (nine at most, as setting_problem allows), or is under least."""
+    text = str(value) if value is not None else ""
+    return int(text) if _whole(text, least) else fallback
 
 
 def _whole(text: str, low: int, high: int | None = None) -> bool:
@@ -546,7 +562,7 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _whole(text, 1, 100), "a whole number from 1 to 100"  # each site is a request of one run of the scheduler
     elif key == "ai.research.max_searches":
         ok, wanted = _whole(text, 1, 20), "a whole number from 1 to 20"  # each search is billed
-    elif key == "ai.run.stuck_minutes":
+    elif key in ("ai.run.stuck_minutes", "import.stuck_minutes"):
         ok, wanted = _whole(text, 20), "a whole number of minutes, at least 20"  # a run that is stopped while it works is lost
     elif key in ("document.max_size_bytes", "import.max_rows", "ai.research.max_pages", "proposal.max_tries") or key.startswith("uptime."):
         ok, wanted = _whole(text, 1), "a whole number of at least 1"

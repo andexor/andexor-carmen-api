@@ -1,0 +1,314 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Andexor Network, Inc.
+# Author: Ed Jenkins
+
+"""The scheduler: expiry, renewal alerts, the digest, and the other hourly steps.
+See specs/015-scheduler-and-notifications/spec.md.
+"""
+
+import json
+import uuid
+from datetime import datetime, timedelta
+from typing import Any
+
+from fastapi import Query, Request
+from fastapi.responses import JSONResponse
+
+import contract
+import models
+import notify
+from contract import Page
+from core import (
+    NOTICE_DATE,
+    NOW,
+    TODAY_RENEWING,
+    TODAY_TASKS,
+    TODAY_UNSCORED,
+    agreement_label,
+    app,
+    company_stage_move,
+    db,
+    failed,
+    job_request,
+    logger,
+    page,
+)
+from csv_import import IMPORT_STUCK_SETTING, stop_stuck_imports
+from outbox import notification, scheduler_log
+from proposals import queue_proposals
+from records import describe_change, local_date, whole_setting
+from roles import MANAGE, READ, action
+from runs import STUCK_RUN_SETTING, stop_stuck_runs
+from scores import RESCORE, RESCORE_ATTEMPTS, RESCORE_AUTO, RESCORE_FAILURES, queue_rescore, rescore_due
+from scoring import Row
+from uptime import uptime_checks
+
+# ---- Scheduler and notifications -----------------------------------------------------------------
+
+# Run every hour by the Cron Trigger (src/worker.py), with no request and no caller: env is used
+# directly, and nothing here may raise. See specs/015-scheduler-and-notifications/spec.md.
+
+DIGEST_ROWS = 50  # the most rows of one list in a digest, and the most alerts of one run
+
+
+# An alert made up to a day before the notice date counts: the stored moment is UTC, the date is local.
+# It counts only for the end date it was made for, which its subject ends with (the template
+# renewal.txt): after an approved renewal the new term gets its own alert, also when its notice date
+# lies before the day the earlier alert was made.
+ALERTS_DUE = (
+    f"SELECT a.*, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
+    " JOIN company c ON c.id = a.company_id WHERE a.status = 'ACTIVE' AND a.end_date >= ?"
+    f" AND {NOTICE_DATE} <= ? AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.kind = 'RENEWAL_ALERT'"
+    f" AND n.agreement_id = a.id AND n.created_at >= date({NOTICE_DATE}, '-1 day') AND n.subject LIKE '%ends ' || a.end_date)"
+    " ORDER BY a.end_date, a.id LIMIT ?"
+)
+
+
+# A message that failed, or that was recorded more than an hour ago and never got its result: the
+# run was cut off between the record and the send, or after the send. Each one is named in one
+# delivered digest, the first made after it: the list starts an hour before the last delivered one.
+STAMP = "'%Y-%m-%dT%H:%M:%SZ'"
+
+
+UNSENT = (
+    "SELECT kind, subject, status, created_at FROM notification WHERE status IN ('QUEUED', 'FAILED')"
+    f" AND created_at <= strftime({STAMP}, 'now', '-1 hour') AND created_at > coalesce((SELECT strftime({STAMP}, max(created_at), '-1 hour')"
+    " FROM notification WHERE kind = 'DAILY_DIGEST' AND status IN ('SENT', 'STUBBED')), '') ORDER BY created_at, id LIMIT ?"
+)
+
+
+# What an active agreement becomes after its end date, by its renewal policy. One that renews
+# automatically has no end date, so it is not here.
+ENDED_STATUS = {"ONE_TIME": "COMPLETED", "APPROVAL": "EXPIRED"}
+
+
+# In an alert and its task: what the alert is about, and what will happen at the end date.
+ALERT_WORDS = {
+    "ONE_TIME": ("Ending", "It is a one-time agreement: after that date it is marked completed."),
+    "APPROVAL": ("Renewal", "Its renewal needs approval: without it, the agreement expires after that date."),
+}
+
+
+async def end_agreements(env: Any, date: str) -> dict[str, int]:
+    """An active agreement past its end date becomes what its renewal policy says: COMPLETED or EXPIRED.
+    Returns how many of each. A completed one gets its proposals job (specs/025-service-proposals/spec.md)."""
+    database = env.DB
+    sql = "SELECT * FROM agreement WHERE status = 'ACTIVE' AND end_date < ? AND renewal_policy IN ('ONE_TIME', 'APPROVAL') LIMIT ?"
+    found = await database.prepare(sql).bind(date, DIGEST_ROWS).all()
+    statements: list[Any] = []
+    places: list[int] = []
+    counts = {"COMPLETED": 0, "EXPIRED": 0}
+    for agreement in found["results"]:
+        status = ENDED_STATUS[agreement["renewal_policy"]]
+        change = describe_change(agreement_label(agreement), {"status": "ACTIVE"}, {"status": status})
+        change = f"{change} It ended on {agreement['end_date']}."
+        # The record of the change: the Worker log first, then the timeline, in one transaction with the change.
+        record = {"event": "carmen_audit", "change": change, "company_id": agreement["company_id"], "by": "scheduler"}
+        logger.info(json.dumps(record))
+        # Both hold only while the agreement is still active and still past its end date, so two runs
+        # at the same moment end it once, and a renewal approved in between is left alone.
+        # The status it becomes comes from the policy, and the sentence names the end date: both as read.
+        still = "status = 'ACTIVE' AND end_date < ? AND end_date = ? AND renewal_policy = ?"
+        read = (date, agreement["end_date"], agreement["renewal_policy"])
+        entry = f"INSERT INTO activity (id, company_id, kind, body) SELECT ?, ?, 'SYSTEM', ? WHERE EXISTS (SELECT 1 FROM agreement WHERE id = ? AND {still})"
+        ending = f"UPDATE agreement SET status = ?, updated_at = {NOW} WHERE id = ? AND {still} RETURNING id"
+        own = [
+            database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"], *read),
+            database.prepare(ending).bind(status, agreement["id"], *read),
+            # The last active agreement of a customer ended: the company is a former customer. The two
+            # statements decide that themselves (specs/064-audit3-scheduler-runs/spec.md).
+            *company_stage_move(
+                job_request(env, "scheduler"), agreement["company_id"], "CUSTOMER", "FORMER", "the last active agreement ended", sure=False
+            ),
+        ]
+        places.append(len(statements) + 1)  # the update is the second statement of each agreement
+        statements += own
+    results: list[Any] = await database.batch(statements) if statements else []
+    # What this run ended, by the rows its updates returned.
+    ended = [agreement for place, agreement in zip(places, found["results"]) if results[place]["results"]]
+    for agreement in ended:
+        status = ENDED_STATUS[agreement["renewal_policy"]]
+        counts[status] += 1
+        if status == "COMPLETED":
+            await queue_proposals(env, agreement["id"])  # logs a failure itself; the agreement stays completed
+    return counts
+
+
+async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_days: int, recipient: str) -> int:
+    """One alert and one task for each active agreement that has reached its notice date. An agreement
+    that renews automatically has no end date, so it gets none. Returns how many alerts this run made."""
+    found = await env.DB.prepare(ALERTS_DUE).bind(notice_days, date, notice_days, date, notice_days, DIGEST_ROWS).all()
+    made = 0
+    for agreement in found["results"]:
+        title = str(agreement["title"] or agreement["type"])
+        heading, what_happens = ALERT_WORDS.get(agreement["renewal_policy"], ALERT_WORDS["APPROVAL"])
+        subject, body = notify.render(
+            "renewal",
+            heading=heading,
+            title=title,
+            company=str(agreement["company_name"]),
+            end_date=str(agreement["end_date"]),
+            notice_date=str(agreement["notice_date"]),
+            what_happens=what_happens,
+        )
+        task = {
+            "id": str(uuid.uuid4()),
+            "title": f"{heading}: {title}",
+            "company_id": agreement["company_id"],
+            "agreement_id": agreement["id"],
+            "due_date": agreement["notice_date"],
+            "owner_id": agreement["owner_id"],
+        }
+        # The day before the notice date, as in ALERTS_DUE: a run that found the agreement at the same moment makes no second alert.
+        since = (datetime.fromisoformat(str(agreement["notice_date"])) - timedelta(days=1)).date().isoformat()
+        # Not for an agreement that was renewed, ended, or changed since it was read.
+        holds = (
+            "EXISTS (SELECT 1 FROM agreement WHERE id = ? AND status = 'ACTIVE' AND end_date = ? AND renewal_policy IS ?)",
+            (agreement["id"], agreement["end_date"], agreement["renewal_policy"]),
+        )
+        if await notification(env, provider, "RENEWAL_ALERT", recipient, subject, body, agreement["id"], since, task, holds):
+            made += 1
+    return made
+
+
+async def daily_digest(
+    env: Any, provider: notify.Provider, settings: dict[str, str], date: str, notice_days: int, recipient: str, now: bool
+) -> str:
+    """Send today's digest when its day and hour have come and none was made today. Says what was done.
+    With now, the day, the hour, and an earlier digest do not matter: a person asked for it."""
+    database = env.DB
+    due, began = notify.digest_window(
+        settings.get("digest.time_zone"), settings.get("digest.hour_local"), settings.get("digest.days")
+    )
+    if not now:
+        if not due:
+            return "NOT_DUE"
+        sql = "SELECT 1 AS found FROM notification WHERE kind = 'DAILY_DIGEST' AND created_at >= ?"
+        if await database.prepare(sql).bind(began).first():
+            return "ALREADY_MADE"
+    names = ("tasks_due", "tasks_overdue", "agreements_renewing", "leads_unscored", "unsent")
+    results = await database.batch(
+        [
+            database.prepare(TODAY_TASKS.format("=")).bind(date, DIGEST_ROWS + 1),
+            database.prepare(TODAY_TASKS.format("<")).bind(date, DIGEST_ROWS + 1),
+            database.prepare(TODAY_RENEWING).bind(notice_days, notice_days, date, DIGEST_ROWS + 1),
+            database.prepare(TODAY_UNSCORED).bind(DIGEST_ROWS + 1),
+            database.prepare(UNSENT).bind(DIGEST_ROWS + 1),
+        ]
+    )
+    # A day with nothing to report still gets its digest, which says so (specs/023-weekday-digest/spec.md).
+    lists: dict[str, list[Row]] = {name: result["results"] for name, result in zip(names, results, strict=True)}
+    if settings.get(RESCORE_AUTO) == "OFF" and settings.get(RESCORE):
+        lists["rescoring_off"] = [{"requested": settings[RESCORE]}]  # so the switch is not left OFF unnoticed
+    sections = notify.digest_sections(lists, DIGEST_ROWS)  # one row more was read, to know whether a list was cut
+    sections = sections or notify.NOTHING
+    subject, body = notify.render("digest", date=date, sections=sections)
+    # Another run at the same moment may have made today's digest since the check above.
+    stored = await notification(env, provider, "DAILY_DIGEST", recipient, subject, body, since=None if now else began)
+    return str(stored["status"]) if stored else "ALREADY_MADE"
+
+
+async def run_scheduler(env: Any, email: bool = False) -> Row:
+    """One run of the scheduler. Never raises: a step that fails is logged and named in the answer,
+    and the other steps still run.
+
+    email is for a person who wants to see the messages: this run sends real email whatever the
+    variable EMAIL_PROVIDER says, and makes the digest now. The Cron Trigger never sets it.
+    """
+    provider = notify.PROVIDERS["CLOUDFLARE"] if email else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "digest": None, "failed": []}
+    sql = (
+        "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
+        f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
+    )
+    try:
+        found = await env.DB.prepare(sql).all()
+        settings: dict[str, str] = {row["key"]: row["value"] for row in found["results"]}
+    except Exception as e:
+        scheduler_log("failed", f"load_settings: {type(e).__name__}: {e}")
+        return {**summary, "failed": ["load_settings"]}
+    notice_days = whole_setting(settings.get("renewal.default_notice_days"), 30)
+    date, _ = local_date(settings.get("digest.time_zone"))
+    recipient = settings.get("digest.recipient", "")
+
+    try:
+        ended = await end_agreements(env, date)
+        summary.update(completed=ended["COMPLETED"], expired=ended["EXPIRED"])
+    except Exception as e:
+        scheduler_log("failed", f"end_agreements: {type(e).__name__}: {e}")
+        summary["failed"].append("end_agreements")
+    try:
+        summary["runs_stopped"] = await stop_stuck_runs(env, settings)
+    except Exception as e:
+        scheduler_log("failed", f"stop_stuck_runs: {type(e).__name__}: {e}")
+        summary["failed"].append("stop_stuck_runs")
+    try:
+        summary["imports_stopped"] = await stop_stuck_imports(env, settings)
+    except Exception as e:
+        scheduler_log("failed", f"stop_stuck_imports: {type(e).__name__}: {e}")
+        summary["failed"].append("stop_stuck_imports")
+    try:
+        summary["uptime"] = await uptime_checks(env, settings)
+    except Exception as e:
+        scheduler_log("failed", f"uptime_checks: {type(e).__name__}: {e}")
+        summary["failed"].append("uptime_checks")
+    try:
+        # A rescore job whose message was lost still waits: its request is set. Not while the switch is OFF.
+        # The job runs on the queue, never inside this run: the alerts and the digest below must not
+        # depend on a rescoring of every company (specs/056-audit2-rescore-job/spec.md). A job that
+        # was stopped after a failure is not queued.
+        if rescore_due(settings):
+            if await queue_rescore(env):
+                summary["rescored"] = 1  # one rescore job was queued
+            else:
+                summary["failed"].append("rescore")
+    except Exception as e:
+        scheduler_log("failed", f"rescore: {type(e).__name__}: {e}")
+        summary["failed"].append("rescore")
+    if not recipient:
+        scheduler_log("failed", "the setting digest.recipient is missing, so nothing is sent")
+        summary["failed"].append("recipient")
+        return summary
+    try:
+        summary["alerts"] = await renewal_alerts(env, provider, date, notice_days, recipient)
+    except Exception as e:
+        scheduler_log("failed", f"renewal_alerts: {type(e).__name__}: {e}")
+        summary["failed"].append("renewal_alerts")
+    try:
+        summary["digest"] = await daily_digest(env, provider, settings, date, notice_days, recipient, email)
+    except Exception as e:
+        scheduler_log("failed", f"daily_digest: {type(e).__name__}: {e}")
+        summary["failed"].append("daily_digest")
+    scheduler_log("finished", json.dumps(summary))
+    return summary
+
+
+# For an administrator, and for the smoke test: the same run the Cron Trigger makes, now.
+# With email=true the run sends real email in any environment, and makes the digest now. The smoke test never sets it.
+@app.post("/api/v1/scheduler/run", response_model=contract.SchedulerRun)
+@action(MANAGE)
+async def run_scheduler_now(request: Request, email: bool = False) -> JSONResponse:
+    return JSONResponse(await run_scheduler(request.scope["env"], email))
+
+
+@app.get("/api/v1/notifications", response_model=Page[models.Notification])
+@action(READ)
+async def list_notifications(
+    request: Request,
+    kind: str | None = None,
+    agreement_id: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    cursor: int = Query(0, ge=0),
+) -> JSONResponse:
+    where = ["1 = 1"]
+    params: list[Any] = []
+    for condition, value in {"kind = ?": kind, "agreement_id = ?": agreement_id}.items():
+        if value is not None:
+            where.append(condition)
+            params.append(value)
+    sql = f"SELECT * FROM notification WHERE {' AND '.join(where)} ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
+    try:
+        result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+    except Exception as e:
+        return failed(request, "list_notifications", e)
+    return page(result, limit, cursor)

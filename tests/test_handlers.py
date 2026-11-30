@@ -22,7 +22,17 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 import app as api  # noqa: E402
+import core  # noqa: E402
+import csv_import  # noqa: E402
+import outbox  # noqa: E402
+import runs  # noqa: E402
+import scheduler  # noqa: E402
+import scores  # noqa: E402
+import uptime  # noqa: E402
 import gen_models  # noqa: E402
+import records  # noqa: E402
+import pages  # noqa: E402
+import notify  # noqa: E402
 
 
 class Statement:
@@ -80,8 +90,8 @@ class Handlers(unittest.TestCase):
         self.database = Database()
         self.put("INSERT INTO app_user (id, email, display_name, role) VALUES ('u1', 'ann@test.example', 'Ann', 'ADMIN'), ('u2', 'bob@test.example', 'Bob', 'MEMBER')")
         self.put("INSERT INTO company (id, name, stage) VALUES ('c1', 'Acme', 'LEAD'), ('c2', 'Beta', 'LEAD')")
-        api.logger.disabled = True  # every change writes its log line; the lines are not what is tested here
-        self.addCleanup(lambda: setattr(api.logger, "disabled", False))
+        core.logger.disabled = True  # every change writes its log line; the lines are not what is tested here
+        self.addCleanup(lambda: setattr(core.logger, "disabled", False))
 
     def put(self, sql: str, *values: object) -> None:
         self.database.link.execute(sql, values)
@@ -221,26 +231,26 @@ class Handlers(unittest.TestCase):
     # ---- AI runs ----
 
     def test_deciding_many_facts_binds_one_value_for_all_of_them(self):
-        guard = api.still_proposed(self.database, [f"f{number}" for number in range(150)])
+        guard = core.still_proposed(self.database, [f"f{number}" for number in range(150)])
         self.assertEqual(len(guard.values), 2)  # D1 takes at most 100 bound values in a statement
         self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id) SELECT 'r1', 'c1', 'RESEARCH', id FROM ai_model LIMIT 1")
         self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES ('f1', 'r1', 'k', 'v'), ('f2', 'r1', 'k2', 'v')")
-        self.assertEqual(api.still_proposed(self.database, ["f1", "f2"]).rows()["results"][0].popitem()[1], 1)
-        with self.assertRaisesRegex(sqlite3.Error, api.MOVED):
-            api.still_proposed(self.database, ["f1", "f2", "f3"]).rows()
+        self.assertEqual(core.still_proposed(self.database, ["f1", "f2"]).rows()["results"][0].popitem()[1], 1)
+        with self.assertRaisesRegex(sqlite3.Error, core.MOVED):
+            core.still_proposed(self.database, ["f1", "f2", "f3"]).rows()
 
     def test_a_run_that_was_failed_while_it_worked_stores_nothing(self):
-        runs = "SELECT ?, 'c1', 'RESEARCH', id, 'QUEUED' FROM ai_model WHERE provider = 'STUB' AND can_research = 1 LIMIT 1"
+        queued = "SELECT ?, 'c1', 'RESEARCH', id, 'QUEUED' FROM ai_model WHERE provider = 'STUB' AND can_research = 1 LIMIT 1"
         for run in ("r1", "r2"):
-            self.put(f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) {runs}", run)
+            self.put(f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) {queued}", run)
         env = type("Env", (), {"DB": self.database})()
-        self.assertTrue(asyncio.run(api.process_run(env, "r1")))
+        self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
         self.assertEqual(self.get("SELECT status FROM ai_run WHERE id = 'r1'"), ["SUCCEEDED"])
         stored = self.get("SELECT COUNT(*) FROM ai_run_fact WHERE ai_run_id = 'r1'")[0]
         self.assertGreater(stored, 0)
         # The second run is failed by another delivery just before it stores its result.
         self.later("UPDATE ai_run SET status = 'FAILED' WHERE id = 'r2'")
-        self.assertTrue(asyncio.run(api.process_run(env, "r2")))
+        self.assertTrue(asyncio.run(runs.process_run(env, "r2")))
         self.assertEqual(self.get("SELECT status FROM ai_run WHERE id = 'r2'"), ["FAILED"])
         self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run_fact WHERE ai_run_id = 'r2'"), [0])
         self.assertEqual(len([body for body in self.entries() if "finished" in body]), 1)  # the first run's alone
@@ -249,7 +259,7 @@ class Handlers(unittest.TestCase):
         self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'RESEARCH', id, 'QUEUED' FROM ai_model WHERE provider = 'STUB' AND can_research = 1 LIMIT 1")
         said = [{"key": "uptime_percent", "value": "99.9"}, {"key": "employee_count", "value": "12"}]
         with unittest.mock.patch.object(api.ai, "clean_facts", return_value=said):
-            self.assertTrue(asyncio.run(api.process_run(type("Env", (), {"DB": self.database})(), "r1")))
+            self.assertTrue(asyncio.run(runs.process_run(type("Env", (), {"DB": self.database})(), "r1")))
         self.assertEqual(self.get("SELECT key FROM ai_run_fact WHERE ai_run_id = 'r1'"), ["employee_count"])
 
     def test_the_fact_names_in_use_are_listed_through_the_index(self):
@@ -276,18 +286,18 @@ class Handlers(unittest.TestCase):
         # k1: only what the file brought. k2: a contact added an hour later. k3: a fact added by a person. k4: a fact from another service.
         self.put(f"INSERT INTO contact (id, company_id, name, created_at) VALUES ('p1', 'k1', 'From the file', {at}), ('p2', 'k2', 'Added later', '2026-11-01T11:00:00Z')")
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'k1', 'founded', '1999', 'CSV'), ('f3', 'k3', 'founded', '1999', 'MANUAL'), ('f4', 'k4', 'founded', '1999', 'API')")
-        self.assertEqual(self.get(f"SELECT id FROM company WHERE {api.UNTOUCHED} ORDER BY id", "i1"), ["k1"])
+        self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED} ORDER BY id", "i1"), ["k1"])
 
     # ---- The scheduler ----
 
     def alerts(self, date: str) -> list[Any]:
-        return self.get(api.ALERTS_DUE, 30, date, 30, date, 30, api.DIGEST_ROWS)
+        return self.get(scheduler.ALERTS_DUE, 30, date, 30, date, 30, scheduler.DIGEST_ROWS)
 
     def test_a_renewed_term_gets_its_own_alert_also_when_the_notice_is_longer_than_the_term(self):
         fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months, renewal_notice_days)"
         self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', '2027-02-15', 1, 60)")
         self.assertEqual(self.alerts("2027-01-15"), ["a1"])
-        subject, _ = api.notify.render("renewal", heading="Renewal", title="Hosting", company="Acme", end_date="2027-02-15", notice_date="2026-12-17", what_happens="x")
+        subject, _ = notify.render("renewal", heading="Renewal", title="Hosting", company="Acme", end_date="2027-02-15", notice_date="2026-12-17", what_happens="x")
         self.put("INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, status, created_at) VALUES ('n1', 'RENEWAL_ALERT', 'r', ?, 'b', 'a1', 'SENT', '2027-01-15T12:00:00Z')", f"PREV: {subject}")
         self.assertEqual(self.alerts("2027-01-16"), [])  # this end date has its alert
         # The renewal is approved: the new term ends a month later, and its notice date lies before the first alert.
@@ -302,7 +312,7 @@ class Handlers(unittest.TestCase):
                 return None
 
         env = type("Env", (), {"DB": self.database})()
-        send: Callable[[str], Any] = lambda subject: asyncio.run(api.notification(env, Stub(), "RENEWAL_ALERT", "Ann <ann@test.example>", subject, "b", None, "2020-01-01"))  # noqa: E731
+        send: Callable[[str], Any] = lambda subject: asyncio.run(outbox.notification(env, Stub(), "RENEWAL_ALERT", "Ann <ann@test.example>", subject, "b", None, "2020-01-01"))  # noqa: E731
         self.assertIsNotNone(send("Renewal: Hosting ends 2027-02-15"))
         self.assertIsNone(send("Renewal: Hosting ends 2027-02-15"))
         self.assertIsNotNone(send("Renewal: Hosting ends 2027-03-15"))
@@ -312,7 +322,7 @@ class Handlers(unittest.TestCase):
         fields = "(id, company_id, type, status, renewal_policy, end_date, term_months)"
         self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', '2026-11-01', 6), ('a2', 'c2', 'MSA', 'ACTIVE', 'APPROVAL', '2026-11-01', 6)")
         self.later("UPDATE agreement SET end_date = '2027-05-01' WHERE id = 'a2'")  # its renewal is approved in between
-        counts = asyncio.run(api.end_agreements(type("Env", (), {"DB": self.database})(), "2026-11-29"))
+        counts = asyncio.run(scheduler.end_agreements(type("Env", (), {"DB": self.database})(), "2026-11-29"))
         self.assertEqual(counts, {"COMPLETED": 0, "EXPIRED": 1})
         self.assertEqual(self.get("SELECT status FROM agreement ORDER BY id"), ["EXPIRED", "ACTIVE"])
         self.assertEqual(self.get("SELECT stage FROM company ORDER BY id"), ["FORMER", "CUSTOMER"])
@@ -320,6 +330,256 @@ class Handlers(unittest.TestCase):
     def test_a_number_setting_is_its_digits_or_the_fallback(self):
         for stored, least, wanted in (("45", 0, 45), ("0", 0, 0), ("0", 1, 7), ("", 0, 7), (None, 0, 7), ("-3", 0, 7), ("4.5", 0, 7), ("\u00b2", 0, 7), ("1" * 10, 0, 7), ("19", 20, 7)):
             self.assertEqual(api.whole_setting(stored, 7, least), wanted, repr(stored))
+
+
+    # ---- The findings of the audit of 2026-11-30 (specs/071-audit-quality-fixes/spec.md) ----
+
+    def env(self, **more: Any) -> Any:
+        return type("Env", (), {"DB": self.database, **more})()
+
+    UP = {"up": 1, "status": 200, "duration_ms": 5, "detail": None}
+    DOWN = {"up": 0, "status": None, "duration_ms": 5, "detail": "no answer in 10 seconds"}
+
+    def store_check(self, check: dict[str, Any], due: tuple[int, str] | None = None) -> None:
+        company = {"id": "c1", "website": "acme.com"}
+        asyncio.run(self.database.batch(uptime.uptime_writes(self.database, company, check, due)))
+
+    def facts(self) -> list[Any]:
+        return self.get("SELECT value FROM enrichment_fact WHERE company_id = 'c1' ORDER BY rowid")
+
+    def test_the_uptime_fact_comes_from_the_stored_checks_and_only_when_it_changed(self):
+        for check in (self.UP, self.UP, self.UP, self.DOWN):
+            self.store_check(check)
+        self.assertEqual(self.facts(), ["100", "75"])
+        for ups, checks in ((1, 16), (13, 14), (2, 3), (0, 5), (7, 7)):  # the database and read_uptime round alike
+            stored = self.get("SELECT printf('%g', round(100.0 * ? / ?, 1))", ups, checks)[0]
+            self.assertEqual(stored, f"{pages.percent_up(ups, checks):g}", (ups, checks))
+
+    def test_a_scheduled_check_is_stored_only_while_it_is_still_due(self):
+        self.put("UPDATE company SET website = 'acme.com' WHERE id = 'c1'")
+        due = (14, "-23 hours")
+        self.store_check(self.UP, due)
+        self.store_check(self.DOWN, due)  # another run checked it a moment ago
+        self.assertEqual((len(self.get("SELECT id FROM uptime_check")), self.facts()), (1, ["100"]))
+        self.put("DELETE FROM uptime_check")
+        for change in ("website = 'other.com'", "archived_at = '2026-11-30T00:00:00Z'", "stage = 'CUSTOMER'"):
+            self.put(f"UPDATE company SET {change} WHERE id = 'c1'")
+            self.store_check(self.UP, due)
+            self.assertEqual(self.get("SELECT id FROM uptime_check"), [], change)
+            self.put("UPDATE company SET website = 'acme.com', archived_at = NULL, stage = 'LEAD' WHERE id = 'c1'")
+        self.put("DELETE FROM company WHERE id = 'c1'")
+        self.store_check(self.UP, due)  # a company that is gone no longer fails the batch of all sites
+
+    def test_a_new_measurement_is_read_again_when_another_replaced_the_checks(self):
+        self.put("UPDATE company SET website = 'acme.com', domain = 'acme.com' WHERE id = 'c1'")
+        self.put("INSERT INTO uptime_check (id, company_id, up, checked_at) VALUES ('old', 'c1', 1, '2026-11-01T00:00:00Z')")
+
+        async def checked(url: str) -> dict[str, Any]:
+            return dict(self.UP)
+
+        # Another person's new measurement lands first: as many checks as before, but not the same one.
+        self.later("UPDATE uptime_check SET id = 'theirs', up = 0")
+        with unittest.mock.patch.object(pages, "check_site", checked), unittest.mock.patch.object(uptime, "edit_guard", wraps=core.edit_guard) as guards:
+            self.assertEqual(self.call(uptime.start_uptime, company_id="c1")[0], 200)
+        self.assertEqual(guards.call_count, 2)  # the first write was refused, and the handler read again
+        self.assertEqual(len(self.get("SELECT id FROM uptime_check")), 1)
+        self.assertEqual(len([line for line in self.entries() if "uptime record" in line]), 1)
+
+    def test_undo_removes_a_company_that_only_the_uptime_checker_touched(self):
+        self.put("INSERT INTO import_batch (id, source) VALUES ('i1', 'CSV')")
+        self.put("UPDATE company SET import_batch_id = 'i1', website = 'acme.com' WHERE id = 'c1'")
+        self.store_check(self.UP, (14, "-23 hours"))
+        self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["c1"])
+
+    def test_a_service_cannot_store_a_fact_that_undo_would_not_count(self):
+        for source in api.RESERVED_SOURCES:
+            asyncio.run(api.add_facts(self.database, {"company_id": "c1", "source": source, "facts": [{"key": "a", "value": "1"}]}))
+            asyncio.run(api.create_lead(self.database, {"source": source, "name": f"Lead {source}", "facts": [{"key": "a", "value": "1"}]}))
+        self.assertEqual(set(self.get("SELECT source FROM enrichment_fact")), {"API"})
+
+    def test_an_agreement_does_not_become_active_when_its_policy_was_cleared_meanwhile(self):
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_basis, end_date) VALUES ('a1', 'c1', 'MSA', 'DRAFT', 'ONE_TIME', 'CONTRACT', '2027-01-01')")
+        self.later("UPDATE agreement SET renewal_policy = NULL, end_basis = NULL WHERE id = 'a1'")
+        self.assertEqual(self.call(api.update_agreement, agreement_id="a1", body={"status": "ACTIVE"})[0], 400)
+        self.assertEqual(self.get("SELECT status FROM agreement"), ["DRAFT"])
+
+    def test_the_renewal_columns_are_all_that_the_renewal_rule_reads(self):
+        read: set[str] = set()
+
+        class Seen(dict[str, Any]):
+            def get(self, key: str, default: Any = None) -> Any:
+                read.add(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key: str) -> Any:
+                read.add(key)
+                return super().__getitem__(key)
+
+        whole = {"status": "ACTIVE", "end_basis": "INTERNAL_DECISION", "end_basis_reason": "x", "end_date": "2027-01-01", "term_months": 6}
+        for policy in ("APPROVAL", "AUTO_RENEW"):
+            records.renewal_problem(Seen(whole, renewal_policy=policy))
+        self.assertEqual(read, set(api.RENEWAL_COLUMNS))
+
+    def test_a_rubric_question_keeps_a_configuration_that_suits_its_type(self):
+        self.put("INSERT INTO rubric_criterion (id, section, prompt, answer_type) VALUES ('q1', 'FIT', 'Size?', 'NUMBER')")
+        self.later("UPDATE rubric_criterion SET answer_type = 'YES_NO' WHERE id = 'q1'")
+        bands = '{"bands":[{"min":1,"points":1}]}'
+        with unittest.mock.patch.object(api, "rescore_after", unittest.mock.AsyncMock()):
+            status = self.call(api.update_criterion, criterion_id="q1", body={"config_json": bands})[0]
+        # Read again: bands are ignored for a yes-or-no question, so the edit is judged on what is stored.
+        stored = self.get("SELECT answer_type || ' ' || coalesce(config_json, '') FROM rubric_criterion WHERE id = 'q1'")[0]
+        self.assertTrue(api.valid_config(*stored.split(" ", 1)), (status, stored))
+
+    def test_an_approval_does_not_add_a_term_that_was_changed_meanwhile(self):
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_basis, end_date, term_months) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', 'CONTRACT', '2027-01-31', 12)")
+        self.later("UPDATE agreement SET term_months = 24 WHERE id = 'a1'")
+        self.assertEqual(self.call(api.approve_renewal, agreement_id="a1", body={"end_date": "2027-01-31"})[0], 409)
+        self.assertEqual(self.get("SELECT end_date FROM agreement"), ["2027-01-31"])
+        self.assertEqual(self.entries(), [])
+
+    def test_the_scheduler_does_not_end_an_agreement_whose_policy_changed_meanwhile(self):
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_date, term_months) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', '2026-11-01', 6)")
+        self.later("UPDATE agreement SET renewal_policy = 'ONE_TIME' WHERE id = 'a1'")
+        self.assertEqual(asyncio.run(scheduler.end_agreements(self.env(), "2026-11-29")), {"COMPLETED": 0, "EXPIRED": 0})
+        self.assertEqual((self.get("SELECT status FROM agreement"), self.entries()), (["ACTIVE"], []))
+
+    def test_no_alert_for_an_agreement_that_was_renewed_after_it_was_read(self):
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_date, term_months) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', '2026-12-10', 6)")
+        self.later("UPDATE agreement SET end_date = '2027-06-10' WHERE id = 'a1'")
+        made = asyncio.run(scheduler.renewal_alerts(self.env(), notify.PROVIDERS["STUB"], "2026-11-30", 30, "Ann <ann@test.example>"))
+        self.assertEqual((made, self.get("SELECT id FROM task"), self.get("SELECT id FROM notification")), (0, [], []))
+
+    def lead(self, **more: Any) -> dict[str, Any]:
+        body = {"source": "API", "source_ref": "r-1", "name": "Dana", "contact": {"email": "dana@test.example"}, **more}
+        return asyncio.run(api.create_lead(self.database, body))
+
+    def test_the_same_lead_sent_twice_at_once_makes_one_company(self):
+        self.database.between = lambda: self.database.link.executescript(
+            "INSERT INTO company (id, name, source, source_ref) VALUES ('k1', 'Dana', 'API', 'r-1');"
+        )
+        self.assertEqual(self.lead(), {"company_id": "k1", "created": False})
+        self.assertEqual(self.get("SELECT COUNT(*) FROM company WHERE source_ref = 'r-1'"), [1])
+
+    def test_a_contact_that_arrived_meanwhile_is_not_added_twice(self):
+        self.put("INSERT INTO company (id, name, source, source_ref) VALUES ('k1', 'Dana', 'API', 'r-1')")
+        self.put("INSERT INTO contact (id, company_id, name, is_primary) VALUES ('p0', 'k1', 'First', 1)")
+        self.later("INSERT INTO contact (id, company_id, email) VALUES ('p1', 'k1', 'Dana@test.example')")
+        self.assertEqual(self.lead()["company_id"], "k1")
+        self.assertEqual(self.get("SELECT COUNT(*) FROM contact WHERE lower(email) = 'dana@test.example'"), [1])
+
+    def imports(self) -> tuple[dict[str, Any], Any]:
+        """An import with one row, and stand-ins for the result objects in the bucket."""
+        store: dict[str, Any] = {csv_import.import_key("i1", "input"): {"csv": "Company\nZed\n", "mapping": {"Company": "company.name"}}}
+
+        async def put(_: Any, key: str, value: Any) -> None:
+            store[key] = value
+
+        async def get(_: Any, key: str) -> Any:
+            return store.get(key)
+
+        self.put("INSERT INTO import_batch (id, source, row_count, created_at) VALUES ('i1', 'CSV', 1, '2026-01-01T00:00:00Z')")
+        patches = [unittest.mock.patch.object(csv_import, "put_json", put), unittest.mock.patch.object(csv_import, "get_json", get)]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return store, self.env(DOCS=None)
+
+    def test_an_import_delivered_twice_stores_its_rows_once(self):
+        store, env = self.imports()
+
+        async def twice() -> None:
+            await asyncio.gather(csv_import.process_import(env, "i1"), csv_import.process_import(env, "i1"))
+
+        asyncio.run(twice())
+        asyncio.run(csv_import.process_import(env, "i1"))
+        self.assertEqual(self.get("SELECT COUNT(*) FROM company WHERE name = 'Zed'"), [1])
+        self.assertEqual(store[csv_import.import_key("i1", "result")]["status"], "DONE")
+        self.assertEqual(self.get("SELECT finished_at IS NOT NULL FROM import_batch"), [1])
+
+    def test_the_scheduler_ends_an_import_that_nothing_works_on(self):
+        store, env = self.imports()
+        self.assertEqual(asyncio.run(csv_import.stop_stuck_imports(env, {})), 1)
+        self.assertEqual(store[csv_import.import_key("i1", "result")]["status"], "FAILED")
+        asyncio.run(csv_import.process_import(env, "i1"))  # a late delivery gets no claim
+        self.assertEqual(self.get("SELECT COUNT(*) FROM company WHERE name = 'Zed'"), [0])
+        self.assertEqual(asyncio.run(csv_import.stop_stuck_imports(env, {})), 0)
+
+    def test_a_claim_made_while_the_scheduler_looks_wins(self):
+        store, env = self.imports()
+
+        async def get(_: Any, key: str) -> Any:
+            self.put("UPDATE import_batch SET started_at = '2026-11-30T00:00:00Z'")  # a delivery claims it now
+            return None
+
+        with unittest.mock.patch.object(csv_import, "get_json", get):
+            self.assertEqual(asyncio.run(csv_import.stop_stuck_imports(env, {})), 0)
+        self.assertNotIn(csv_import.import_key("i1", "result"), store)
+
+    def test_a_finished_import_without_its_mark_is_only_marked(self):
+        store, env = self.imports()
+        store[csv_import.import_key("i1", "result")] = {"status": "DONE"}
+        self.assertEqual(asyncio.run(csv_import.stop_stuck_imports(env, {})), 0)
+        self.assertEqual((store[csv_import.import_key("i1", "result")], self.get("SELECT finished_at IS NOT NULL FROM import_batch")), ({"status": "DONE"}, [1]))
+
+    def test_two_proposals_with_one_key_each_get_a_sentence(self):
+        self.put("INSERT INTO ai_model (id, provider, model_id, label, can_research) VALUES ('m1', 'STUB', 'x', 'X', 1)")
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) VALUES ('r1', 'c1', 'RESEARCH', 'm1', 'SUCCEEDED')")
+        self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES ('f1', 'r1', 'phone', '111'), ('f2', 'r1', 'phone', '222')")
+        body = {"decisions": [{"id": "f1", "decision": "ACCEPTED"}, {"id": "f2", "decision": "REJECTED"}]}
+        self.assertEqual(self.call(runs.decide_facts, run_id="r1", body=body)[0], 200)
+        said = self.entries()[0]
+        self.assertIn('The fact phone "111", proposed by the run by X, has changed from PROPOSED to ACCEPTED.', said)
+        self.assertIn('The fact phone "222", proposed by the run by X, has changed from PROPOSED to REJECTED.', said)
+
+    def test_a_rescore_keeps_each_companys_points_in_the_batch_with_its_scores(self):
+        for number in range(30):  # enough companies for several batches
+            company = f"p{number:02}"
+            self.put("INSERT INTO company (id, name) VALUES (?, ?)", company, company)
+            self.put("INSERT INTO rubric_criterion (id, section, prompt) SELECT 'qx', 'FIT', 'x?' WHERE NOT EXISTS (SELECT 1 FROM rubric_criterion WHERE id = 'qx')")
+            self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points) VALUES (?, 'qx', 'YES', 0.5)", company)
+        batches: list[list[Any]] = []
+        real = self.database.batch
+
+        async def seen(statements: list[Any]) -> list[dict[str, Any]]:
+            batches.append(statements)
+            return await real(statements)
+
+        self.database.batch = seen  # type: ignore[method-assign]
+        self.assertEqual(asyncio.run(scores.rescore_all(core.job_request(self.env(), "test"))), 30)
+        writes = [batch for batch in batches if any(s.sql == scores.SCORE_GUARD for s in batch)]
+        self.assertGreater(len(writes), 1)
+        for batch in writes:
+            guarded = {s.values[1] for s in batch if s.sql == scores.SCORE_GUARD}
+            pointed = {s.values[1] for s in batch if s.sql.startswith("UPDATE rubric_answer SET points")}
+            self.assertEqual(pointed, guarded)
+
+    def test_the_digest_names_failed_messages_until_a_delivered_digest_has_them(self):
+        def message(row: str, kind: str, status: str, hours: int) -> None:
+            self.put("INSERT INTO notification (id, kind, recipient, subject, status, created_at) VALUES (?, ?, 'r', ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))", row, kind, row, status, f"-{hours} hours")
+
+        message("alert", "RENEWAL_ALERT", "FAILED", 30)
+        message("digest-failed", "DAILY_DIGEST", "FAILED", 24)
+        named = lambda: [row[1] for row in self.database.link.execute(scheduler.UNSENT, (50,))]  # noqa: E731
+        self.assertEqual(named(), ["alert", "digest-failed"])
+        message("digest-sent", "DAILY_DIGEST", "SENT", 2)
+        self.assertEqual(named(), [])
+
+    def test_a_search_may_be_longer_than_a_like_pattern(self):
+        long = "someone.with.a.very.long.name@a-very-long-domain.example"
+        self.put("INSERT INTO contact (id, company_id, email) VALUES ('p9', 'c2', ?)", long)
+        def search(q: str) -> list[str]:
+            status, found = self.call(api.list_companies, q=q, stage=None, source=None, recommendation=None, owner_id=None, archived=False, sort="name", limit=50, cursor=0)
+            self.assertEqual(status, 200)
+            return [row["id"] for row in found["items"]]
+
+        self.assertEqual(search(long.upper()), ["c2"])
+        self.assertEqual(search("acm"), ["c1"])
+        self.assertEqual(search("%"), [])
+
+    def test_a_request_names_at_most_twenty_ids(self):
+        ids = [f"id{number}" for number in range(runs.MAX_IDS + 1)]
+        self.assertIsNone(asyncio.run(runs.usable_models(self.database, ids, "can_score")))
+        self.assertEqual(self.call(runs.compare_runs, company_id="c1", run_ids=",".join(ids))[0], 400)
 
 
 if __name__ == "__main__":

@@ -56,7 +56,8 @@ def digest_window(zone: str | None, hour: str | None, days: str | None, now: dat
             local = local.astimezone(ZoneInfo(zone))
     except Exception:  # an unknown name; UTC is used, as records.local_date does
         pass
-    at = int(hour) if hour and hour.isdigit() and int(hour) < 24 else DEFAULT_HOUR
+    at = records.whole_setting(hour, DEFAULT_HOUR)
+    at = at if at < 24 else DEFAULT_HOUR
     began = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
     on = {name.strip().upper() for name in (days or "").split(",")} & set(DAY_NAMES) or DEFAULT_DAYS
     return DAY_NAMES[local.weekday()] in on and local.hour >= at, began.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -87,7 +88,8 @@ def _line(name: str, row: dict[str, Any]) -> str:
     if name == "rescoring_off":
         return f"Automatic rescoring is switched off (the setting rescore.auto). Requested: {row.get('requested')}"
     if name == "unsent":
-        return f"{row.get('subject')}, recorded {row.get('created_at')}"
+        failed = ", failed" if row.get("status") == "FAILED" else ""
+        return f"{row.get('subject')}, recorded {row.get('created_at')}{failed}"
     return f"{row.get('title')}{company}" + (f", due {row.get('due_date')}" if name == "tasks_overdue" else "")
 
 

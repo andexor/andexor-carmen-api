@@ -15,6 +15,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import app as api  # noqa: E402
+import core  # noqa: E402
 
 # Company A has a deal and an agreement, and company B has a deal.
 OWNERS = {"deal-a": "a", "agreement-a": "a", "deal-b": "b"}
@@ -65,7 +66,7 @@ class TaskLinksTest(unittest.TestCase):
             company_of(company_id="a", deal_id="no-such-deal")
 
     def test_the_databases_refusal_is_a_bad_request(self):
-        self.assertEqual(api.db_status(RuntimeError("D1_ERROR: task link outside its company: SQLITE_CONSTRAINT")), 400)
+        self.assertEqual(core.db_status(RuntimeError("D1_ERROR: task link outside its company: SQLITE_CONSTRAINT")), 400)
 
 
 if __name__ == "__main__":

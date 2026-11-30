@@ -29,6 +29,8 @@ entity import_batch {
   * error_count : INTEGER
     created_by : TEXT <<FK>>
   * created_at : TEXT
+    started_at : TEXT
+    finished_at : TEXT
 }
 
 company }o--o| import_batch : import_batch_id

@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, cast
 
 import pages as site
-from records import BadBody, fact_key, fact_value, fill
+from records import BadBody, fact_key, fact_value, fill, whole_setting
 from scoring import Row, points
 
 
@@ -322,7 +322,7 @@ async def research_inputs(env: Any, setting: str, default: int, most: int) -> tu
         raise RunError("The services, fact keys, and settings for research could not be read") from e
     stored = found[2]["results"]
     wanted = str(stored[0]["value"]) if stored else ""
-    limit = min(most, max(1, int(wanted))) if wanted.isdigit() else default
+    limit = min(most, max(1, whole_setting(wanted, default)))
     return ", ".join(row["name"] for row in found[0]["results"]), found[1]["results"], limit
 
 

@@ -18,6 +18,9 @@ unset VIRTUAL_ENV
 
 cd "$(dirname "$0")"
 
+echo "Deploying and smoke testing the preview..."
+./deploy-prev.sh
+
 echo "Applying migrations to the production database..."
 python3 tools/migrate.py prod
 

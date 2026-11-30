@@ -131,6 +131,8 @@ RUN="${RANDOM}${RANDOM}"
 JSON=(-H "Content-Type: application/json")
 expect 200 '"domain":"COMPANY_STAGE"' "${BASE}/srt"
 expect 200 '"items":\[\]' "${BASE}/companies?q=smoke-${RUN}.invalid"
+# Longer than a LIKE pattern may be on D1 (specs/071-audit-quality-fixes/spec.md).
+expect 200 '"items":\[\]' "${BASE}/companies?q=a-search-that-is-far-longer-than-fifty-bytes-${RUN}.invalid"
 expect 201 "\"domain\":\"smoke-${RUN}.invalid\"" -X POST "${JSON[@]}" \
     -d "{\"name\":\"Smoke Test ${RUN}\",\"website\":\"https://www.Smoke-${RUN}.invalid/about\"}" "${BASE}/companies"
 ID=$(jq -r '.id' "${BODY}")
@@ -238,7 +240,10 @@ rescored() {
     expect 200 '"key":"rescore.requested","value":""' "${BASE}/settings" > /dev/null
     echo "ok: the queue rescored after ${attempt} checks"
 }
-expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
+# A write from another site's page is refused, and one from Carmen's own host is taken
+# (specs/071-audit-quality-fixes/spec.md).
+expect 403 '"error":"FORBIDDEN"' -X POST -H "Origin: https://evil.example" "${BASE}/rubric/recompute"
+expect 202 '"companies":[1-9]' -X POST -H "Origin: https://${HOST%%/*}" "${BASE}/rubric/recompute"
 rescored
 expect 200 '"score_token":"' "${BASE}/companies/${ID}"
 if [[ "$(jq -c '[.fit_score, .need_score, .confidence, .recommendation]' "${BODY}")" != "${SCORED}" ]]; then
@@ -481,6 +486,7 @@ for _ in $(seq 30); do
     sleep 2
 done
 expect 200 '"status":"DONE"' "${BASE}/imports/${IMPORT}"
+expect 200 '"finished_at":"20' "${BASE}/imports/${IMPORT}"
 if [[ "$(jq -c '[.created_count, .duplicate_count, .error_count, .duplicates[0].row, .duplicates[0].of_row, .errors[0].row]' "${BODY}")" != "[1,1,1,3,2,4]" ]]; then
     echo "FAILED: the import counted $(cat "${BODY}")"
     exit 1
@@ -504,6 +510,12 @@ expect 200 "\"company_id\":\"${LEAD_ID}\",\"created\":false" "${JSON[@]}" -d "${
 # No website this time: it matches on the source and its reference.
 expect 200 "\"company_id\":\"${LEAD_ID}\",\"created\":false" "${JSON[@]}" \
     -d "{\"source\":\"CONTACT_US\",\"source_ref\":\"row-${MTAG}\",\"contact\":{\"name\":\"Ned Other\"}}" "${BASE}/machine/leads"
+# A lead with no website is one company, however often it is sent, and the database holds it so
+# (specs/071-audit-quality-fixes/spec.md): a second company with its source and reference is refused.
+LONE="{\"source\":\"CONTACT_US\",\"source_ref\":\"lone-${MTAG}\",\"contact\":{\"email\":\"lone@${MTAG}.example\"}}"
+expect 201 '"created":true' "${JSON[@]}" -d "${LONE}" "${BASE}/machine/leads"
+expect 200 '"created":false' "${JSON[@]}" -d "${LONE}" "${BASE}/machine/leads"
+expect 409 '"error":"CONFLICT"' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"source_ref\":\"lone-${MTAG}\",\"name\":\"Second ${MTAG}\"}" "${BASE}/companies"
 expect 200 '"source":"CONTACT_US"' "${BASE}/companies/${LEAD_ID}"
 expect 200 '"name":"Ned Other"' "${BASE}/companies/${LEAD_ID}/contacts"
 if [[ "$(jq -c '[(.items | length), ([.items[] | select(.is_primary == 1)] | length)]' "${BODY}")" != "[2,1]" ]]; then

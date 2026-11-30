@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from fastapi import Request  # noqa: E402
 
 import access  # noqa: E402
-import app as api  # noqa: E402
+import core  # noqa: E402
 from roles import ADMIN, MACHINE_CALLER, MEMBER  # noqa: E402
 
 PERSON = "someone@test.example"
@@ -73,7 +73,7 @@ def resolve(claims: dict[str, Any] | Exception | None, users: Users | None = Non
         return claims
 
     with mock.patch.object(access, "verify", verify):
-        identity, refusal = asyncio.run(api.resolve_identity(request))
+        identity, refusal = asyncio.run(core.resolve_identity(request))
     return identity, refusal.status_code if refusal else None
 
 
