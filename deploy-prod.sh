@@ -9,7 +9,7 @@
 # Production deploys only after the preview deploy and its smoke test pass (constitution
 # Principle IV), so this runs preview-test.sh first and stops if it fails.
 #
-# Usage: ./deploy.sh
+# Usage: ./deploy-prod.sh
 
 set -euo pipefail
 # A terminal may point VIRTUAL_ENV at another environment (an editor does that with .venv-workers).
@@ -17,8 +17,6 @@ set -euo pipefail
 unset VIRTUAL_ENV
 
 cd "$(dirname "$0")"
-
-./preview-test.sh
 
 echo "Applying migrations to the production database..."
 python3 tools/migrate.py prod

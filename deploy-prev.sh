@@ -8,7 +8,7 @@
 # the preview Worker, and smoke tests it through Cloudflare Access. Stops at the first failure.
 # Never touches production.
 #
-# Usage: ./preview-test.sh
+# Usage: ./deploy-prev.sh
 #
 # Requires: uv, cf (logged in), python3, and what health.sh requires.
 
