@@ -4,15 +4,15 @@ This repo holds the back-end services of Andexor Carmen and governs the Carmen f
 
 Read, in this order, before doing anything here:
 
-1. `MASTER-PRD.md`: the master PRD, for both Carmen apps. Keep its section numbers stable; the app PRDs cite them.
+1. `PRD.md`, Part I ("Master 1" to "Master 14"): what Carmen is, for both apps. It was the master PRD of `andexor-carmen-main`. Keep every section number stable; the specs and the UI's PRD cite them.
 2. `db/README.md`: the common data model, the Data Definition Language (DDL) for the one Carmen database. Use its names unchanged.
-3. `PRD.md`: what this app must do. It refines the master and may not contradict it.
+3. `PRD.md`, Part II (sections 1 to 13): what this app must do. It refines Part I and may not contradict it.
 4. `specs/`, starting with `specs/000-repo-setup/spec.md`: what changed since the PRDs were frozen. Where a spec and a PRD differ, the spec governs. The specs that `andexor-carmen-main` wrote are in `specs/main/`, with their own numbers; read `specs/main/001-review-open-items/decisions.md`, which says how every open question was closed.
 5. `.specify/memory/constitution.md`: the Spec Kit constitution. It is written here, amended only by a pull request that states the reason and updates the version, and copied, not rewritten, into `andexor-carmen-ui`.
 
-Both PRDs are frozen: they seeded the first requirements and are no longer edited. A new requirement, and any change to what a PRD or the data model says, goes through Spec Kit: specification, plan, tasks, implement. The feature backlog is the last section of `PRD.md`; specify features in that order. Spec folders `001` to `016` carry the backlog's numbers.
+The PRD is frozen: it seeded the first requirements and is no longer edited. Its two parts were merged into one file on 2026-11-30, by Ed's decision, with no requirement changed (`specs/070-merge-main-repo/spec.md`). A new requirement, and any change to what a PRD or the data model says, goes through Spec Kit: specification, plan, tasks, implement. The feature backlog is the last section of `PRD.md`, section 13 of Part II; specify features in that order. Spec folders `001` to `016` carry the backlog's numbers.
 
-An older document that names `andexor-carmen-main` means this repo: `andexor-carmen-main/PRD.md` is `MASTER-PRD.md`, `andexor-carmen-main/specs/NNN` is `specs/main/NNN`, and every other path is the same path here. Those documents are history and are not rewritten.
+An older document that names `andexor-carmen-main` means this repo: `andexor-carmen-main/PRD.md` and "the master PRD" are Part I of `PRD.md`, where "master section 7" is the section "Master 7"; `andexor-carmen-main/specs/NNN` is `specs/main/NNN`, and every other path is the same path here. Those documents are history and are not rewritten.
 
 The API contract is the OpenAPI 3.1 specification that FastAPI generates from the code here. No hand-written draft of it exists.
 

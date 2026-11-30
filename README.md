@@ -9,7 +9,7 @@ This repo holds the back-end services: FastAPI on Cloudflare Python Workers with
 | `andexor-carmen-api` | Back-end services, the data model, and the governing documents (this repo) |
 | `andexor-carmen-ui` | Front-end web app (Next.js on Cloudflare Workers) |
 
-- Requirements: the master PRD, [`MASTER-PRD.md`](MASTER-PRD.md), and this app's own [`PRD.md`](PRD.md), which refines it. Both are frozen. Later decisions are in [`specs/`](specs/), and where they differ from a PRD, the spec governs.
+- Requirements: [`PRD.md`](PRD.md). Part I is the product, for both Carmen apps (it was the master PRD); Part II is what this app must do. It is frozen. Later decisions are in [`specs/`](specs/), and where they differ from a PRD, the spec governs.
 - Data model: [`db/README.md`](db/README.md), with the migrations in `db/carmen/` and the diagrams in `doc/uml/`.
 - Conventions: [`CLAUDE.md`](CLAUDE.md).
 - Constitution: `.specify/memory/constitution.md`, written here and copied unchanged into `andexor-carmen-ui`.
@@ -19,8 +19,7 @@ This repo holds the back-end services: FastAPI on Cloudflare Python Workers with
 Work follows Spec Kit. The feature backlog is section 13 of the PRD.
 
 ```
-MASTER-PRD.md        the master Product Requirements Document for both Carmen apps (frozen)
-PRD.md               what this app must do (frozen)
+PRD.md               the Product Requirements Document (frozen): Part I the product, Part II this app
 prompt.txt           the request that Carmen began with
 specs/               Spec Kit specifications; 000-repo-setup records what changed since the PRD
 specs/main/          the specifications of andexor-carmen-main, with their own numbers

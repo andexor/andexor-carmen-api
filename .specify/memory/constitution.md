@@ -8,8 +8,9 @@ merged into `andexor-carmen-api`.
 ## Core Principles
 
 ### I. The Master PRD and the Common Data Model Govern
-`MASTER-PRD.md` in `andexor-carmen-api` is the master Product Requirements Document (PRD), and
-`db/` there is the common data model. The master PRD and each app's `PRD.md` seed the
+Part I of `PRD.md` in `andexor-carmen-api` is the master Product Requirements Document (PRD), for
+both apps; Part II of that file is the API's own PRD, and the UI's is `PRD.md` in its repo. `db/` in
+`andexor-carmen-api` is the common data model. The master PRD and each app's PRD seed the
 initial requirements and are frozen after their first commit; they MUST NOT be edited afterward. New
 requirements, and any change to what a PRD says, MUST go through Spec Kit. Where a Spec Kit artifact
 and a PRD differ, the Spec Kit artifact governs. Spec Kit artifacts MUST NOT contradict this
