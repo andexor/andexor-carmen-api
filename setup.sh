@@ -9,6 +9,9 @@
 # Exits non-zero when the audit finds a known vulnerability.
 
 set -euo pipefail
+# A terminal may point VIRTUAL_ENV at another environment (an editor does that with .venv-workers).
+# uv uses this project's .venv either way and only warns, so the variable is cleared to keep the output quiet.
+unset VIRTUAL_ENV
 
 cd "$(dirname "$0")"
 

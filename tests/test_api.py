@@ -495,6 +495,15 @@ class Records(unittest.TestCase):
                 self.assertNotIn("CARMEN_MAIN", text, file.name)
                 self.assertNotIn("andexor-carmen-main", text, file.name)
 
+    def test_a_script_that_calls_uv_clears_the_environment_a_terminal_may_have_set(self):
+        # A terminal with VIRTUAL_ENV set to another environment makes every uv call print a warning.
+        import re
+
+        for script in sorted(ROOT.glob("*.sh")):
+            text = script.read_text()
+            if re.search(r"(^|[^a-z-])uv (run|sync|lock|add|export)\b", text, re.MULTILINE):
+                self.assertIn("\nunset VIRTUAL_ENV\n", text, script.name)
+
     def test_the_date_library_is_gone(self):
         self.assertNotIn("parsedatetime", (ROOT / "pyproject.toml").read_text())
         for module in ("records.py", "app.py"):

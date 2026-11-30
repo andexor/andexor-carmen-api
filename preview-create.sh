@@ -22,6 +22,12 @@
 #
 # Requires: cf (logged in), jq, python3. wrangler.jsonc must be plain JSON, with no comments.
 
+# Do not run this script unless you are sure you really need it.
+# Since this has already been run once,
+# it remains here for reference only.
+# Remove this exit to run it.
+exit 0
+
 set -euo pipefail
 # Say where and why the script stops: under pipefail a command that fails inside a pipe ends it with no word.
 trap 'echo "FAILED at line ${LINENO}: ${BASH_COMMAND}" >&2' ERR

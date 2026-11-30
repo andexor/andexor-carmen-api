@@ -77,6 +77,7 @@ Author: Ed Jenkins
 - **FR-009**: The constitution is version 3.0.0 (MAJOR: principle I and the governance are redefined). It names this repo as the governing one, and principle V gains the rules for a migration: in the same pull request as its code, applied by the pipeline, harmless to the code that is running, and never edited once it has reached a database.
 - **FR-010**: A pull request that touches `db/` waits for Ed's review.
 - **FR-011**: `install-spec-kit.sh` installs Spec Kit 1.4.5. The Spec Kit files in `.specify/` are this repo's own, which were newer than the main repo's; they are not made again by this change.
+- **FR-014**: Every script that calls `uv run` or `uv sync` clears `VIRTUAL_ENV` first (Ed, 2026-11-30). A terminal whose editor points that variable at `.venv-workers` made each call print a warning, although uv used the project's `.venv` either way. The unit test `test_a_script_that_calls_uv_clears_the_environment_a_terminal_may_have_set` holds this for every script, also one added later.
 - **FR-012**: `andexor-carmen-main` is not changed. Archiving it is a manual step in `MANUAL-TASKS.md`.
 
 ### Endpoints
