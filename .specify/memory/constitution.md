@@ -76,8 +76,15 @@ Every piece of code that can raise an error MUST be surrounded by its own try/ex
 inline at that spot, that logs the failing step, the error name and description, and the source
 line. Error detail MUST stay in the logs. Responses carry `{"ok": false}`, a short error code where
 the caller can act on it, and a `request_id`. `GET /api/v1/health` MUST check liveness only.
+A log line for a failure MUST hold what a person needs to act on it: the error's type and message,
+the step, the ids and names of the records involved, and what was and was not done. A failure with
+a known cause MUST be answered with its own status and code. A 500 answer and a silent failure MUST
+be rare and intended, never the default: a catch-all handler alone is not enough. Bad input MUST be
+refused at the boundary, and the database's constraints are the last line behind that.
 Rationale: operators get located detail from the logs, and a dependency problem cannot cascade
-into a failing health check.
+into a failing health check. Prevention is added to handling and does not replace it: a handler
+stays also where an error is believed to be prevented, unless it can be shown with little effort
+that the call cannot fail.
 
 ### IX. Repeatable Scripts
 Every setup script MUST be idempotent. Names MUST be read from configuration, not hard-coded. Every
@@ -95,6 +102,23 @@ MUST use the Oxford comma. Every screen MUST work from 360 px to 1920 px wide an
 Accessibility Guidelines (WCAG) 2.2 AA. Whenever a search finds more than one match, the UI MUST
 present a list for the user to choose from.
 Rationale: Carmen and andexor.net should be recognizable as siblings at first sight.
+
+### XI. Writes Hold Under Concurrency and Lose No Data (API)
+Every condition a write depends on MUST be checked in the write's own statement or transaction: a
+stage, a status, an owner, the primary contact, that a record still exists or is still untouched.
+A write MUST NOT rest on a read alone, because two people, a person and the scheduler, or a queue
+message that is delivered twice can act between the read and the write. A change log or timeline
+entry MUST be written under the same condition as its change, in the same transaction, so that an
+entry exists exactly when the change happened. A handler that reads and then writes MUST have a
+test in which a change arrives between its read and its write, run on the real schema.
+No data may be lost by design. The record of a change and the change MUST be one transaction. Where
+two stores hold one thing (a file and its row), the order of writes and of deletes MUST be chosen
+so that a failure in between leaves nothing that a person can reach in a broken state. A delete, an
+undo, or an overwrite MUST touch only what the same statement proves it may touch. Test data on
+the preview MUST NOT be deleted by a test.
+Rationale: each of these was found by an audit after the code was written, several times over. A
+guardrail that is designed in costs one sentence in a specification; one that is found later costs
+a fix for every place that lacks it.
 
 ## File Conventions
 
@@ -116,6 +140,12 @@ Rationale: Carmen and andexor.net should be recognizable as siblings at first si
 ## Delivery Workflow
 
 - Work follows Spec Kit: constitution, specification, plan, tasks, implement.
+- A specification and a plan MUST answer "how does this break?" before any code is written: for
+  each write, what happens when two run at the same moment, when it stops halfway, when its input
+  is wrong, and when a dependency is down. Before tasks are written, the whole design MUST be read
+  once more for consistency.
+- A problem that shows up a second time is a class, not an instance: the fix MUST cover every
+  place with the same shape, and MUST add a rule here or a check that fails by itself.
 - Changes reach `main` only through a pull request that passes the required check
   `Preview and smoke test`.
 
@@ -129,4 +159,4 @@ removing or redefining a principle, MINOR for adding a principle or materially e
 PATCH for wording fixes. Reviewers MUST check each pull request against these principles, and any
 deviation MUST be justified in the pull request.
 
-**Version**: 2.3.0 | **Ratified**: 2026-11-15 | **Last Amended**: 2026-11-29
+**Version**: 2.4.0 | **Ratified**: 2026-11-15 | **Last Amended**: 2026-11-30
