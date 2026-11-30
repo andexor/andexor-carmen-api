@@ -298,6 +298,8 @@ class ImportBatch(Row):
     error_count: int
     created_by: str | None
     created_at: str = Field(description="A time in UTC, ISO 8601")
+    started_at: str | None = Field(description="A time in UTC, ISO 8601")
+    finished_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
 class Notification(Row):

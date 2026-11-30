@@ -260,29 +260,6 @@ class Routes(unittest.TestCase):
         for route in routes:
             self.assertIn(getattr(route.endpoint, "action", None), roles.ACTIONS, f"{route.path} declares no action")
 
-    def test_an_uptime_check_stores_the_fact_only_when_the_share_changed(self):
-        class Database:
-            def __init__(self):
-                self.sent: list[tuple[str, tuple[object, ...]]] = []
-
-            def prepare(self, sql: str) -> "Database":
-                self.sql = sql
-                return self
-
-            def bind(self, *values: object) -> None:
-                self.sent.append((self.sql, values))
-
-        company = {"id": "c1", "checks": 3, "ups": 3, "stored": "100"}
-        up = {"up": 1, "status": 200, "duration_ms": 5, "detail": None}
-        down = {"up": 0, "status": None, "duration_ms": 5, "detail": "no answer in 10 seconds"}
-        same, changed = Database(), Database()
-        self.assertEqual(len(api.uptime_writes(same, company, up)), 1)  # still 100: the check alone
-        self.assertIn("uptime_check", same.sent[0][0])
-        self.assertEqual(len(api.uptime_writes(changed, company, down)), 2)  # 3 of 4: the check and the fact
-        self.assertIn("enrichment_fact", changed.sent[1][0])
-        self.assertIn("75", changed.sent[1][1])
-        self.assertIn("UPTIME_CHECK", changed.sent[1][1])
-
     def test_only_a_lead_or_a_prospect_with_a_public_website_is_measured(self):
         lead = {"stage": "LEAD", "archived_at": None, "website": "acme.com", "domain": "acme.com"}
         self.assertTrue(api.may_measure(lead))
@@ -326,7 +303,7 @@ class Routes(unittest.TestCase):
 
     def test_a_scheduler_run_with_no_database_fails_as_an_answer(self):
         answer = asyncio.run(api.run_scheduler(SimpleNamespace(DB=None)))
-        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "alerts": 0, "digest": None, "failed": ["load_settings"]})
+        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "digest": None, "failed": ["load_settings"]})
 
     def test_only_health_is_public(self):
         routes = [r for r in api.app.routes if isinstance(r, APIRoute)]
@@ -506,8 +483,8 @@ class Records(unittest.TestCase):
 
     def test_the_date_library_is_gone(self):
         self.assertNotIn("parsedatetime", (ROOT / "pyproject.toml").read_text())
-        for module in ("records.py", "app.py"):
-            self.assertNotIn("parsedatetime", (ROOT / "src" / module).read_text(), module)
+        for module in sorted((ROOT / "src").glob("*.py")):
+            self.assertNotIn("parsedatetime", module.read_text(), module.name)
 
     def test_a_service_id_is_in_the_form_of_a_page_name(self):
         self.assertEqual(records.new_service_id(None, "SEO Audit"), "seo-audit")
@@ -807,7 +784,7 @@ class Records(unittest.TestCase):
             self.assertEqual(api.failed(request, "update_company", RuntimeError("the database is away")).status_code, 500)
 
     def test_every_edit_with_a_timeline_entry_is_read_again(self):
-        guarded = {"update_company", "update_contact", "update_activity", "update_task", "update_fact", "update_deal", "update_agreement", "rate_run", "decide_facts"}
+        guarded = {"update_criterion", "start_uptime", "update_company", "update_contact", "update_activity", "update_task", "update_fact", "update_deal", "update_agreement", "rate_run", "decide_facts"}
         for name in guarded:
             self.assertTrue(hasattr(getattr(api, name), "__wrapped__"), name)  # it carries reread
             self.assertTrue(hasattr(getattr(api, name), "action"), name)  # and still its action

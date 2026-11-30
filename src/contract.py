@@ -330,6 +330,7 @@ class SchedulerRun(Row):
     uptime: int
     rescored: int  # 1 when the rescore job was put on the queue, else 0: the scheduler itself rescores nothing
     runs_stopped: int
+    imports_stopped: int
     alerts: int
     digest: str | None
     failed: list[str]

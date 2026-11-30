@@ -93,6 +93,9 @@ from records import (
     renewal_problem,
     new_service_id,
     setting_problem,
+    whole_setting,
+    RENEWAL_COLUMNS,
+    RESERVED_SOURCES,
 )
 from contract import Items, Page, takes
 from roles import ADMIN, DELETE, MACHINE, MACHINE_CALLER, MANAGE, PUBLIC, READ, WRITE, action, allowed
@@ -367,6 +370,20 @@ def cors_headers(origin: str | None, allowed: str | None) -> dict[str, str]:
     return {"Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true"}
 
 
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")  # they change nothing: every GET route needs READ or is public
+
+
+def foreign_origin(request: Request, allowed_here: bool) -> bool:
+    """Whether a request that can change something was sent by a page of another site. A browser names
+    that page in Origin, and sends the Access cookie with it, so the cookie alone proves nothing. A
+    request with no Origin is not from a page: a script or another service. allowed_here: the origin
+    is in ALLOWED_ORIGINS."""
+    origin = request.headers.get("origin")
+    if request.method in SAFE_METHODS or origin is None or allowed_here:
+        return False
+    return origin not in (f"https://{request.url.netloc}", f"{request.url.scheme}://{request.url.netloc}")
+
+
 @app.middleware("http")
 async def identify(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     request.state.request_id = request.headers.get("cf-ray") or str(uuid.uuid4())
@@ -385,6 +402,10 @@ async def identify(request: Request, call_next: Callable[[Request], Awaitable[Re
         wanted = request.headers.get("access-control-request-headers")
         if wanted:
             response.headers["Access-Control-Allow-Headers"] = wanted
+    elif foreign_origin(request, bool(cors)):
+        record = {"event": "carmen_foreign_origin", "origin": str(request.headers.get("origin"))[:200], "method": request.method}
+        logger.warning(json.dumps({**record, "path": request.url.path[:200], "request_id": request.state.request_id}))
+        response = error(request, 403)
     elif request.url.path != HEALTH_PATH:
         request.state.identity, response = await resolve_identity(request)
     if response is None:
@@ -528,13 +549,6 @@ def takes_over(request: Request, changed: Values, owner_id: object) -> bool:
     return "owner_id" in changed and not may_delete(request, owner_id)
 
 
-def whole_setting(value: object, fallback: int, least: int = 0) -> int:
-    """A setting that is a whole number: the stored value, or the fallback when it is missing, is not
-    plain digits (nine at most, as records.setting_problem allows), or is under least."""
-    text = str(value) if value is not None else ""
-    return int(text) if text.isascii() and text.isdigit() and len(text) <= 9 and int(text) >= least else fallback
-
-
 def may_delete(request: Request, owner_id: object) -> bool:
     """True for a role that may delete anything, and for the caller's own record (a note they logged, a task they own)."""
     identity: Identity = request.state.identity
@@ -615,10 +629,11 @@ async def list_companies(
             params.append(value)
     if q:
         where.append(
-            "(name LIKE ? OR domain LIKE ? OR EXISTS (SELECT 1 FROM contact"
-            " WHERE contact.company_id = company.id AND (contact.name LIKE ? OR contact.email LIKE ?)))"
+            # Not LIKE: D1 refuses a LIKE pattern over 50 bytes. The database lowercases both sides.
+            "(instr(lower(name), lower(?)) OR instr(lower(domain), lower(?)) OR EXISTS (SELECT 1 FROM contact"
+            " WHERE contact.company_id = company.id AND (instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))))"
         )
-        params += [f"%{q}%"] * 4
+        params += [q] * 4
     sql = f"SELECT * FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
     try:
         result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
@@ -676,8 +691,8 @@ async def get_company(request: Request, company_id: str) -> JSONResponse:
             "contacts": contacts["results"],
             "open_tasks": tasks["results"],
             "services": services["results"],
-            "open_deals": [deal_out(deal) for deal in deals["results"]],
-            "active_agreements": [agreement_out(agreement) for agreement in agreements["results"]],
+            "open_deals": [with_services(deal) for deal in deals["results"]],
+            "active_agreements": [with_services(agreement) for agreement in agreements["results"]],
         }
     )
 
@@ -1496,10 +1511,8 @@ async def queue_rescore(env: Any, force: bool = False) -> bool:
 def rescore_due(settings: dict[str, str]) -> bool:
     """Whether a rescore job waits and may run by itself: a request is set, the switch is not OFF,
     and the job was not stopped after a failure (specs/053-rescore-failures/spec.md)."""
-    try:
-        stopped = int(settings.get(RESCORE_FAILURES) or 0) >= int(settings.get(RESCORE_ATTEMPTS) or MAX_RESCORE_ATTEMPTS)
-    except ValueError:
-        stopped = False  # a value that is no number stops nothing: rescore_job reads it again and fails loudly
+    failures = whole_setting(settings.get(RESCORE_FAILURES), 0)
+    stopped = failures >= whole_setting(settings.get(RESCORE_ATTEMPTS), MAX_RESCORE_ATTEMPTS, 1)
     return bool(settings.get(RESCORE)) and settings.get(RESCORE_AUTO) != "OFF" and not stopped
 
 
@@ -1522,8 +1535,8 @@ async def rescore_job(env: Any, job: str, force: bool = False) -> int | None:
         keys = (RESCORE, RESCORE_AUTO, RESCORE_FAILURES, RESCORE_ATTEMPTS, "digest.recipient")
         found = await database.prepare(f"SELECT key, value FROM setting WHERE key IN ({', '.join('?' * len(keys))})").bind(*keys).all()
         settings: dict[str, str] = {row["key"]: row["value"] for row in found["results"]}
-        failures = int(settings.get(RESCORE_FAILURES) or 0)
-        limit = int(settings.get(RESCORE_ATTEMPTS) or MAX_RESCORE_ATTEMPTS)
+        failures = whole_setting(settings.get(RESCORE_FAILURES), 0)
+        limit = whole_setting(settings.get(RESCORE_ATTEMPTS), MAX_RESCORE_ATTEMPTS, 1)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_error", "step": "read_rescore_settings", "error": type(e).__name__, "description": str(e)}))
         return None
@@ -1660,12 +1673,13 @@ async def rescore_all(request: Request) -> int:
         by_id = {criterion["id"]: criterion for criterion in criteria}
         answers: dict[str, Row] = {}
         pending: list[Any] = []
+        new_points: dict[str, list[Any]] = {}  # by company: they go in the batch that holds its scores
         for row in rows:
             answers.setdefault(row["company_id"], {})[row["criterion_id"]] = row["value"]
             earned = points(by_id[row["criterion_id"]], row["value"])
             if earned is not None and abs(earned - row["points"]) > 1e-9:
                 sql = "UPDATE rubric_answer SET points = ? WHERE company_id = ? AND criterion_id = ?"
-                pending.append(database.prepare(sql).bind(earned, row["company_id"], row["criterion_id"]))
+                new_points.setdefault(row["company_id"], []).append(database.prepare(sql).bind(earned, row["company_id"], row["criterion_id"]))
         companies: list[Row] = [company for company in found if waiting is None or company["id"] in waiting]
         if waiting is None:
             count = len(companies)
@@ -1674,6 +1688,7 @@ async def rescore_all(request: Request) -> int:
         ids: list[str] = []
         for company in [*companies, None]:  # None: the end, where what is left is written
             if company:
+                pending += new_points.get(company["id"], [])
                 pending += score_writes(request, company, score(criteria, answers.get(company["id"], {}), services, thresholds))
                 ids.append(company["id"])
             if pending and (company is None or len(pending) >= 50):  # each batch is one transaction; a company's statements stay together
@@ -1895,6 +1910,7 @@ async def create_criterion(request: Request, body: dict[str, Any]) -> JSONRespon
 @app.patch("/api/v1/rubric/{criterion_id}", response_model=models.RubricCriterion)
 @action(MANAGE)
 @takes(models.CriterionBody)
+@reread
 async def update_criterion(request: Request, criterion_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, CRITERION_FIELDS)
@@ -1925,8 +1941,13 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
     try:
         await audit(request, f"the rubric question {current['prompt']}", None, current, changed)  # no company: the Worker log only
         statements = [update(db(request), "rubric_criterion", changed, criterion_id, stamp=False)]
+        if {"answer_type", "config_json"} & set(changed):
+            # The two were checked against each other, so both must still be as read.
+            read = {column: current[column] for column in ("answer_type", "config_json")}
+            statements.insert(0, edit_guard(db(request), "rubric_criterion", criterion_id, current, read))
+        place = len(statements) - 1  # where the update is
         results = await db(request).batch(statements + ([rescore_mark(db(request))] if rescore else []))
-        row = results[0]["results"][0]
+        row = results[place]["results"][0]
     except Exception as e:
         return failed(request, "update_criterion", e)
 
@@ -2418,14 +2439,15 @@ DEAL_SELECT = (
 OPEN_DEALS_OF = f"{DEAL_SELECT} WHERE d.company_id = ? AND d.stage NOT IN ('WON', 'LOST') ORDER BY d.created_at DESC, d.id"
 
 
-def deal_out(row: Row) -> Row:
-    """A deal as returned to a caller: the services it covers are a list."""
+def with_services(row: Row) -> Row:
+    """A deal or an agreement as returned to a caller: the services it covers are a list."""
     return {**row, "service_ids": sorted(row["service_ids"].split(",")) if row["service_ids"] else []}
 
 
-def deal_services(database: Any, deal_id: str, service_ids: list[str]) -> list[Any]:
-    sql = "INSERT INTO deal_service (deal_id, service_id) VALUES (?, ?)"
-    return [database.prepare(sql).bind(deal_id, service_id) for service_id in service_ids]
+def service_links(database: Any, record: str, record_id: str, service_ids: list[str]) -> list[Any]:
+    """The statements that link services to a record. record is "deal" or "agreement", never from a caller."""
+    sql = f"INSERT INTO {record}_service ({record}_id, service_id) VALUES (?, ?)"
+    return [database.prepare(sql).bind(record_id, service_id) for service_id in service_ids]
 
 
 async def contact_outside(database: Any, values: Values, company_id: str) -> bool:
@@ -2458,7 +2480,7 @@ async def list_deals(
         result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
     except Exception as e:
         return failed(request, "list_deals", e)
-    result["results"] = [deal_out(row) for row in result["results"]]
+    result["results"] = [with_services(row) for row in result["results"]]
     return page(result, limit, cursor)
 
 
@@ -2489,7 +2511,7 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
     values["id"] = str(uuid.uuid4())
     values["name"] = values.get("name") or f"{company['name'] or company['domain'] or 'New'} deal"
     values.setdefault("owner_id", request.state.identity["id"])  # the creator owns it unless the body says otherwise
-    statements = [insert(database, "deal", values), *deal_services(database, values["id"], services)]
+    statements = [insert(database, "deal", values), *service_links(database, "deal", values["id"], services)]
     if company["stage"] == "LEAD":
         # The first deal means the company is in conversation. The change is on the timeline.
         sql = f"UPDATE company SET stage = 'PROSPECT', updated_at = {NOW} WHERE id = ? AND stage = 'LEAD'"
@@ -2514,7 +2536,7 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
         row = await database.prepare(f"{DEAL_SELECT} WHERE d.id = ?").bind(values["id"]).first()
     except Exception as e:
         return failed(request, "insert_deal", e)
-    return JSONResponse(deal_out(row), status_code=201)
+    return JSONResponse(with_services(row), status_code=201)
 
 
 @app.get("/api/v1/deals/{deal_id}", response_model=contract.DealOut)
@@ -2524,7 +2546,7 @@ async def get_deal(request: Request, deal_id: str) -> JSONResponse:
         row = await db(request).prepare(f"{DEAL_SELECT} WHERE d.id = ?").bind(deal_id).first()
     except Exception as e:
         return failed(request, "load_deal", e)
-    return JSONResponse(deal_out(row)) if row else error(request, 404)
+    return JSONResponse(with_services(row)) if row else error(request, 404)
 
 
 @app.patch("/api/v1/deals/{deal_id}", response_model=contract.DealOut)
@@ -2546,7 +2568,7 @@ async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> J
         return failed(request, "load_deal", e)
     if not found:
         return error(request, 404)
-    current = deal_out(found)
+    current = with_services(found)
 
     changed = {column: value for column, value in values.items() if value != current[column]}
     if services is not None and services == current["service_ids"]:
@@ -2590,13 +2612,13 @@ async def update_deal(request: Request, deal_id: str, body: dict[str, Any]) -> J
         if services is not None:
             statements.append(database.prepare(f"UPDATE deal SET updated_at = {NOW} WHERE id = ?").bind(deal_id))
             statements.append(database.prepare("DELETE FROM deal_service WHERE deal_id = ?").bind(deal_id))
-            statements += deal_services(database, deal_id, services)
+            statements += service_links(database, "deal", deal_id, services)
         await database.batch(statements)
         # Read back: the database sets closed_at when a deal closes and clears it when it reopens.
         row = await database.prepare(f"{DEAL_SELECT} WHERE d.id = ?").bind(deal_id).first()
     except Exception as e:
         return failed(request, "update_deal", e)
-    return JSONResponse(deal_out(row))
+    return JSONResponse(with_services(row))
 
 
 # WRITE, not DELETE: a MEMBER may delete a deal they own. may_delete decides.
@@ -2614,7 +2636,7 @@ async def delete_deal(request: Request, deal_id: str) -> Response:
     if not may_delete(request, found["owner_id"]):
         return error(request, 403)
 
-    current = deal_out(found)
+    current = with_services(found)
     kept = ("stage", "engagement_model", "one_time_value_cents", "monthly_value_cents", "currency")
     kept += ("expected_close_date", "closed_at", "lost_reason", "notes", "owner_id", "service_ids")
     was = {column: current[column] for column in kept if current[column] not in (None, [])}
@@ -2643,22 +2665,12 @@ AGREEMENT_LINKS = {"parent_agreement_id": "agreement", "deal_id": "deal"}
 DOCUMENT_COLUMNS = "id, company_id, agreement_id, file_name, content_type, size_bytes, sha256, uploaded_by, uploaded_at"
 
 
-def agreement_out(row: Row) -> Row:
-    """An agreement as returned to a caller: the services it covers are a list."""
-    return {**row, "service_ids": sorted(row["service_ids"].split(",")) if row["service_ids"] else []}
-
-
 # The open tasks that renewal alerts made for an agreement.
 RENEWAL_TASKS = "FROM task WHERE agreement_id = ? AND status = 'OPEN' AND title LIKE 'Renewal:%'"
 
 
 def agreement_label(agreement: Row) -> str:
     return f"the agreement {agreement['title'] or agreement['type']}"
-
-
-def agreement_services(database: Any, agreement_id: str, service_ids: list[str]) -> list[Any]:
-    sql = "INSERT INTO agreement_service (agreement_id, service_id) VALUES (?, ?)"
-    return [database.prepare(sql).bind(agreement_id, service_id) for service_id in service_ids]
 
 
 async def link_outside(database: Any, values: Values, company_id: str) -> str | None:
@@ -2736,7 +2748,7 @@ async def list_agreements(
         result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
     except Exception as e:
         return failed(request, "list_agreements", e)
-    result["results"] = [agreement_out(row) for row in result["results"]]
+    result["results"] = [with_services(row) for row in result["results"]]
     return page(result, limit, cursor)
 
 
@@ -2769,7 +2781,7 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
     values.setdefault("owner_id", request.state.identity["id"])  # the creator owns it unless the body says otherwise
     if values.get("status") == "TERMINATED" and not values.get("terminated_at"):
         values["terminated_at"] = utc_now()
-    statements = [insert(database, "agreement", values), *agreement_services(database, values["id"], services)]
+    statements = [insert(database, "agreement", values), *service_links(database, "agreement", values["id"], services)]
     if values.get("status") == "ACTIVE":
         # Always added: the statements do nothing for a customer, and the stage that was read may be old.
         statements += company_stage_move(
@@ -2780,7 +2792,7 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
         row = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(values["id"]).first()
     except Exception as e:
         return failed(request, "insert_agreement", e)
-    return JSONResponse(agreement_out(row), status_code=201)
+    return JSONResponse(with_services(row), status_code=201)
 
 
 @app.get("/api/v1/agreements/{agreement_id}", response_model=contract.AgreementDetail)
@@ -2799,8 +2811,8 @@ async def get_agreement(request: Request, agreement_id: str) -> JSONResponse:
         return error(request, 404)
     return JSONResponse(
         {
-            **agreement_out(row),
-            "children": [agreement_out(child) for child in children["results"]],
+            **with_services(row),
+            "children": [with_services(child) for child in children["results"]],
             "documents": documents["results"],
         }
     )
@@ -2825,7 +2837,7 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         return failed(request, "load_agreement", e)
     if not found:
         return error(request, 404)
-    current = agreement_out(found)
+    current = with_services(found)
     company_id = current["company_id"]
 
     changed = {column: value for column, value in values.items() if value != current[column]}
@@ -2861,6 +2873,10 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
     try:
         # The record of the old values comes first, in the same transaction as the edit.
         statements = await audit(request, agreement_label(current), company_id, current, edits, guard=("agreement", agreement_id))
+        if set(RENEWAL_COLUMNS) & set(changed):
+            # The renewal rule was checked on the whole agreement, so all it read must still be so.
+            read = {column: current[column] for column in RENEWAL_COLUMNS}
+            statements.insert(0, edit_guard(database, "agreement", agreement_id, current, read))
         if changed:
             # An end date set by hand starts the renewals from its own day: the kept day is emptied.
             forget: Values = {"renewal_day": None} if "end_date" in changed else {}
@@ -2868,7 +2884,7 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         if services is not None:
             statements.append(database.prepare(f"UPDATE agreement SET updated_at = {NOW} WHERE id = ?").bind(agreement_id))
             statements.append(database.prepare("DELETE FROM agreement_service WHERE agreement_id = ?").bind(agreement_id))
-            statements += agreement_services(database, agreement_id, services)
+            statements += service_links(database, "agreement", agreement_id, services)
         if changed.get("status") == "ACTIVE":
             # Always added: the statements do nothing for a customer, and the stage that was read may be old.
             statements += company_stage_move(
@@ -2885,7 +2901,7 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         return failed(request, "update_agreement", e)
     if changed.get("status") == "COMPLETED" and row["renewal_policy"] == "ONE_TIME":
         await queue_proposals(request.scope["env"], agreement_id)  # logs a failure itself; the edit stands
-    return JSONResponse(agreement_out(row))
+    return JSONResponse(with_services(row))
 
 
 # Approving a renewal is its own action, not an edit of the end date: the end moves forward by the
@@ -2936,14 +2952,16 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         }
         # Both writes hold only while the agreement still ends on the date that was read, so that two
         # approvals at the same moment add one term and one entry.
-        still = "EXISTS (SELECT 1 FROM agreement WHERE id = ? AND end_date = ? AND status = 'ACTIVE')"
+        as_read = "end_date = ? AND status = 'ACTIVE' AND renewal_policy = 'APPROVAL' AND term_months = ?"
+        still = f"EXISTS (SELECT 1 FROM agreement WHERE id = ? AND {as_read})"
+        term = found["term_months"]
         marks = ", ".join("?" * len(entry))
         statements = [
-            database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {still}").bind(*entry.values(), agreement_id, seen),
+            database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {still}").bind(*entry.values(), agreement_id, seen, term),
             database.prepare(
                 f"UPDATE agreement SET end_date = ?, renewal_day = COALESCE(renewal_day, ?), updated_at = {NOW}"
-                " WHERE id = ? AND end_date = ? AND status = 'ACTIVE' RETURNING id"
-            ).bind(end_date, day, agreement_id, seen),
+                f" WHERE id = ? AND {as_read} RETURNING id"
+            ).bind(end_date, day, agreement_id, seen, term),
             # The task that the alert made is done: the renewal it asked for was decided. Closed only
             # when the statement above took effect, so a refused approval leaves the task open.
             database.prepare(
@@ -2960,7 +2978,7 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         # written before that could be known, so this one says that nothing was changed.
         log_change(request, f"The renewal of {agreement_label(found)} was not approved after all: another change came first.", found["company_id"])
         return error(request, 409)
-    return JSONResponse(agreement_out(row))
+    return JSONResponse(with_services(row))
 
 
 # WRITE, not DELETE: a MEMBER may delete an agreement they own. may_delete decides.
@@ -2984,7 +3002,7 @@ async def delete_agreement(request: Request, agreement_id: str) -> Response:
     if found["status"] != "DRAFT" or found["children"]:
         return error(request, 409)  # only a draft with no children can be deleted
 
-    current = agreement_out(found)
+    current = with_services(found)
     was = {**held(current, AGREEMENT_FIELDS), **({"service_ids": current["service_ids"]} if current["service_ids"] else {})}
     try:
         statements = [
@@ -3301,10 +3319,13 @@ def now_ms() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+MAX_IDS = 20  # the most ids one request may name; D1 takes at most 100 bound values in a statement
+
+
 async def usable_models(database: Any, model_ids: list[str], capability: str) -> list[Row] | None:
     """The models, in the order given, or None unless every one exists, is enabled, has the
     capability (can_research or can_score), and belongs to a provider that has an adapter."""
-    if not model_ids:
+    if not model_ids or len(model_ids) > MAX_IDS:
         return None
     marks = ", ".join("?" * len(model_ids))
     found = await database.prepare(f"SELECT * FROM ai_model WHERE id IN ({marks})").bind(*model_ids).all()
@@ -3720,7 +3741,7 @@ async def list_runs(
 @action(READ)
 async def compare_runs(request: Request, company_id: str, run_ids: str) -> JSONResponse:
     wanted = [run_id for run_id in run_ids.split(",") if run_id]
-    if not wanted:
+    if not wanted or len(wanted) > MAX_IDS:
         return error(request, 400)
     database, marks = db(request), ", ".join("?" * len(wanted))
     try:
@@ -3809,6 +3830,11 @@ async def rate_run(request: Request, run_id: str, body: dict[str, Any]) -> JSONR
     return JSONResponse(row)
 
 
+def proposal_subject(facts: dict[str, Row], model: str) -> Callable[[str], str]:
+    """The start of the sentence for a decision on a proposed fact: its key and its value."""
+    return lambda fact_id: f'The fact {facts[fact_id]["key"]} "{facts[fact_id]["value"]}", proposed by the run by {model},'
+
+
 @app.post("/api/v1/runs/{run_id}/facts/decide", response_model=Items[models.AiRunFact])
 @action(WRITE)
 @takes(contract.DecideBody)
@@ -3849,10 +3875,9 @@ async def decide_facts(request: Request, run_id: str, body: dict[str, Any]) -> J
         if decisions:
             # First: nothing is written unless every one of these facts is still proposed.
             statements.append(still_proposed(database, list(decisions)))
-            before = {open_facts[fact_id]["key"]: "PROPOSED" for fact_id in decisions}
-            after = {open_facts[fact_id]["key"]: decision for fact_id, decision in decisions.items()}
-            by = run["model_label"]
-            statements += await audit(request, "the proposed facts", run["company_id"], before, after, lambda key: f"The fact {key}, proposed by the run by {by},")
+            # By id: two proposals may have one key, and each decision gets its own sentence.
+            before = dict.fromkeys(decisions, "PROPOSED")
+            statements += await audit(request, "the proposed facts", run["company_id"], before, decisions, proposal_subject(open_facts, run["model_label"]))
         for fact_id, decision in decisions.items():
             fact = open_facts[fact_id]
             statements.append(database.prepare("UPDATE ai_run_fact SET decision = ? WHERE id = ?").bind(decision, fact_id))
@@ -3969,7 +3994,8 @@ UNTOUCHED = (
         f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE company_id = company.id)"
         for table in ("activity", "task", "deal", "agreement", "document", "ai_run", "rubric_answer")
     )
-    + " AND NOT EXISTS (SELECT 1 FROM enrichment_fact WHERE company_id = company.id AND source != 'CSV')"
+    # A fact that the importer or the uptime checker wrote is no person's work (RESERVED_SOURCES).
+    + f" AND NOT EXISTS (SELECT 1 FROM enrichment_fact WHERE company_id = company.id AND source NOT IN {RESERVED_SOURCES})"
     + " AND NOT EXISTS (SELECT 1 FROM contact WHERE company_id = company.id"
     + " AND strftime('%s', contact.created_at) - strftime('%s', company.created_at) > 60)"
 )
@@ -4157,26 +4183,74 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> Non
 
 
 async def process_import(env: Any, import_id: str) -> None:
-    """Carry out one queued import. Never raises: a failure is recorded in the result."""
+    """Carry out one queued import. Never raises: a failure is recorded in the result.
+
+    The delivery claims the import first, so the rows are stored once. A delivery that gets no claim
+    does nothing: an import that no delivery finishes is ended by the scheduler (stop_stuck_imports).
+    """
     database, store = env.DB, env.DOCS
     result: Row = {"status": "DONE", "message": None, "duplicates": [], "errors": []}
     try:
-        batch = await database.prepare("SELECT * FROM import_batch WHERE id = ?").bind(import_id).first()
-        if not batch or await get_json(store, import_key(import_id, "result")):
-            return import_log(import_id, "skipped", "no such import, or it is finished")
-        begun = await database.prepare("SELECT COUNT(*) AS n FROM company WHERE import_batch_id = ?").bind(import_id).first()
-        if begun["n"]:
-            # Delivered a second time: the first attempt was cut off. Its companies stay, and undo removes them.
-            result.update(status="FAILED", message="The import was interrupted and did not finish")
-        else:
-            await import_rows(database, batch, await get_json(store, import_key(import_id, "input")), result)
+        claim = f"UPDATE import_batch SET started_at = {NOW} WHERE id = ? AND started_at IS NULL RETURNING *"
+        batch = await database.prepare(claim).bind(import_id).first()
+    except Exception as e:
+        # Whether another delivery works on it cannot be told, so no result is written.
+        return import_log(import_id, "claim_failed", f"{type(e).__name__}: {e}")
+    if not batch:
+        return import_log(import_id, "skipped", "no such import, or another delivery has or had it")
+    try:
+        await import_rows(database, batch, await get_json(store, import_key(import_id, "input")), result)
     except Exception as e:
         import_log(import_id, "failed", f"{type(e).__name__}: {e}")
         result.update(status="FAILED", message="The import failed before it finished")
     try:
         await put_json(store, import_key(import_id, "result"), result)
     except Exception as e:
-        import_log(import_id, "result_not_stored", f"{type(e).__name__}: {e}")
+        return import_log(import_id, "result_not_stored", f"{type(e).__name__}: {e}")
+    try:
+        await database.prepare(IMPORT_FINISHED).bind(import_id).run()
+    except Exception as e:  # the scheduler finds the result and sets the mark
+        import_log(import_id, "finish_not_marked", f"{type(e).__name__}: {e}")
+
+
+IMPORT_FINISHED = f"UPDATE import_batch SET finished_at = {NOW} WHERE id = ? AND finished_at IS NULL"
+# The fallback for the setting import.stuck_minutes, and the least it may be: above the longest a queue consumer may work.
+IMPORT_STUCK_SETTING = "import.stuck_minutes"
+IMPORT_STUCK_MINUTES = 60
+STUCK_IMPORTS = (
+    "SELECT id, started_at FROM import_batch WHERE finished_at IS NULL"
+    " AND COALESCE(started_at, created_at) < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) ORDER BY created_at, id LIMIT 25"
+)
+STUCK_IMPORT = "The import did not finish and was stopped"
+
+
+async def stop_stuck_imports(env: Any, settings: dict[str, str]) -> int:
+    """The scheduler's step for imports that nothing works on any more. One whose result is stored only
+    lacks its mark. Any other gets a FAILED result, so it can be undone. Returns how many were ended
+    that way. One import that fails does not stop the others; the step then raises, so the run names it."""
+    database, store = env.DB, env.DOCS
+    age = f"-{whole_setting(settings.get(IMPORT_STUCK_SETTING), IMPORT_STUCK_MINUTES, STUCK_RUN_FLOOR)} minutes"
+    found = await database.prepare(STUCK_IMPORTS).bind(age).all()
+    ended, problem = 0, None
+    for row in found["results"]:
+        import_id: str = row["id"]
+        try:
+            if await get_json(store, import_key(import_id, "result")) is None:
+                # Marked first, and only while it is as read: a delivery that claims it meanwhile wins,
+                # and one that comes after this gets no claim.
+                mark = f"UPDATE import_batch SET started_at = {NOW} WHERE id = ? AND finished_at IS NULL AND started_at IS ? RETURNING id"
+                if not await database.prepare(mark).bind(import_id, row["started_at"]).first():
+                    continue
+                await put_json(store, import_key(import_id, "result"), {"status": "FAILED", "message": STUCK_IMPORT, "duplicates": [], "errors": []})
+                import_log(import_id, "failed", STUCK_IMPORT)
+                ended += 1
+            await database.prepare(IMPORT_FINISHED).bind(import_id).run()
+        except Exception as e:
+            import_log(import_id, "stop_failed", f"{type(e).__name__}: {e}")
+            problem = e
+    if problem:
+        raise RuntimeError(f"a stuck import could not be ended: {type(problem).__name__}") from problem
+    return ended
 
 
 @app.get("/api/v1/imports/{import_id}", response_model=contract.ImportStatus)
@@ -4258,7 +4332,7 @@ async def fact_types(database: Any, source: str) -> tuple[dict[str, str], str]:
         same = await database.prepare(sql).bind(source).first()
     except Exception as e:
         raise StepFailed("load_fact_keys", e) from e
-    return {row["key"]: row["value_type"] for row in known["results"]}, source if same else "API"
+    return {row["key"]: row["value_type"] for row in known["results"]}, source if same and source not in RESERVED_SOURCES else "API"
 
 
 async def find_lead(database: Any, domain: str | None, source: str, source_ref: str | None) -> Row | None:
@@ -4317,6 +4391,10 @@ async def create_lead(database: Any, body: Row) -> Row:
         if contact and not any((row[who] or "").lower() == contact[who].lower() for row in known):
             contact_id = str(uuid.uuid4())
             primary = 0 if any(row["is_primary"] for row in known) else 1
+            if company:
+                # The contacts were read before this batch, so it fails if the person is on the company by now.
+                sql = f"SELECT CASE WHEN EXISTS (SELECT 1 FROM contact WHERE company_id = ? AND lower({who}) = lower(?)) THEN abs(-9223372036854775808) ELSE 1 END"
+                statements.append(database.prepare(sql).bind(company_id, contact[who]))
             statements.append(insert(database, "contact", {**contact, "id": contact_id, "company_id": company_id, "is_primary": primary}))
         if lead.get("note"):
             entry = {"id": str(uuid.uuid4()), "company_id": company_id, "contact_id": contact_id, "kind": "NOTE", "body": lead["note"]}
@@ -4329,9 +4407,9 @@ async def create_lead(database: Any, body: Row) -> Row:
                 await database.batch(statements)  # all of it or none: one transaction
             return {"company_id": company_id, "created": not company}
         except Exception as e:
-            if attempt == 1 and db_status(e) == 409:
-                # Another call was first: it made the company with this domain, or gave an existing
-                # company its primary contact. Read again, match it, and add to it.
+            if attempt == 1 and (db_status(e) == 409 or MOVED in str(e)):
+                # Another call was first: it made the company with this domain or this source_ref, put
+                # this person on it, or gave an existing company its primary contact. Read again, match it, and add to it.
                 continue
             raise StepFailed("store_lead", e) from e
     raise StepFailed("store_lead", RuntimeError("the lead matched no company and could not be created"))
@@ -4358,7 +4436,8 @@ async def add_facts(database: Any, body: Row) -> Row:
     if not company:
         raise LookupError("no such company")
     types, _ = await fact_types(database, wanted["source"])
-    statements = fact_inserts(database, company["id"], body.get("facts"), wanted["source"], types)
+    source: str = "API" if wanted["source"] in RESERVED_SOURCES else wanted["source"]
+    statements = fact_inserts(database, company["id"], body.get("facts"), source, types)
     try:
         await database.batch(statements)
     except Exception as e:
@@ -4454,10 +4533,12 @@ async def notification(
     agreement_id: str | None = None,
     since: str | None = None,
     task: Values | None = None,
+    holds: tuple[str, tuple[object, ...]] | None = None,
 ) -> Row | None:
     """Record one message, send it, and record what happened (specs/037-record-email-first/spec.md).
     Returns the row as it is stored, or None when nothing was sent: with since, a message of the same
     kind, agreement, and subject that was recorded at or after that moment means another run has this one.
+    holds is a condition and its values: the message is recorded only while it is true.
 
     The record comes first, as QUEUED, so a message is never sent twice because its record could not
     be stored: with no record nothing is sent, and the caller's step fails and is tried again. A task
@@ -4471,13 +4552,15 @@ async def notification(
         # Sent all the same, to the bare address (specs/028-email-names/spec.md, FR-005).
         scheduler_log("no_recipient_name", f"{kind}: the recipient has no name, so the To line shows the address alone")
     # One statement decides and records, so of two runs at the same moment only one sends.
+    condition, values = holds or ("1 = 1", ())
     sql = (
         "INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, status)"
-        " SELECT ?, ?, ?, ?, ?, ?, 'QUEUED' WHERE ? IS NULL OR NOT EXISTS"
-        " (SELECT 1 FROM notification WHERE kind = ? AND agreement_id IS ? AND created_at >= ? AND subject = ?) RETURNING *"
+        " SELECT ?, ?, ?, ?, ?, ?, 'QUEUED' WHERE (? IS NULL OR NOT EXISTS"
+        " (SELECT 1 FROM notification WHERE kind = ? AND agreement_id IS ? AND created_at >= ? AND subject = ?))"
+        f" AND {condition} RETURNING *"
     )
     # The same message has the same subject: an alert for another end date of the agreement is another message.
-    statements = [database.prepare(sql).bind(row_id, kind, recipient, subject, body, agreement_id, since, kind, agreement_id, since, subject)]
+    statements = [database.prepare(sql).bind(row_id, kind, recipient, subject, body, agreement_id, since, kind, agreement_id, since, subject, *values)]
     if task:
         given = {column: value for column, value in task.items() if value is not None}
         marks = ", ".join("?" * len(given))
@@ -4504,14 +4587,14 @@ async def notification(
         return recorded[0]
 
 
-# A message that was recorded more than an hour ago and never got its result: the run was cut off
-# between the record and the send, or after the send. Each one is named in one digest, the first
-# that is made after it: the list starts an hour before the digest before this one.
+# A message that failed, or that was recorded more than an hour ago and never got its result: the
+# run was cut off between the record and the send, or after the send. Each one is named in one
+# delivered digest, the first made after it: the list starts an hour before the last delivered one.
 STAMP = "'%Y-%m-%dT%H:%M:%SZ'"
 UNSENT = (
-    "SELECT kind, subject, created_at FROM notification WHERE status = 'QUEUED'"
+    "SELECT kind, subject, status, created_at FROM notification WHERE status IN ('QUEUED', 'FAILED')"
     f" AND created_at <= strftime({STAMP}, 'now', '-1 hour') AND created_at > coalesce((SELECT strftime({STAMP}, max(created_at), '-1 hour')"
-    " FROM notification WHERE kind = 'DAILY_DIGEST'), '') ORDER BY created_at, id LIMIT ?"
+    " FROM notification WHERE kind = 'DAILY_DIGEST' AND status IN ('SENT', 'STUBBED')), '') ORDER BY created_at, id LIMIT ?"
 )
 
 
@@ -4543,12 +4626,14 @@ async def end_agreements(env: Any, date: str) -> dict[str, int]:
         logger.info(json.dumps(record))
         # Both hold only while the agreement is still active and still past its end date, so two runs
         # at the same moment end it once, and a renewal approved in between is left alone.
-        still = "status = 'ACTIVE' AND end_date < ?"
+        # The status it becomes comes from the policy, and the sentence names the end date: both as read.
+        still = "status = 'ACTIVE' AND end_date < ? AND end_date = ? AND renewal_policy = ?"
+        read = (date, agreement["end_date"], agreement["renewal_policy"])
         entry = f"INSERT INTO activity (id, company_id, kind, body) SELECT ?, ?, 'SYSTEM', ? WHERE EXISTS (SELECT 1 FROM agreement WHERE id = ? AND {still})"
         ending = f"UPDATE agreement SET status = ?, updated_at = {NOW} WHERE id = ? AND {still} RETURNING id"
         own = [
-            database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"], date),
-            database.prepare(ending).bind(status, agreement["id"], date),
+            database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"], *read),
+            database.prepare(ending).bind(status, agreement["id"], *read),
             # The last active agreement of a customer ended: the company is a former customer. The two
             # statements decide that themselves (specs/064-audit3-scheduler-runs/spec.md).
             *company_stage_move(
@@ -4595,7 +4680,12 @@ async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_
         }
         # The day before the notice date, as in ALERTS_DUE: a run that found the agreement at the same moment makes no second alert.
         since = (datetime.fromisoformat(str(agreement["notice_date"])) - timedelta(days=1)).date().isoformat()
-        if await notification(env, provider, "RENEWAL_ALERT", recipient, subject, body, agreement["id"], since, task):
+        # Not for an agreement that was renewed, ended, or changed since it was read.
+        holds = (
+            "EXISTS (SELECT 1 FROM agreement WHERE id = ? AND status = 'ACTIVE' AND end_date = ? AND renewal_policy IS ?)",
+            (agreement["id"], agreement["end_date"], agreement["renewal_policy"]),
+        )
+        if await notification(env, provider, "RENEWAL_ALERT", recipient, subject, body, agreement["id"], since, task, holds):
             made += 1
     return made
 
@@ -4645,10 +4735,10 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
     variable EMAIL_PROVIDER says, and makes the digest now. The Cron Trigger never sets it.
     """
     provider = notify.PROVIDERS["CLOUDFLARE"] if email else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "alerts": 0, "digest": None, "failed": []}
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
-        f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}')"
+        f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
     )
     try:
         found = await env.DB.prepare(sql).all()
@@ -4671,6 +4761,11 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
     except Exception as e:
         scheduler_log("failed", f"stop_stuck_runs: {type(e).__name__}: {e}")
         summary["failed"].append("stop_stuck_runs")
+    try:
+        summary["imports_stopped"] = await stop_stuck_imports(env, settings)
+    except Exception as e:
+        scheduler_log("failed", f"stop_stuck_imports: {type(e).__name__}: {e}")
+        summary["failed"].append("stop_stuck_imports")
     try:
         summary["uptime"] = await uptime_checks(env, settings)
     except Exception as e:
@@ -4757,6 +4852,7 @@ UPTIME_SETTINGS = {
 UPTIME_SCAN = 2
 UPTIME_COUNTS = (
     "SELECT c.id, c.website, c.domain, c.stage, c.archived_at, COUNT(u.id) AS checks, COALESCE(SUM(u.up), 0) AS ups,"
+    " (SELECT x.id FROM uptime_check x WHERE x.company_id = c.id ORDER BY x.checked_at DESC, x.id DESC LIMIT 1) AS newest,"
     " (SELECT f.value FROM enrichment_fact f WHERE f.company_id = c.id AND f.key = 'uptime_percent'"
     " ORDER BY f.observed_at DESC, f.created_at DESC LIMIT 1) AS stored"
     " FROM company c LEFT JOIN uptime_check u ON u.company_id = c.id"
@@ -4777,24 +4873,42 @@ def uptime_setting(settings: dict[str, str], key: str) -> int:
     return whole_setting(settings.get(key), UPTIME_SETTINGS[key], 1)
 
 
-def uptime_writes(database: Any, company: Row, check: Row) -> list[Any]:
-    """The statements that store one check of a company, and the fact uptime_percent when the share
-    of successful checks changed. company holds its earlier checks, ups, and the stored fact."""
-    checks, ups = int(company["checks"]) + 1, int(company["ups"]) + int(check["up"])
-    value = f"{pages.percent_up(ups, checks):g}"
-    statements = [insert(database, "uptime_check", {"id": str(uuid.uuid4()), "company_id": company["id"], **check})]
-    if str(company["stored"]) != value:
-        fact: Values = {
-            "id": str(uuid.uuid4()),
-            "company_id": company["id"],
-            "key": "uptime_percent",
-            "value": value,
-            "source": "UPTIME_CHECK",
-            "source_detail": "Carmen uptime checker",
-            "notes": f"{ups} of {checks} daily checks succeeded",
-        }
-        statements.append(insert(database, "enrichment_fact", fact))
-    return statements
+# The fact uptime_percent, computed from the checks that are stored when it is written, in the form
+# "100" or "92.9". Stored only when the check of this batch was stored and the value differs from the
+# company's latest fact. Binds: the fact's id, the check's id, and the company's id twice.
+UPTIME_FACT = (
+    "INSERT INTO enrichment_fact (id, company_id, key, value, source, source_detail, notes)"
+    " SELECT ?, company_id, 'uptime_percent', value, 'UPTIME_CHECK', 'Carmen uptime checker', ups || ' of ' || checks || ' daily checks succeeded'"
+    " FROM (SELECT company_id, SUM(up) AS ups, COUNT(*) AS checks, printf('%g', round(100.0 * SUM(up) / COUNT(*), 1)) AS value"
+    " FROM uptime_check WHERE EXISTS (SELECT 1 FROM uptime_check WHERE id = ?) AND company_id = ? GROUP BY company_id)"
+    " WHERE value IS NOT (SELECT value FROM enrichment_fact WHERE company_id = ? AND key = 'uptime_percent'"
+    " ORDER BY observed_at DESC, created_at DESC LIMIT 1)"
+)
+# A scheduled check holds in its own insert everything that made the company due: it is still there,
+# still to be measured, with the website that was checked, with days left, and not checked lately.
+STILL_DUE = (
+    "EXISTS (SELECT 1 FROM company WHERE id = ? AND website IS ? AND archived_at IS NULL AND stage IN ('LEAD', 'PROSPECT'))"
+    " AND (SELECT COUNT(*) FROM uptime_check WHERE company_id = ?) < ?"
+    " AND NOT EXISTS (SELECT 1 FROM uptime_check WHERE company_id = ? AND checked_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
+)
+
+
+def uptime_writes(database: Any, company: Row, check: Row, due: tuple[int, str] | None = None) -> list[Any]:
+    """The statements that store one check of a company, and the fact uptime_percent when the share of
+    successful checks changed. due, for a scheduled check, is the window in days and the wait between
+    checks (such as "-23 hours"); a check that is no longer due stores nothing."""
+    check_id, company_id = str(uuid.uuid4()), company["id"]
+    row = {"id": check_id, "company_id": company_id, **check}
+    values = [value for value in row.values() if value is not None]
+    columns = [column for column, value in row.items() if value is not None]
+    condition, held_by = "1 = 1", ()
+    if due:
+        condition, held_by = STILL_DUE, (company_id, company["website"], company_id, due[0], company_id, due[1])
+    sql = f"INSERT INTO uptime_check ({', '.join(columns)}) SELECT {', '.join('?' * len(columns))} WHERE {condition}"
+    return [
+        database.prepare(sql).bind(*values, *held_by),
+        database.prepare(UPTIME_FACT).bind(str(uuid.uuid4()), check_id, company_id, company_id),
+    ]
 
 
 async def uptime_checks(env: Any, settings: dict[str, str]) -> int:
@@ -4810,7 +4924,7 @@ async def uptime_checks(env: Any, settings: dict[str, str]) -> int:
     checks = await asyncio.gather(*(pages.check_site(url) for _, url in due))  # check_site never raises
     statements: list[Any] = []
     for (company, _), check in zip(due, checks):
-        statements += uptime_writes(database, company, check)
+        statements += uptime_writes(database, company, check, (days, wait))
     await database.batch(statements)
     return len(due)
 
@@ -4862,6 +4976,7 @@ async def read_uptime(request: Request, company_id: str) -> JSONResponse:
 # makes the others, one a day. For a person who wants the answer measured again.
 @app.post("/api/v1/companies/{company_id}/uptime", response_model=contract.Uptime)
 @action(WRITE)
+@reread
 async def start_uptime(request: Request, company_id: str) -> JSONResponse:
     database = db(request)
     try:
@@ -4874,12 +4989,21 @@ async def start_uptime(request: Request, company_id: str) -> JSONResponse:
         return error(request, 409)  # not a lead or a prospect, archived, or no public website
     check = await pages.check_site(str(pages.site_url(company["website"])))  # never raises
     try:
-        statements: list[Any] = []
+        # Written only while the company and its checks are as read: the newest check names which they are.
+        same = (
+            "SELECT CASE WHEN (SELECT COUNT(*) FROM uptime_check WHERE company_id = ?1) = ?2 AND (SELECT id FROM uptime_check"
+            " WHERE company_id = ?1 ORDER BY checked_at DESC, id DESC LIMIT 1) IS ?3 THEN 1 ELSE abs(-9223372036854775808) END"
+        )
+        read = {column: company[column] for column in ("website", "stage", "archived_at")}
+        statements: list[Any] = [
+            edit_guard(database, "company", company_id, company, read),
+            database.prepare(same).bind(company_id, company["checks"], company["newest"]),
+        ]
         if company["checks"]:
             before: Row = {"checks": company["checks"], "uptime_percent": company["stored"]}
             statements += await audit(request, "the uptime record", company_id, before, None)
             statements.append(database.prepare("DELETE FROM uptime_check WHERE company_id = ?").bind(company_id))
-        statements += uptime_writes(database, {**company, "checks": 0, "ups": 0}, check)
+        statements += uptime_writes(database, company, check)
         await database.batch(statements)
     except Exception as e:
         return failed(request, "start_uptime", e)
