@@ -7,7 +7,8 @@
 One adapter per AI_PROVIDER code. An adapter has two methods, research and score, and makes plain
 HTTP requests: no provider's Software Development Kit (SDK) is used, because one may not load in a
 Python Worker. The stub is in specs/009-ai-runs/spec.md, Claude in specs/010-ai-adapter-claude/spec.md,
-Workers AI in specs/011-ai-adapter-workers-ai/spec.md, and TypeSafe in specs/012-ai-adapter-typesafe/spec.md.
+Workers AI in specs/011-ai-adapter-workers-ai/spec.md, TypeSafe in specs/012-ai-adapter-typesafe/spec.md, and
+Cloudflare's decision models in specs/072-add-ai-models/spec.md.
 
 Everything a model returns is untrusted. It is cleaned here, by pure functions, before it is stored:
 nothing a model says is taken as an instruction, and nothing is applied to a company by a run.
@@ -407,6 +408,10 @@ WORKERS_AI_CONTEXT = {
     "@cf/openai/gpt-oss-120b": 128_000,
     "@cf/zai-org/glm-5.3": 1_048_576,
     "@cf/meta/llama-3.3-70b-instruct-fp8-fast": 24_000,
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1017": 1_048_576,
+    "@cf/google/gemma-4-26b-a4b-it": 256_000,
+    "@cf/zai-org/glm-4.7-flash": 131_072,
+    "@cf/qwen/qwen3.8-27b": 262_144,
 }
 SMALLEST_CONTEXT = 24_000
 PROMPT_TOKENS = 1_500  # room for the prompt around the pages
@@ -595,9 +600,10 @@ def _chance(value: object) -> float | None:
     return float(value)
 
 
-def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> list[Row]:
+def typesafe_answers(criteria: list[Row], replies: Row, parts: Row, judge: str = "Jev") -> list[Row]:
     """The answers to store, from the model's judgments and, for a NUMBER criterion, from the facts.
-    A criterion that is not settled is left out and counts as unknown."""
+    A criterion that is not settled is left out and counts as unknown. judge is the name a rationale
+    gives the decision model."""
     facts: dict[str, str] = {**parts.get("company", {}), **parts.get("facts", {})}
     answers: list[Row] = []
 
@@ -616,7 +622,7 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> list[Row]
         other: Any = replies.get(f"{criterion['id']}.answerable")
         companion: Row = cast(Row, other) if isinstance(other, dict) else {}
         answerable = _chance(companion.get("noul"))
-        # What the companion said, for the rationale: Jev writes no reason, so this is the one place
+        # What the companion said, for the rationale: a decision model writes no reason, so this is the one place
         # where a reader sees that an answer rests on little.
         if answerable is None:
             evidence = ""
@@ -626,9 +632,9 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> list[Row]
             # Kept or not by its own probability. The companion only marks the evidence.
             yes = _chance(reply.get("noul"))
             if yes is not None and yes >= YES_AT:
-                keep(criterion, "YES", yes, f"Jev: yes {yes:.2f}.{evidence}")
+                keep(criterion, "YES", yes, f"{judge}: yes {yes:.2f}.{evidence}")
             elif yes is not None and yes <= NO_AT:
-                keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}")
+                keep(criterion, "NO", 1 - yes, f"{judge}: no {1 - yes:.2f}.{evidence}")
             continue
         # A rating or a choice. Its companion question decides whether the pick is kept: below
         # ANSWERABLE_AT the material does not settle it, and the criterion is left unknown.
@@ -638,8 +644,19 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> list[Row]
         # The most likely level or option. A rating's average is not used: it is pulled to the middle.
         ranked = {str(name): _chance(chance) or 0.0 for name, chance in cast(dict[Any, Any], chances).items()}
         top = max(ranked, key=lambda name: ranked[name])
-        keep(criterion, top, ranked[top], f"Jev: {'level ' if kind == 'RATING' else ''}{top} at {ranked[top]:.2f}.{evidence}")
+        keep(criterion, top, ranked[top], f"{judge}: {'level ' if kind == 'RATING' else ''}{top} at {ranked[top]:.2f}.{evidence}")
     return answers
+
+
+JUDGMENTS_PER_LINE = 16  # a log line is cut at 8,000 characters, so a long reply takes several lines
+
+
+def log_judgments(event: str, model: object, judged: Row) -> None:
+    """Every judgment is logged, the unsettled ones included, so that a threshold can be checked later."""
+    items = list(judged.items())
+    for start in range(0, len(items), JUDGMENTS_PER_LINE):
+        part = dict(items[start : start + JUDGMENTS_PER_LINE])
+        logger.info(json.dumps({"event": event, "model": model, "answers": part})[:8000])
 
 
 async def typesafe_post(env: Any, body: Row) -> tuple[int, Row]:
@@ -685,8 +702,7 @@ class TypeSafe:
             if not isinstance(found, dict):
                 raise BadOutput("the reply has no answers")
             judged = cast(Row, found)
-            # Every judgment is logged, the unsettled ones included, so that a threshold can be checked later.
-            logger.info(json.dumps({"event": "carmen_typesafe_judgments", "model": reply.get("model"), "answers": judged})[:8000])
+            log_judgments("carmen_typesafe_judgments", reply.get("model"), judged)
             usage: Any = reply.get("usage") if isinstance(reply.get("usage"), dict) else {}
             tokens = {"input_tokens": _count(usage.get("input_tokens")) or 0, "output_tokens": _count(usage.get("output_tokens")) or 0}
             # The reply names the version that answered. It is the pinned one: see specs/027-pin-jev-version/spec.md.
@@ -694,8 +710,74 @@ class TypeSafe:
         return {"answers": typesafe_answers(criteria, judged, parts), **tokens}
 
 
+# ---- Cloudflare's decision models ----------------------------------------------------------------
+# Clef and Clef-flash take the questions Jev takes and answer in the same shape, through the AI
+# binding, so the questions and the rules for an answer are the TypeSafe adapter's. See
+# specs/072-add-ai-models/spec.md.
+#
+# Cloudflare documents that a long state is cut to fit, and the reply does not say so. A score must
+# not rest on cut material, so the size is checked before the call and again from the reply.
+
+DECISION_CONTEXT = {"@cf/cloudflare/clef": 65_536, "@cf/cloudflare/clef-flash": 24_576}  # the documented windows
+SMALLEST_DECISION_CONTEXT = 24_576
+DECISION_NAMES = {"clef": "Clef", "clef-flash": "Clef-flash"}
+MAX_QUESTIONS = 64  # the most one request takes; even, so a criterion and its companion stay together
+# Measured on 2026-11-30: ordinary text is about 4 bytes for each token of the state, and the
+# questions are about 1 byte for each token. Digits reach 1 byte too, which the second check catches.
+STATE_BYTES_PER_TOKEN = 2
+SIZE_LIMIT = 0.9  # of the window: the estimate before the call
+FULL_AT = 0.95  # of the window: the count in the reply
+TOO_LONG = "The material is too long for this model, so it was not scored. Use a model with a larger context window"
+
+
+def json_bytes(value: Row) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
+class Decision:
+    def __init__(self, run: Runner = workers_ai_run) -> None:
+        self.run = run
+
+    async def research(self, env: Any, model: Row, company: Row) -> Row:
+        raise RunError("This model answers questions and cannot research")
+
+    async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
+        model_id = str(model["model_id"])
+        selector = model_id.rsplit("/", 1)[-1]
+        window = DECISION_CONTEXT.get(model_id, SMALLEST_DECISION_CONTEXT)
+        parts = material_parts(material)
+        asked = list(typesafe_questions(criteria).items())
+        batches = [dict(asked[start : start + MAX_QUESTIONS]) for start in range(0, len(asked), MAX_QUESTIONS)]
+        # Every request is measured before the first one is made.
+        for batch in batches:
+            estimate = json_bytes(parts) // STATE_BYTES_PER_TOKEN + json_bytes(batch)
+            if estimate > window * SIZE_LIMIT:
+                logger.error(json.dumps({"event": "carmen_decision_error", "model": model_id, "step": "size", "estimate": estimate, "window": window}))
+                raise RunError(TOO_LONG)
+        judged: Row = {}
+        tokens_in = tokens_out = 0
+        for batch in batches:
+            reply = await self.run(env, model_id, {"model": selector, "state": parts, "questions": batch})
+            found: Any = reply.get("answers")
+            if not isinstance(found, dict):
+                raise BadOutput("the reply has no answers")
+            usage: Any = reply.get("usage") if isinstance(reply.get("usage"), dict) else {}
+            used = _count(usage.get("input_tokens"))
+            # Without the count nothing shows that the model read all of it. Not BadOutput: asking
+            # again would send the same material.
+            if not used or used >= window * FULL_AT:
+                logger.error(json.dumps({"event": "carmen_decision_error", "model": model_id, "step": "reply_size", "input_tokens": used, "window": window}))
+                raise RunError(TOO_LONG if used else "The model did not say how much it read, so nothing was scored")
+            tokens_in += used
+            tokens_out += _count(usage.get("output_tokens")) or 0
+            judged.update(cast(Row, found))
+            log_judgments("carmen_decision_judgments", model_id, cast(Row, found))
+        answers = typesafe_answers(criteria, judged, parts, DECISION_NAMES.get(selector, selector))
+        return {"answers": answers, "input_tokens": tokens_in, "output_tokens": tokens_out}
+
+
 # The providers that can run. A model of any other provider cannot start a run.
-ADAPTERS: dict[str, Adapter] = {"STUB": Stub(), "CLAUDE": Claude(), "WORKERS_AI": WorkersAI(), "TYPESAFE": TypeSafe()}
+ADAPTERS: dict[str, Adapter] = {"STUB": Stub(), "CLAUDE": Claude(), "WORKERS_AI": WorkersAI(), "TYPESAFE": TypeSafe(), "WORKERS_AI_DECISION": Decision()}
 
 
 # ---- Cleaning what a model returns ---------------------------------------------------------------

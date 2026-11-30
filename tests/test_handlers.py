@@ -25,6 +25,7 @@ import app as api  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
 import outbox  # noqa: E402
+import proposals  # noqa: E402
 import runs  # noqa: E402
 import scheduler  # noqa: E402
 import scores  # noqa: E402
@@ -83,6 +84,26 @@ class Database:
         except sqlite3.Error as e:
             self.link.rollback()
             raise RuntimeError(f"D1_ERROR: {e}") from e
+
+
+class ModelCatalog(unittest.TestCase):
+    """The models as the migrations leave them (specs/072-add-ai-models/spec.md)."""
+
+    def test_the_new_models_do_not_change_what_the_proposals_job_tries(self):
+        database = Database()
+        default = "00000000-0000-4000-8000-000000000001"
+        for capability in ("can_research", "can_score"):
+            found = asyncio.run(proposals.proposal_models(database, default, capability, proposals.PROPOSAL_TRIES))
+            self.assertEqual([model["model_id"] for model in found], ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3"], capability)
+
+    def test_every_enabled_model_can_run_and_every_workers_ai_model_has_its_context(self):
+        rows = asyncio.run(Database().prepare("SELECT provider, model_id FROM ai_model WHERE active = 1").all())["results"]
+        for row in rows:
+            self.assertIn(row["provider"], proposals.ai.ADAPTERS, row["model_id"])
+            if row["provider"] == "WORKERS_AI":
+                self.assertIn(row["model_id"], proposals.ai.WORKERS_AI_CONTEXT)
+            if row["provider"] == "WORKERS_AI_DECISION":
+                self.assertIn(row["model_id"], proposals.ai.DECISION_CONTEXT)
 
 
 class Handlers(unittest.TestCase):

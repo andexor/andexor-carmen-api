@@ -85,7 +85,7 @@ Nothing is served from `workers.dev`.
 | `preview-create.sh` | Finds or creates the preview database, bucket, and queue, and applies the migrations. Safe to run again |
 | `deploy-prev.sh` | Runs `unit-test.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
 | `email-test.sh` | Runs the scheduler on the preview now with real email, on demand: today's digest and any alert that is due. Not part of the pipeline |
-| `ai-test.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or Jev with `--research`). `run` costs money. Not part of the pipeline |
+| `ai-test.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or a scoring-only model such as Jev or Clef with `--research`). `run` costs money. Not part of the pipeline |
 | `preview-delete.sh` | Deletes the preview Worker, the preview database, and the preview bucket if it is empty. Never touches production |
 | `health.sh` | Health check through Cloudflare Access: `./health.sh [preview\|production] [tries]` |
 | `deploy.sh` | Production deploy by hand: runs `deploy-prev.sh` first, then migrates and deploys production |

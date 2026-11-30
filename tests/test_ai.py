@@ -706,5 +706,83 @@ class TypeSafeAdapter(unittest.TestCase):
         self.assertIsInstance(ai.ADAPTERS["TYPESAFE"], ai.TypeSafe)
 
 
+class FakeDecision:
+    """The AI binding for a decision model: it keeps each request and answers every question of it."""
+
+    def __init__(self, input_tokens: object = 900, reply: Any = None) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self.input_tokens, self.reply = input_tokens, reply
+
+    async def __call__(self, env: Any, model_id: str, body: Any) -> Any:
+        self.calls.append((model_id, body))
+        if self.reply is not None:
+            return self.reply
+        answers = {name: {"type": "noul", "noul": 0.9} for name in body["questions"]}
+        return {"model": body["model"], "answers": answers, "usage": {"input_tokens": self.input_tokens, "output_tokens": 0}}
+
+
+class DecisionAdapter(unittest.TestCase):
+    CLEF = {"model_id": "@cf/cloudflare/clef"}
+    FLASH = {"model_id": "@cf/cloudflare/clef-flash"}
+    MATERIAL = TypeSafeAdapter.MATERIAL
+
+    def score(self, fake: FakeDecision, criteria: list[Any], material: str, model: Any = None) -> Any:
+        return asyncio.run(ai.Decision(fake).score(None, model or self.CLEF, criteria, material))
+
+    def test_it_asks_what_jev_is_asked_and_names_itself(self):
+        fake = FakeDecision()
+        result = self.score(fake, CRITERIA[:1], self.MATERIAL, self.FLASH)
+        model_id, body = fake.calls[0]
+        self.assertEqual((model_id, body["model"]), ("@cf/cloudflare/clef-flash", "clef-flash"))
+        self.assertEqual((body["state"], body["questions"]), (ai.material_parts(self.MATERIAL), ai.typesafe_questions(CRITERIA[:1])))
+        self.assertEqual(result["answers"][0]["rationale"], "Clef-flash: yes 0.90. Enough information to answer: 0.90.")
+        self.assertNotIn("model_id_used", result)  # the reply names only the short selector
+
+    def test_more_questions_than_one_request_takes_are_split_in_pairs_and_summed(self):
+        many = [criterion(f"q{number}", "YES_NO") for number in range(40)]
+        fake = FakeDecision(1000)
+        result = self.score(fake, many, self.MATERIAL)
+        self.assertEqual([len(body["questions"]) for _, body in fake.calls], [64, 16])
+        for _, body in fake.calls:
+            self.assertEqual({name.removesuffix(".answerable") for name in body["questions"]}, {name for name in body["questions"] if "." not in name})
+        self.assertEqual((len(result["answers"]), result["input_tokens"]), (40, 2000))
+
+    def test_material_that_may_not_fit_is_refused_before_any_call(self):
+        long = ai.material({"name": "Acme"}, [], "word " * 9000)  # 45,000 bytes
+        fake = FakeDecision()
+        with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "too long"):
+            self.score(fake, CRITERIA[:1], long, self.FLASH)
+        self.assertEqual(fake.calls, [])
+        self.assertTrue(self.score(fake, CRITERIA[:1], long, self.CLEF)["answers"])
+        # Bytes are counted, not characters: these 20,000 characters are 60,000 bytes.
+        wide = ai.material({"name": "Acme"}, [], "\u6c34" * 20000)
+        with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "too long"):
+            self.score(fake, CRITERIA[:1], wide, self.FLASH)
+
+    def test_a_reply_that_shows_a_full_window_or_no_count_stores_nothing(self):
+        for used, said in ((24_000, "too long"), (None, "did not say"), (0, "did not say")):
+            with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, said):
+                self.score(FakeDecision(used), CRITERIA[:1], self.MATERIAL, self.FLASH)
+
+    def test_a_reply_with_no_answers_is_unreadable_and_it_cannot_research(self):
+        with self.assertRaises(ai.BadOutput):
+            self.score(FakeDecision(reply={"usage": {"input_tokens": 5}}), CRITERIA[:1], self.MATERIAL)
+        with self.assertRaisesRegex(ai.RunError, "cannot research"):
+            asyncio.run(ai.ADAPTERS["WORKERS_AI_DECISION"].research(None, self.CLEF, {}))
+
+    def test_every_judgment_is_logged_however_many_there_are(self):
+        many = [criterion(f"{number:036d}", "YES_NO") for number in range(30)]
+        with self.assertLogs("carmen", level="INFO") as logs:
+            self.score(FakeDecision(), many, self.MATERIAL)
+        logged: set[str] = set()
+        for line in logs.records:
+            logged |= set(json.loads(line.getMessage())["answers"])  # a cut line would not parse
+        self.assertEqual(logged, set(ai.typesafe_questions(many)))
+
+    def test_each_new_open_model_has_its_own_context(self):
+        for model_id in ("@cf/deepseek-ai/deepseek-v4.1-flash-1017", "@cf/google/gemma-4-26b-a4b-it", "@cf/zai-org/glm-4.7-flash", "@cf/qwen/qwen3.8-27b"):
+            self.assertEqual(ai.workers_ai_limits(model_id), (16000, 40000 * 3), model_id)
+
+
 if __name__ == "__main__":
     unittest.main()
