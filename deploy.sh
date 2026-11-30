@@ -18,7 +18,7 @@ cd "$(dirname "$0")"
 ./preview-test.sh
 
 echo "Applying migrations to the production database..."
-python3 "${CARMEN_MAIN:-../andexor-carmen-main}/tools/migrate.py" prod
+python3 tools/migrate.py prod
 
 echo "Deploying to production..."
 uv run pywrangler deploy

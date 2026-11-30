@@ -20,8 +20,6 @@ permissions:
 env:
   CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
   CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-  # The migrations and their runner live in andexor-carmen-main, checked out beside this repo's files.
-  CARMEN_MAIN: carmen-main
 
 jobs:
   preview:
@@ -36,10 +34,8 @@ jobs:
       ACCESS_CLIENT_SECRET: ${{ secrets.ACCESS_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/checkout@v7.0.1
         with:
-          repository: andexor/andexor-carmen-main
-          path: carmen-main
+          fetch-depth: 0 # tools/check_schemas.py compares the migrations with origin/main
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: "22"
@@ -48,7 +44,7 @@ jobs:
         run: |
           npm install -g cf@1.0.0-rc.6  # a fixed version: this job holds a Cloudflare token
           uv sync
-      - name: Migrate, deploy the preview, and smoke test
+      - name: Check the schema, migrate, deploy the preview, and smoke test
         run: ./preview-test.sh
 
   production:
@@ -60,10 +56,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: andexor/andexor-carmen-main
-          path: carmen-main
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: "22"
@@ -73,6 +65,6 @@ jobs:
           npm install -g cf@1.0.0-rc.6  # a fixed version: this job holds a Cloudflare token
           uv sync
       - name: Migrate the production database
-        run: python3 carmen-main/tools/migrate.py prod
+        run: python3 tools/migrate.py prod
       - name: Deploy to production
         run: uv run pywrangler deploy

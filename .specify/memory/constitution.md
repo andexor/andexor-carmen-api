@@ -1,13 +1,15 @@
 # Andexor Carmen Constitution
 
-This constitution is written in `andexor-carmen-main` and copied, not rewritten, into
-`andexor-carmen-ui` and `andexor-carmen-api`. A principle marked (UI) or (API) binds that repo only.
+This constitution is written in `andexor-carmen-api`, the governing repository of Andexor Carmen,
+and copied, not rewritten, into `andexor-carmen-ui`. A principle marked (UI) or (API) binds that
+repo only. Until version 3.0.0 the governing repository was `andexor-carmen-main`, which was then
+merged into `andexor-carmen-api`.
 
 ## Core Principles
 
 ### I. The Master PRD and the Common Data Model Govern
-`andexor-carmen-main/PRD.md` is the master Product Requirements Document (PRD), and
-`andexor-carmen-main/db/` is the common data model. The master PRD and each app's `PRD.md` seed the
+`MASTER-PRD.md` in `andexor-carmen-api` is the master Product Requirements Document (PRD), and
+`db/` there is the common data model. The master PRD and each app's `PRD.md` seed the
 initial requirements and are frozen after their first commit; they MUST NOT be edited afterward. New
 requirements, and any change to what a PRD says, MUST go through Spec Kit. Where a Spec Kit artifact
 and a PRD differ, the Spec Kit artifact governs. Spec Kit artifacts MUST NOT contradict this
@@ -42,6 +44,10 @@ Only `andexor-carmen-api` is bound to the database and the bucket. Every finite-
 hold an UPPERCASE code from the System Reference Table (SRT), enforced by generated triggers, and
 its column definition MUST carry a `-- SRT domain: X` comment naming the domain.
 Adding a code is a migration. Runtime code MUST NOT issue Data Definition Language (DDL).
+A schema change MUST be a numbered migration in the same pull request as the code that needs it,
+applied by the pipeline: to the preview before the smoke test, to production before the deploy. A
+migration MUST leave the code that is running working, so that a deploy that fails after it does
+no harm. A migration that has reached a database MUST NOT be edited.
 Identifiers the system generates MUST be lowercase.
 An index MUST be named with the full name of its table, then its columns in order, then `_idx`,
 or `_uq` when it is unique: `enrichment_fact_key_idx` on `enrichment_fact(key)`. An index with a
@@ -151,12 +157,12 @@ a fix for every place that lacks it.
 
 ## Governance
 
-This constitution supersedes other practices in the three Carmen repos. Amendments MUST be made in
-`andexor-carmen-main` through a pull request that states the reason and updates the version. Work proceeds on one repo
-at a time: the child repos are not a concern until work begins in them, and each then receives the
+This constitution supersedes other practices in the Carmen repos. Amendments MUST be made in
+`andexor-carmen-api` through a pull request that states the reason and updates the version. Work proceeds on one repo
+at a time: `andexor-carmen-ui` is not a concern until work begins in it, and it then receives the
 current constitution, copied unchanged. Versioning follows semantic versioning: MAJOR for
 removing or redefining a principle, MINOR for adding a principle or materially expanding guidance,
 PATCH for wording fixes. Reviewers MUST check each pull request against these principles, and any
 deviation MUST be justified in the pull request.
 
-**Version**: 2.4.0 | **Ratified**: 2026-11-15 | **Last Amended**: 2026-11-30
+**Version**: 3.0.0 | **Ratified**: 2026-11-15 | **Last Amended**: 2026-11-30

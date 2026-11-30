@@ -8,20 +8,19 @@
 #
 #   1. The preview D1 database named in env.preview of wrangler.jsonc, if it is missing.
 #   2. Its id, written into env.preview of wrangler.jsonc.
-#   3. Every pending migration from andexor-carmen-main, applied to it.
+#   3. Every pending migration in db/carmen, applied to it.
 #   4. The preview R2 bucket for documents named in env.preview, if it is missing.
 #   5. The preview queue for AI runs named in env.preview, if it is missing.
 #
 # The preview Worker and its route (carmen-preview.andexor.net/api/*) are created by the deploy
 # in preview-test.sh. The DNS record, the Cloudflare Access application, and the service token
-# are made by hand once (andexor-carmen-main/MANUAL-TASKS.md) and are not touched here.
+# are made by hand once (MANUAL-TASKS.md) and are not touched here.
 #
 # Safe to run again: every step checks what already exists. Undo it with preview-delete.sh.
 #
 # Usage: ./preview-create.sh
 #
 # Requires: cf (logged in), jq, python3. wrangler.jsonc must be plain JSON, with no comments.
-# Set CARMEN_MAIN to the andexor-carmen-main checkout if it is not beside this repo.
 
 set -euo pipefail
 # Say where and why the script stops: under pipefail a command that fails inside a pipe ends it with no word.
@@ -33,7 +32,7 @@ WRANGLER_FILE=wrangler.jsonc
 
 case "${1:-}" in
     "") ;;
-    -h|--help) sed -n '/^# Usage/,/^# Set CARMEN_MAIN/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '/^# Usage/,/^# Requires/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "error: unknown argument $1" >&2; exit 1 ;;
 esac
 
@@ -120,7 +119,7 @@ else
 fi
 
 # 3. Apply the migrations. The runner reads schema_migration, so this is repeatable.
-python3 "${CARMEN_MAIN:-../andexor-carmen-main}/tools/migrate.py" prev
+python3 tools/migrate.py prev
 
 echo
 echo "Preview environment is ready."

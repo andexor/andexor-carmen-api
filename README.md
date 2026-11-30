@@ -1,17 +1,31 @@
 # Andexor Carmen API
 
-The back-end services for Andexor Carmen, the Customer Relationship Management (CRM) system for Andexor Network. FastAPI on Cloudflare Python Workers with D1 and R2, served at `carmen.andexor.net/api/*`, behind Cloudflare Access.
+Andexor Carmen is the Customer Relationship Management (CRM) system for Andexor Network. It tracks a company from first lead information, through research, qualification, and scoring, into deals, agreements, and the ongoing customer relationship.
 
-- Requirements: [`PRD.md`](PRD.md), governed by the master Product Requirements Document (PRD) in `andexor-carmen-main`. The PRD is frozen. Later decisions are in [`specs/`](specs/), and where they differ from the PRD, the spec governs.
+This repo holds the back-end services: FastAPI on Cloudflare Python Workers with D1 and R2, served at `carmen.andexor.net/api/*`, behind Cloudflare Access. It is also the **governing repository** of Carmen: it holds the master Product Requirements Document (PRD), the common data model, and the Spec Kit constitution, which `andexor-carmen-main` held until it was merged into this repo (`specs/070-merge-main-repo/spec.md`).
+
+| Repo | Role |
+| --- | --- |
+| `andexor-carmen-api` | Back-end services, the data model, and the governing documents (this repo) |
+| `andexor-carmen-ui` | Front-end web app (Next.js on Cloudflare Workers) |
+
+- Requirements: the master PRD, [`MASTER-PRD.md`](MASTER-PRD.md), and this app's own [`PRD.md`](PRD.md), which refines it. Both are frozen. Later decisions are in [`specs/`](specs/), and where they differ from a PRD, the spec governs.
+- Data model: [`db/README.md`](db/README.md), with the migrations in `db/carmen/` and the diagrams in `doc/uml/`.
 - Conventions: [`CLAUDE.md`](CLAUDE.md).
-- Constitution: `.specify/memory/constitution.md`, copied from `andexor-carmen-main`.
+- Constitution: `.specify/memory/constitution.md`, written here and copied unchanged into `andexor-carmen-ui`.
 - Machine setup: [`setup.md`](setup.md). Manual platform steps: [`MANUAL-TASKS.md`](MANUAL-TASKS.md).
+- The pipeline: [`CICD.md`](CICD.md). The Cloudflare CLI and MCP servers: [`cli-and-mcp.md`](cli-and-mcp.md).
 
 Work follows Spec Kit. The feature backlog is section 13 of the PRD.
 
 ```
+MASTER-PRD.md        the master Product Requirements Document for both Carmen apps (frozen)
 PRD.md               what this app must do (frozen)
+prompt.txt           the request that Carmen began with
 specs/               Spec Kit specifications; 000-repo-setup records what changed since the PRD
+specs/main/          the specifications of andexor-carmen-main, with their own numbers
+db/                  the common data model: README.md, and the numbered migrations in carmen/
+doc/uml/             PlantUML entity-relationship diagrams, generated from the schema
 src/worker.py        the Worker entry point: requests, the queue, the hourly scheduler, and the machine methods over a Service Binding
 src/app.py           the FastAPI application: identity, role check, endpoints
 src/records.py       what a caller may write to each kind of record, the date rule, and the domain rule
@@ -23,7 +37,8 @@ src/imports.py       the rules of a CSV import: reading the file, the column map
 src/access.py        Cloudflare Access token verification
 src/models.py        GENERATED: the fields of every stored record and record body, for the OpenAPI specification
 src/contract.py      the answers and bodies that are more than one record
-tools/               gen_models.py writes src/models.py from the schema; contract_check.py checks answers against the specification
+tools/               the schema: new_migration.sh, build_schema.sh, check_schemas.py, migrate.py, gen_erd.py;
+                     the contract: gen_models.py writes src/models.py from the schema, contract_check.py checks answers
 src/notify.py        notifications: when the digest is due, what a message says, the email providers
 src/templates/email/ the text of each email: the first line is the subject
 src/roles.py         who may do what
@@ -33,7 +48,10 @@ wrangler.jsonc       the production Worker, and the preview Worker under env.pre
 pyproject.toml       dependencies, managed with uv
 pyrightconfig.json   strict type checking, for Pylance and for unit-test.sh
 reports/             license and vulnerability reports, written by setup.sh
-.specify/            Spec Kit; memory/constitution.md is a copy, do not edit it here
+.specify/            Spec Kit; memory/constitution.md is written here and copied to andexor-carmen-ui
+CICD.md              how the pipeline is built
+cli-and-mcp.md       the Cloudflare CLI and the MCP servers
+plantuml.sh          draws the diagrams in doc/uml as images (install-plantuml.sh first)
 ```
 
 ## Environments
@@ -55,14 +73,26 @@ Nothing is served from `workers.dev`.
 | Script | Does |
 | --- | --- |
 | `setup.sh` | Installs the dependencies and writes the license and vulnerability reports |
-| `unit-test.sh` | Strict type check (Pyright, as Pylance uses), then the unit tests: roles, token claims, record rules, the scoring engine, allowed origins, every route declares an action |
+| `unit-test.sh` | The schema checks, the strict type check (Pyright, as Pylance uses), then the unit tests: roles, token claims, record rules, the scoring engine, allowed origins, every route declares an action |
 | `run.sh` | Local run at `http://localhost:8787`, with a local database built from the migrations. Acts as the user named by `DEV_USER_EMAIL` in `.dev.vars` |
 | `preview-create.sh` | Finds or creates the preview database, bucket, and queue, and applies the migrations. Safe to run again |
-| `preview-test.sh` | Runs the unit tests, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
+| `preview-test.sh` | Runs `unit-test.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
 | `email-test.sh` | Runs the scheduler on the preview now with real email, on demand: today's digest and any alert that is due. Not part of the pipeline |
 | `ai-test.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or Jev with `--research`). `run` costs money. Not part of the pipeline |
 | `preview-delete.sh` | Deletes the preview Worker, the preview database, and the preview bucket if it is empty. Never touches production |
 | `health.sh` | Health check through Cloudflare Access: `./health.sh [preview\|production] [tries]` |
 | `deploy.sh` | Production deploy by hand: runs `preview-test.sh` first, then migrates and deploys production |
 
-The migrations and their runner are in `andexor-carmen-main` (`db/carmen/`, `tools/migrate.py`), which must be cloned beside this repo.
+## The data model
+
+A schema change is a numbered migration in `db/carmen/`, in the same pull request as the code that needs it.
+
+```
+./tools/new_migration.sh short_name     # creates db/carmen/NNNN_short_name.base.sql; write the changes there
+./tools/build_schema.sh                 # builds the .sql files and the diagrams
+python3 tools/check_schemas.py          # runs every migration on SQLite and tries the rules
+```
+
+Both need SQLite 3.47 or later. When the SQLite in your `python3` is older, they re-run themselves on a Python that `uv` manages, so install `uv`.
+
+The pipeline applies the migrations: a pull request migrates the preview database before its smoke test, and a push to `main` migrates production before it deploys. `python3 tools/migrate.py prev --dry-run` (or `prod`) shows what is pending.

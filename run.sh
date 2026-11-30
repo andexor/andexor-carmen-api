@@ -16,7 +16,7 @@ cd "$(dirname "$0")"
 # .wrangler/state and run this again.
 if [[ ! -d .wrangler/state/v3/d1 ]]; then
     DB_NAME=$(jq -r '.d1_databases[0].database_name' wrangler.jsonc)
-    for file in "${CARMEN_MAIN:-../andexor-carmen-main}"/db/carmen/[0-9][0-9][0-9][0-9]_*.sql; do
+    for file in db/carmen/[0-9][0-9][0-9][0-9]_*.sql; do
         [[ "${file}" == *.base.sql ]] && continue
         echo "Applying $(basename "${file}") to the local database"
         uv run pywrangler d1 execute "${DB_NAME}" --local --file "${file}" > /dev/null

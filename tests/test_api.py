@@ -484,6 +484,17 @@ class Records(unittest.TestCase):
         self.assertEqual(records.iso_date("Dec 1, 2026"), "2026-12-01")
         self.assertEqual(records.clean({"expected_close_date": "3/1/2027"}, records.DEAL_FIELDS), {"expected_close_date": "2027-03-01"})
 
+    def test_nothing_needs_a_second_repo(self):
+        # specs/070-merge-main-repo/spec.md: the migrations and their tools are in this repo.
+        self.assertTrue((ROOT / "db" / "carmen" / "0001_init.sql").is_file())
+        self.assertTrue((ROOT / "tools" / "migrate.py").is_file())
+        used = [*ROOT.glob("*.sh"), *ROOT.glob("tools/*"), *ROOT.glob(".github/workflows/*.yml"), *ROOT.glob("src/*.py")]
+        for file in used:
+            if file.is_file():
+                text = file.read_text()
+                self.assertNotIn("CARMEN_MAIN", text, file.name)
+                self.assertNotIn("andexor-carmen-main", text, file.name)
+
     def test_the_date_library_is_gone(self):
         self.assertNotIn("parsedatetime", (ROOT / "pyproject.toml").read_text())
         for module in ("records.py", "app.py"):
