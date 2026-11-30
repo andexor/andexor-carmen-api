@@ -31,11 +31,11 @@ These replace the list in PRD section 9.
 
 ### Requirements
 
-- **FR-005**: `setup.sh`, `run.sh`, `health.sh`, `deploy.sh`, `preview-create.sh`, `preview-test.sh`, and `preview-delete.sh` exist at the root, as in `andexor-net-website-ping`, and read every name from `wrangler.jsonc`.
+- **FR-005**: `setup.sh`, `run.sh`, `health.sh`, `deploy.sh`, `preview-create.sh`, `deploy-prev.sh`, and `preview-delete.sh` exist at the root, as in `andexor-net-website-ping`, and read every name from `wrangler.jsonc`.
 - **FR-006**: This repo holds no copy of the schema and no migration runner. The scripts call `tools/migrate.py prev|prod` in a checkout of `andexor-carmen-main` (beside this repo, or at `CARMEN_MAIN`). This replaces `scripts/sync_schema.sh`, `schema.lock`, `scripts/migrate.py`, and `scripts/create_env.py` in PRD sections 3 and 9. The runner was written in `andexor-carmen-main` after the PRD (its spec 005), and one runner cannot disagree with itself. The pipeline (feature 001) checks out `andexor-carmen-main` to run it.
 - **FR-007**: Every request from a script to either hostname MUST carry the Cloudflare Access service token in the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. The token is read from `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, in the environment or in a git-ignored `.env`. These are the names of the GitHub secrets, so the pipeline and a person run the same scripts.
-- **FR-008**: `preview-test.sh` is the smoke test: migrate the preview database, deploy the preview Worker, health check with retries. Each feature adds its calls to it, and the pipeline runs this script.
-- **FR-009**: `deploy.sh` MUST run `preview-test.sh` first and stop if it fails (constitution Principle IV).
+- **FR-008**: `deploy-prev.sh` is the smoke test: migrate the preview database, deploy the preview Worker, health check with retries. Each feature adds its calls to it, and the pipeline runs this script.
+- **FR-009**: `deploy.sh` MUST run `deploy-prev.sh` first and stop if it fails (constitution Principle IV).
 - **FR-010**: `preview-delete.sh` MUST refuse to run when a preview name or database id equals a production one, and MUST ask for confirmation unless `--yes` is given. There is no production teardown.
 - **FR-011**: The preview bucket and the stub model are added to `preview-create.sh` by the features that introduce them (008 and 009).
 
@@ -63,7 +63,7 @@ The default-branch ruleset already requires the check `Preview and smoke test`, 
 ### Requirements
 
 - **FR-012**: `src/worker.py` serves only `GET /api/v1/health`, which returns 200 `{"ok": true}` and touches no dependency.
-- **FR-013**: `.github/workflows/ci.yml` has a job named `Preview and smoke test` that checks out `andexor-carmen-main`, installs `cf` and the dependencies, and runs `./preview-test.sh`. On a push to `main`, a second job migrates the production database and deploys production.
+- **FR-013**: `.github/workflows/ci.yml` has a job named `Preview and smoke test` that checks out `andexor-carmen-main`, installs `cf` and the dependencies, and runs `./deploy-prev.sh`. On a push to `main`, a second job migrates the production database and deploys production.
 - **FR-014**: The production job has no HTTP check, because Cloudflare Access refuses the service token on production by design. Decided 2026-11-22: it stays that way. Ed confirms production in a signed-in browser at `https://carmen.andexor.net/api/v1/health` when he wants to. No Access bypass and no production service token are added.
 - **FR-015**: `.github/CODEOWNERS` and `.github/dependabot.yml` are as in `andexor-net-website-ping`.
 

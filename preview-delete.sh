@@ -4,7 +4,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-# Decommissions the preview environment made by preview-create.sh and preview-test.sh:
+# Decommissions the preview environment made by preview-create.sh and deploy-prev.sh:
 #
 #   1. Deletes the preview Worker named in env.preview of wrangler.jsonc, and with it its route.
 #   2. Deletes the preview D1 database, including all of its data.
@@ -24,7 +24,16 @@
 #
 # Requires: cf (logged in), jq, uv. wrangler.jsonc must be plain JSON, with no comments.
 
+# Do not run this script unless you are sure you really need it.
+# Since this has already been run once,
+# it remains here for reference only.
+# Remove this exit to run it.
+exit 0
+
 set -euo pipefail
+# A terminal may point VIRTUAL_ENV at another environment (an editor does that with .venv-workers).
+# uv uses this project's .venv either way and only warns, so the variable is cleared to keep the output quiet.
+unset VIRTUAL_ENV
 # Say where and why the script stops: under pipefail a command that fails inside a pipe ends it with no word.
 trap 'echo "FAILED at line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 

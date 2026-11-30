@@ -48,7 +48,7 @@ The code is the same in the preview and in production. The difference is two var
 
 A one-time agreement is completed. Without anyone asking, Carmen looks at the customer again and sends one email that says what to offer next, and why.
 
-**Independent Test**: `./preview-test.sh` lets the scheduler complete a one-time agreement and reads the stored email and the runs behind it.
+**Independent Test**: `./deploy-prev.sh` lets the scheduler complete a one-time agreement and reads the stored email and the runs behind it.
 
 **Acceptance Scenarios**:
 
@@ -70,7 +70,7 @@ A one-time agreement is completed. Without anyone asking, Carmen looks at the cu
 
 ### User Story 2 - The same list on the Company screen (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` reads the list of the company after the job.
+**Independent Test**: `./deploy-prev.sh` reads the list of the company after the job.
 
 **Acceptance Scenarios**:
 
@@ -86,7 +86,7 @@ A one-time agreement is completed. Without anyone asking, Carmen looks at the cu
 
 ### User Story 3 - A failed run is said, and the next model is tried (Priority: P1)
 
-**Independent Test**: `./unit-test.sh` covers the list of runs in the email. `./preview-test.sh` reads that list in the stored email.
+**Independent Test**: `./unit-test.sh` covers the list of runs in the email. `./deploy-prev.sh` reads that list in the stored email.
 
 **Acceptance Scenarios**:
 
@@ -181,7 +181,7 @@ Migration `0013_service_proposals_kind` in `andexor-carmen-main` adds the code `
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: the scheduler completes a one-time agreement, the proposals email is stored with stub runs behind it and no failure in it, a second job started by hand stores a second email, the company's list is read, and an unknown company and an unknown agreement are refused.
+- **SC-002**: `./deploy-prev.sh` passes: the scheduler completes a one-time agreement, the proposals email is stored with stub runs behind it and no failure in it, a second job started by hand stores a second email, the company's list is read, and an unknown company and an unknown agreement are refused.
 
 ## Manual steps
 

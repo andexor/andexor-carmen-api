@@ -44,4 +44,4 @@ No endpoint is added or removed, and no action changes. `GET /api/v1/facts/keys`
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the test named above, which also checks the query plan.
-- **SC-002**: `./preview-test.sh` passes: the list of fact names still holds the smoke test's own name.
+- **SC-002**: `./deploy-prev.sh` passes: the list of fact names still holds the smoke test's own name.

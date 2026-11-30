@@ -86,7 +86,7 @@ None of these loses data today. Together they make entries read unevenly, give a
 
 ### User Story 5 - The smoke test can be trusted (Priority: P2)
 
-**Independent Test**: Reading `preview-test.sh`: the check after the wait for a proposals email, and the function `restore`.
+**Independent Test**: Reading `deploy-prev.sh`: the check after the wait for a proposals email, and the function `restore`.
 
 **Acceptance Scenarios**:
 
@@ -124,4 +124,4 @@ No endpoint is added or removed, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the tests named above.
-- **SC-002**: `./preview-test.sh` passes in the pipeline.
+- **SC-002**: `./deploy-prev.sh` passes in the pipeline.

@@ -87,7 +87,7 @@ The timeline belongs to a company. A record that has none can only be logged.
 - **FR-007**: A change that leaves every value as it was records nothing and writes nothing. Archiving an archived company, and unarchiving one that is not archived, are such changes.
 - **FR-008**: Stage changes of companies and deals, and notable score changes, are written to the Worker log before their own timeline entries.
 - **FR-009**: Every later feature that adds an endpoint that edits or deletes a record MUST follow this spec, and says so in its own spec.
-- **FR-010**: The unit tests cover the text of a record. `preview-test.sh` edits a company and a task and finds each record on the timeline, in addition to the fact and deal checks.
+- **FR-010**: The unit tests cover the text of a record. `deploy-prev.sh` edits a company and a task and finds each record on the timeline, in addition to the fact and deal checks.
 
 ### Not in this feature
 
@@ -103,5 +103,5 @@ The timeline belongs to a company. A record that has none can only be logged.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes.
-- **SC-002**: `./preview-test.sh` passes, including the change log checks.
+- **SC-002**: `./deploy-prev.sh` passes, including the change log checks.
 - **SC-003**: In a local run, an edit and a delete of each kind of record in the table left the records the table names.

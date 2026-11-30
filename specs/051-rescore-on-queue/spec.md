@@ -22,7 +22,7 @@ A change to a rubric question, a service, or a score setting moves the scores of
 
 ### User Story 1 - A change is answered at once (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` changes a threshold, sees the request for a rescoring in the answer, and waits until the queue has cleared it.
+**Independent Test**: `./deploy-prev.sh` changes a threshold, sees the request for a rescoring in the answer, and waits until the queue has cleared it.
 
 **Acceptance Scenarios**:
 
@@ -82,4 +82,4 @@ No endpoint is added or removed, and no action changes. The endpoints that call 
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the six tests of `RescoreSwitchTest` and the rescoring test of `QueueMessageTest`.
-- **SC-002**: `./preview-test.sh` passes: after a threshold change, and after the switch goes `ON` with a request waiting, the answer shows the request and the queue clears it.
+- **SC-002**: `./deploy-prev.sh` passes: after a threshold change, and after the switch goes `ON` with a request waiting, the answer shows the request and the queue clears it.

@@ -127,7 +127,7 @@ The key:
 Testing:
 
 - **FR-017a**: The Jev model is enabled in both databases by a migration. In production it can run once this feature is deployed.
-- **FR-018**: `preview-test.sh` and the pipeline MUST NOT call TypeSafe. They use the stub.
+- **FR-018**: `deploy-prev.sh` and the pipeline MUST NOT call TypeSafe. They use the stub.
 - **FR-019**: `./ai-test.sh run <model id> [website] [--keep] [--research <model id>]` takes the model that researches separately, for a model that only scores.
 - **FR-020**: The unit tests give the adapter canned replies and make no network call.
 
@@ -151,7 +151,7 @@ None are added or changed. Jev is run through the endpoints of feature 009, with
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors and no network call.
-- **SC-002**: `./preview-test.sh` passes and calls no real model.
+- **SC-002**: `./deploy-prev.sh` passes and calls no real model.
 - **SC-003**: `./ai-test.sh run <the Jev model id> --research <model id>` on the preview ends with both runs `SUCCEEDED`.
 - **SC-004**: The check `Preview and smoke test` passes.
 

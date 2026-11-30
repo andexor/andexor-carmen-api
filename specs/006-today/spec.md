@@ -83,7 +83,7 @@ The day changes at midnight where the business is, not at midnight UTC.
 - **FR-009**: `runs_in_progress` holds AI runs with status `QUEUED` or `RUNNING`, oldest first, with `id`, `company_id`, `company_name`, `kind`, `ai_model_id`, `status`, `created_at`, and `started_at`. The dossier is left out.
 - **FR-010**: `limit` caps every list: 1 to 200, default 50. A value outside that gets 400. There is no paging; a list that is full has more.
 - **FR-011**: The lists cover all users. Nothing is filtered by owner.
-- **FR-012**: The unit tests cover the date in a time zone and the fallback, with the same code that runs in the Worker. `preview-test.sh` gives its test company an overdue task, finds it in the answer, checks that all seven lists are present, and checks that `date` is today in the reported zone and that the zone is not the UTC fallback, which proves that the time zone data is present in the Worker.
+- **FR-012**: The unit tests cover the date in a time zone and the fallback, with the same code that runs in the Worker. `deploy-prev.sh` gives its test company an overdue task, finds it in the answer, checks that all seven lists are present, and checks that `date` is today in the reported zone and that the zone is not the UTC fallback, which proves that the time zone data is present in the Worker.
 
 ### Not in this feature
 
@@ -98,5 +98,5 @@ The day changes at midnight where the business is, not at midnight UTC.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes, and leaves no test company and no test task behind.
+- **SC-002**: `./deploy-prev.sh` passes, and leaves no test company and no test task behind.
 - **SC-003**: The check `Preview and smoke test` passes.

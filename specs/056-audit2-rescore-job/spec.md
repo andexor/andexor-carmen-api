@@ -38,7 +38,7 @@ The rescore job was rebuilt in several steps over two days, and four gaps were l
 
 ### User Story 2 - The scheduler queues the job (Priority: P1)
 
-**Independent Test**: The unit test `test_the_scheduler_queues_a_job_that_waits_and_may_run`, and `./preview-test.sh`, which sets a request by hand, runs the scheduler, and waits for the queue to clear it.
+**Independent Test**: The unit test `test_the_scheduler_queues_a_job_that_waits_and_may_run`, and `./deploy-prev.sh`, which sets a request by hand, runs the scheduler, and waits for the queue to clear it.
 
 **Acceptance Scenarios**:
 
@@ -96,4 +96,4 @@ The rescore job was rebuilt in several steps over two days, and four gaps were l
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the tests named above.
-- **SC-002**: `./preview-test.sh` passes: the scheduler answers `rescored` 1 for a waiting request, and the queue clears it.
+- **SC-002**: `./deploy-prev.sh` passes: the scheduler answers `rescored` 1 for a waiting request, and the queue clears it.

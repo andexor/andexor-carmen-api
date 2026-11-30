@@ -20,7 +20,7 @@ Author: Ed Jenkins
 
 An administrator moves the digest to another hour, or raises a threshold, and the change holds from the next use on.
 
-**Independent Test**: `./preview-test.sh` reads the settings, changes one, and puts it back.
+**Independent Test**: `./deploy-prev.sh` reads the settings, changes one, and puts it back.
 
 **Acceptance Scenarios**:
 
@@ -41,7 +41,7 @@ An administrator moves the digest to another hour, or raises a threshold, and th
 
 A value that would make Carmen fall back silently, such as an unknown time zone, never gets into the table.
 
-**Independent Test**: `./unit-test.sh` covers the rule of every setting. `./preview-test.sh` has four bad changes refused.
+**Independent Test**: `./unit-test.sh` covers the rule of every setting. `./deploy-prev.sh` has four bad changes refused.
 
 **Acceptance Scenarios**:
 
@@ -111,4 +111,4 @@ A value that would make Carmen fall back silently, such as an unknown time zone,
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: it lists the settings, changes one and puts it back, has an unknown key, a bad hour, a bad time zone, and an unknown model refused, and finds nothing stored from a change with one bad value.
+- **SC-002**: `./deploy-prev.sh` passes: it lists the settings, changes one and puts it back, has an unknown key, a bad hour, a bad time zone, and an unknown model refused, and finds nothing stored from a change with one bad value.

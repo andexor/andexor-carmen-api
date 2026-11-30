@@ -95,4 +95,4 @@ No endpoint is added or removed, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the tests named above, `test_a_line_break_in_a_value_does_not_end_the_subject`, and the half of 22.5 in `test_halves_round_up`.
-- **SC-002**: `./preview-test.sh` passes, with a task's due date "feb 30" answered 400.
+- **SC-002**: `./deploy-prev.sh` passes, with a task's due date "feb 30" answered 400.

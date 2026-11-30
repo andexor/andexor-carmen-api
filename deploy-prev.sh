@@ -4,17 +4,18 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-# Runs the unit tests, migrates the preview database, deploys the preview Worker, and smoke tests
-# it through Cloudflare Access. Stops at the first failure. Never touches production.
+# Runs the schema checks, the type check, and the unit tests, migrates the preview database, deploys
+# the preview Worker, and smoke tests it through Cloudflare Access. Stops at the first failure.
+# Never touches production.
 #
-# The migrations live in andexor-carmen-main. Set CARMEN_MAIN to its checkout if it is not beside
-# this repo.
-#
-# Usage: ./preview-test.sh
+# Usage: ./deploy-prev.sh
 #
 # Requires: uv, cf (logged in), python3, and what health.sh requires.
 
 set -euo pipefail
+# A terminal may point VIRTUAL_ENV at another environment (an editor does that with .venv-workers).
+# uv uses this project's .venv either way and only warns, so the variable is cleared to keep the output quiet.
+unset VIRTUAL_ENV
 
 cd "$(dirname "$0")"
 
@@ -22,7 +23,7 @@ echo "Unit tests..."
 ./unit-test.sh
 
 echo "Applying migrations to the preview database..."
-python3 "${CARMEN_MAIN:-../andexor-carmen-main}/tools/migrate.py" prev
+python3 tools/migrate.py prev
 
 echo "Deploying the preview..."
 uv run pywrangler deploy --env preview

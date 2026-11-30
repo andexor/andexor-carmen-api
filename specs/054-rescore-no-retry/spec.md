@@ -84,4 +84,4 @@ No endpoint is added or removed, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the five tests of `RescoreFailureTest`.
-- **SC-002**: `./preview-test.sh` passes with `rescore.max_attempts` at 1.
+- **SC-002**: `./deploy-prev.sh` passes with `rescore.max_attempts` at 1.

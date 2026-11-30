@@ -22,12 +22,12 @@ The records a test makes are the evidence of what it did. A test that removes th
 
 ### User Story 1 - Everything a test made is still there (Priority: P1)
 
-**Independent Test**: Run `./preview-test.sh` twice. Both pass, and the companies, agreements, documents, facts, deals, runs, imports, and notifications of both runs are on the preview.
+**Independent Test**: Run `./deploy-prev.sh` twice. Both pass, and the companies, agreements, documents, facts, deals, runs, imports, and notifications of both runs are on the preview.
 
 **Acceptance Scenarios**:
 
 1. **Given** the preview,\
-   **When** `./preview-test.sh` runs, by hand or in the pipeline,\
+   **When** `./deploy-prev.sh` runs, by hand or in the pipeline,\
    **Then** it calls no delete endpoint.
 2. **Given** the data of earlier runs on the preview,\
    **When** the smoke test runs again,\
@@ -52,7 +52,7 @@ The records a test makes are the evidence of what it did. A test that removes th
 
 ### Functional Requirements
 
-- **FR-001**: `preview-test.sh` MUST NOT call a delete endpoint on the preview: no cleanup of an earlier run, no cleanup at the end, and no check of a delete, whether it would succeed or be refused.
+- **FR-001**: `deploy-prev.sh` MUST NOT call a delete endpoint on the preview: no cleanup of an earlier run, no cleanup at the end, and no check of a delete, whether it would succeed or be refused.
 - **FR-002**: The delete endpoints themselves are unchanged. A delete works when a person or a client calls it, on the preview and in production alike.
 - **FR-003**: Every name and website that must be unique carries a tag of the run.
 - **FR-004**: `ai-test.sh run` MUST NOT delete its test company. It looks for a company with the website first and makes one only when there is none.
@@ -74,5 +74,5 @@ None are added or changed.
 
 ## Success Criteria
 
-- **SC-001**: `preview-test.sh` contains no call with the method `DELETE`.
-- **SC-002**: `./preview-test.sh` passes twice in a row on the preview.
+- **SC-001**: `deploy-prev.sh` contains no call with the method `DELETE`.
+- **SC-002**: `./deploy-prev.sh` passes twice in a row on the preview.

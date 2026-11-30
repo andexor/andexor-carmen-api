@@ -169,7 +169,7 @@ Companies:
 Tests:
 
 - **FR-024**: The unit tests cover the points table, the configuration check, every formula, the recommendation at and around each threshold, thresholds taken from settings, rounding, and the timeline rule.
-- **FR-025**: `preview-test.sh` reads the catalog and the rubric, answers one Fit question on its test company, reads the answer and the scores, finds the `SCORE_CHANGE` entry, is refused a value that does not suit, clears the answer, is refused a criterion with a damaged configuration, and runs a recompute. It adds nothing to the catalog or the rubric, because neither can be deleted.
+- **FR-025**: `deploy-prev.sh` reads the catalog and the rubric, answers one Fit question on its test company, reads the answer and the scores, finds the `SCORE_CHANGE` entry, is refused a value that does not suit, clears the answer, is refused a criterion with a damaged configuration, and runs a recompute. It adds nothing to the catalog or the rubric, because neither can be deleted.
 
 ### Not in this feature
 
@@ -187,5 +187,5 @@ Tests:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes, and leaves no test company behind and the catalog and rubric unchanged.
+- **SC-002**: `./deploy-prev.sh` passes, and leaves no test company behind and the catalog and rubric unchanged.
 - **SC-003**: The check `Preview and smoke test` passes.

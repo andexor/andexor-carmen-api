@@ -80,7 +80,7 @@ None are added or changed.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes.
-- **SC-002**: `./preview-test.sh` passes.
+- **SC-002**: `./deploy-prev.sh` passes.
 - **SC-003**: On the preview, a company with a good website scores a low Need.
 
 ## Manual steps

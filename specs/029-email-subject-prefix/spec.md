@@ -70,5 +70,5 @@ None are added or changed. `GET /api/v1/notifications` (`READ`) shows the subjec
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: the proposals email and the renewal alert on the preview have subjects that start with `PREV: `.
+- **SC-002**: `./deploy-prev.sh` passes: the proposals email and the renewal alert on the preview have subjects that start with `PREV: `.
 - **SC-003**: A real digest from the preview arrives with `PREV: ` at the start of its subject.

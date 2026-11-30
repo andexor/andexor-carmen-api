@@ -22,7 +22,7 @@ Each answer records where it came from: its source (`AI` or `MANUAL`), the AI ru
 
 ### User Story 1 - A whole form is saved, and one answer changed (Priority: P1)
 
-**Independent Test**: The unit tests save an answer with the value it has, and with another. `./preview-test.sh` sends an answer of an applied AI run back unchanged and reads its source and its run.
+**Independent Test**: The unit tests save an answer with the value it has, and with another. `./deploy-prev.sh` sends an answer of an applied AI run back unchanged and reads its source and its run.
 
 **Acceptance Scenarios**:
 
@@ -68,4 +68,4 @@ No endpoint is added, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: an answer of an applied run that is sent back unchanged keeps the source `AI` and its run.
+- **SC-002**: `./deploy-prev.sh` passes: an answer of an applied run that is sent back unchanged keeps the source `AI` and its run.

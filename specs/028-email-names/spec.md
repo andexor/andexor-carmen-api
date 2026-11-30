@@ -89,5 +89,5 @@ None are added. `PATCH /api/v1/settings` (`MANAGE`) accepts the new form of `dig
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes.
+- **SC-002**: `./deploy-prev.sh` passes.
 - **SC-003**: A real digest from the preview shows `Carmen PREV <address>` in the From line and the recipient's name in the To line.

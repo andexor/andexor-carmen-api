@@ -20,7 +20,7 @@ Author: Ed Jenkins
 
 A salesperson has a list of companies in a spreadsheet. They upload it and see its columns, a suggestion of where each column goes, and the first rows, before anything is stored.
 
-**Independent Test**: `./preview-test.sh` sends a file with six columns to the preview endpoint and gets a suggestion for the name columns.
+**Independent Test**: `./deploy-prev.sh` sends a file with six columns to the preview endpoint and gets a suggestion for the name columns.
 
 **Acceptance Scenarios**:
 
@@ -39,7 +39,7 @@ A salesperson has a list of companies in a spreadsheet. They upload it and see i
 
 ### User Story 2 - Import the file (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` imports three rows and checks the company, its contact, and its fact.
+**Independent Test**: `./deploy-prev.sh` imports three rows and checks the company, its contact, and its fact.
 
 **Acceptance Scenarios**:
 
@@ -178,7 +178,7 @@ Undo:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: it previews a file, has a bad mapping refused, imports three rows, reads one company, one duplicate, and one error, and undoes the import.
+- **SC-002**: `./deploy-prev.sh` passes: it previews a file, has a bad mapping refused, imports three rows, reads one company, one duplicate, and one error, and undoes the import.
 - **SC-003**: An import of 2,000 rows finishes on the preview.
 
 ## Manual steps

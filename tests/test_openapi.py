@@ -156,7 +156,7 @@ class Specification(unittest.TestCase):
                     self.assertIn("$ref", body, f"{where} takes a body with no model")
 
     def test_the_models_are_what_the_schema_and_the_field_lists_give(self):
-        # The migrations are in andexor-carmen-main, found through CARMEN_MAIN as run.sh finds them.
+        # The migrations are in db/carmen.
         self.assertEqual((ROOT / "src" / "models.py").read_text(), gen_models.generate(), "run python3 tools/gen_models.py")
 
     def test_an_answer_that_does_not_fit_the_specification_is_found(self):

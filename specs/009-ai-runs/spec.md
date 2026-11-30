@@ -156,7 +156,7 @@ The stub:
 Tests and scripts:
 
 - **FR-030**: The unit tests cover the stub, the cleaning of facts and answers, the material, the comparison, and that the preview and production share no queue.
-- **FR-031**: `preview-test.sh` enables the stub, starts research-and-score, waits for the runs, accepts the facts and sees them on the company, is refused applying a research run, applies the scoring run and sees the answers, compares, rates, and reads the statistics and the run list.
+- **FR-031**: `deploy-prev.sh` enables the stub, starts research-and-score, waits for the runs, accepts the facts and sees them on the company, is refused applying a research run, applies the scoring run and sees the answers, compares, rates, and reads the statistics and the run list.
 - **FR-032**: `preview-create.sh` creates the preview queue when it is missing, and `preview-delete.sh` deletes it.
 
 ### Not in this feature
@@ -177,5 +177,5 @@ Tests and scripts:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes, and leaves no test company and no run behind.
+- **SC-002**: `./deploy-prev.sh` passes, and leaves no test company and no run behind.
 - **SC-003**: The check `Preview and smoke test` passes, which proves the pipeline's token can deploy a Worker bound to a queue.

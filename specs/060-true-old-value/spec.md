@@ -22,7 +22,7 @@ With a sales team, two people will sometimes save the same record within the sam
 
 ### User Story 1 - The entry names the true old value (Priority: P2)
 
-**Independent Test**: `./preview-test.sh` sends two edits of a company's city at the same moment and reads the timeline. The unit tests `test_an_edit_is_guarded_by_the_values_it_read`, `test_an_edit_whose_record_moved_is_read_again`, and `test_every_edit_with_a_timeline_entry_is_read_again`.
+**Independent Test**: `./deploy-prev.sh` sends two edits of a company's city at the same moment and reads the timeline. The unit tests `test_an_edit_is_guarded_by_the_values_it_read`, `test_an_edit_whose_record_moved_is_read_again`, and `test_every_edit_with_a_timeline_entry_is_read_again`.
 
 **Acceptance Scenarios**:
 
@@ -65,4 +65,4 @@ No endpoint is added or removed, and no action changes. Each of the eight `PATCH
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the three tests named above.
-- **SC-002**: `./preview-test.sh` passes: two edits at the same moment leave one entry that names Atlanta as the old value.
+- **SC-002**: `./deploy-prev.sh` passes: two edits at the same moment leave one entry that names Atlanta as the old value.

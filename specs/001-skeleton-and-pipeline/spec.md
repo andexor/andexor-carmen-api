@@ -95,7 +95,7 @@ Endpoints and responses:
 Tests and scripts:
 
 - **FR-017**: `./unit-test.sh` runs the unit tests with the standard library's `unittest`: every role against every action; the claims check; the rule applied to simulated users; every route has a known action; `wrangler.jsonc` has no `DEV_USER_EMAIL` and no production `SERVICE_TOKENS_ARE_ADMIN`.
-- **FR-018**: `preview-test.sh` runs the unit tests before it deploys, then checks `GET /api/v1/me` and a path that does not exist (404 with the error shape).
+- **FR-018**: `deploy-prev.sh` runs the unit tests before it deploys, then checks `GET /api/v1/me` and a path that does not exist (404 with the error shape).
 - **FR-019**: `run.sh` builds the local database from the migrations in `andexor-carmen-main` the first time it runs. Delete `.wrangler/state` to rebuild it after a new migration.
 
 ### What is not tested

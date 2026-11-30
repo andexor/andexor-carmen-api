@@ -90,4 +90,4 @@ No endpoint is added or removed, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the tests named above and `test_a_lead_that_another_call_beat_is_read_again_and_stored_once`.
-- **SC-002**: `./preview-test.sh` passes: the scheduler still completes and expires its agreements and reports them.
+- **SC-002**: `./deploy-prev.sh` passes: the scheduler still completes and expires its agreements and reports them.

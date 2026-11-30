@@ -76,7 +76,7 @@ A client developer must be able to read the fields of every request and answer f
 - **FR-004**: Every route with a JSON body declares it with `@takes(<model>)` under `@action`. The handler still reads the body as a free object and checks it itself, so no request is refused because of a model. `describe` puts the model into the specification.
 - **FR-005**: A model of an answer allows no field it does not name, and requires each field it names unless the model says otherwise.
 - **FR-006**: `./unit-test.sh` fails when `src/models.py` is not what the generator writes, when an operation has a success answer or a JSON body with no model, and when the specification is not valid OpenAPI 3.1.
-- **FR-007**: `preview-test.sh` records every call and its answer, and at the end `tools/contract_check.py` compares each successful one with the specification the preview serves: the status, the answer, and the body that was sent.
+- **FR-007**: `deploy-prev.sh` records every call and its answer, and at the end `tools/contract_check.py` compares each successful one with the specification the preview serves: the status, the answer, and the body that was sent.
 - **FR-008**: A new route comes with its `response_model`, its `status_code`, and `@takes` when it has a body, and with a smoke test call, so its model is checked against a real answer.
 
 ### Endpoints
@@ -102,4 +102,4 @@ A list that was empty in every recorded answer has its item model from the code 
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
 - **SC-002**: The specification has no success answer and no JSON body without a model.
-- **SC-003**: `./preview-test.sh` passes, and its contract check reports that every recorded answer fits the specification.
+- **SC-003**: `./deploy-prev.sh` passes, and its contract check reports that every recorded answer fits the specification.

@@ -127,7 +127,7 @@ The key:
 
 Testing without paying on every change:
 
-- **FR-019**: `preview-test.sh` and the pipeline MUST NOT call a paid model. They use the stub. A unit test fails if the smoke test names another provider.
+- **FR-019**: `deploy-prev.sh` and the pipeline MUST NOT call a paid model. They use the stub. A unit test fails if the smoke test names another provider.
 - **FR-020**: `ai-test.sh` works on the preview only. `models` lists the models with whether each is enabled and runnable. `enable` and `disable` switch a model. `run <model id> [website] [--keep]` researches a test company and scores the dossier with that model, prints the dossier, the facts, the answers, and what each run used, and deletes the test company unless `--keep` is given.
 - **FR-021**: The unit tests give the adapter canned replies and make no network call. They cover both request shapes, that every object in a schema is closed, the prompts and their data tags, the text after the last tool block, the pause, the refusal, the cut-off, an API error whose message must not reach the run, the usage sums, and the single repeat of the facts request.
 
@@ -148,7 +148,7 @@ Testing without paying on every change:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors and no network call.
-- **SC-002**: `./preview-test.sh` passes and makes no paid call.
+- **SC-002**: `./deploy-prev.sh` passes and makes no paid call.
 - **SC-003**: `./ai-test.sh run <a Claude model id>` on the preview ends with both runs `SUCCEEDED`.
 - **SC-004**: The check `Preview and smoke test` passes.
 

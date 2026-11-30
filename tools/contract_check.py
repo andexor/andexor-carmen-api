@@ -4,7 +4,7 @@
 
 """Check recorded calls against the OpenAPI specification.
 
-preview-test.sh records every call it makes and the answer it got. This compares each successful
+deploy-prev.sh records every call it makes and the answer it got. This compares each successful
 one with the specification the same Worker serves: the status must be documented, the answer must
 have exactly the documented fields, and the body that was sent must fit the documented body. So a
 model that disagrees with the API fails the smoke test. See specs/032-openapi-models/spec.md.

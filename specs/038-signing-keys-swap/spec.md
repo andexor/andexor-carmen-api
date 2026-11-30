@@ -59,4 +59,4 @@ None are added, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes.
+- **SC-002**: `./deploy-prev.sh` passes.

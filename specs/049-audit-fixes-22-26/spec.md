@@ -22,7 +22,7 @@ Each of the five is small, and each gets worse with more people and more regions
 
 ### User Story 1 - A renewal is approved once (Priority: P2)
 
-**Independent Test**: `./preview-test.sh` approves a renewal with no end date, with the agreement's end date, and a second time with that same date.
+**Independent Test**: `./deploy-prev.sh` approves a renewal with no end date, with the agreement's end date, and a second time with that same date.
 
 **Acceptance Scenarios**:
 
@@ -41,7 +41,7 @@ Each of the five is small, and each gets worse with more people and more regions
 
 ### User Story 2 - A date phrase means the person's day (Priority: P2)
 
-**Independent Test**: The unit tests count "tomorrow" and "tomorrow at 3pm" from 8:30 pm in Atlanta. `./preview-test.sh` sets a task's due date to "tomorrow" and expects tomorrow in the zone of the setting.
+**Independent Test**: The unit tests count "tomorrow" and "tomorrow at 3pm" from 8:30 pm in Atlanta. `./deploy-prev.sh` sets a task's due date to "tomorrow" and expects tomorrow in the zone of the setting.
 
 **Acceptance Scenarios**:
 
@@ -147,4 +147,4 @@ None are added, and no action changes. `POST /agreements/{agreement_id}/renewal`
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: an approval with no date is answered 400, a second approval for the same date 409, and a due date of "tomorrow" is tomorrow in the zone of the setting.
+- **SC-002**: `./deploy-prev.sh` passes: an approval with no date is answered 400, a second approval for the same date 409, and a due date of "tomorrow" is tomorrow in the zone of the setting.

@@ -92,4 +92,4 @@ No endpoint is added or removed, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the tests named above and `test_a_number_setting_is_its_digits_or_the_fallback`.
-- **SC-002**: `./preview-test.sh` passes: the scheduler still makes its alert and task once, and ends its agreements.
+- **SC-002**: `./deploy-prev.sh` passes: the scheduler still makes its alert and task once, and ends its agreements.

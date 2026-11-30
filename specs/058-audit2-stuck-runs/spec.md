@@ -72,4 +72,4 @@ When the first read of a run failed, the queue handler acknowledged the message 
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the two tests named above.
-- **SC-002**: `./preview-test.sh` passes in the pipeline: the scheduler's answer fits the specification with `runs_stopped`.
+- **SC-002**: `./deploy-prev.sh` passes in the pipeline: the scheduler's answer fits the specification with `runs_stopped`.
