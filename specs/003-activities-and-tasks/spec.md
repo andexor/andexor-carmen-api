@@ -176,7 +176,7 @@ Dates:
 Tests:
 
 - **FR-015**: The unit tests check that the code columns are writable, that the columns the API sets are not, the own-record rule for each role, the date forms of FR-020, fuzzy phrases counted from a fixed moment, and texts that must be refused.
-- **FR-016**: `preview-test.sh` logs a note, is refused an automatic kind, finds the `STAGE_CHANGE` entry and is refused a change and a delete of it, creates a task with a date in another form and gets it back in ISO form, sees it on the company, marks it done, and lists it. Deleting the test company removes all of it, and the script checks that no task is left.
+- **FR-016**: `deploy-prev.sh` logs a note, is refused an automatic kind, finds the `STAGE_CHANGE` entry and is refused a change and a delete of it, creates a task with a date in another form and gets it back in ISO form, sees it on the company, marks it done, and lists it. Deleting the test company removes all of it, and the script checks that no task is left.
 
 ### Not in this feature
 
@@ -194,5 +194,5 @@ Tests:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes, and leaves no test company and no test task behind.
+- **SC-002**: `./deploy-prev.sh` passes, and leaves no test company and no test task behind.
 - **SC-003**: The check `Preview and smoke test` passes.

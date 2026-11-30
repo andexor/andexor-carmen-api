@@ -22,7 +22,7 @@ A change to a rubric question, to a service, or to a score threshold changes the
 
 ### User Story 1 - The scores follow the rubric, also after a failure (Priority: P1)
 
-**Independent Test**: The unit tests run a rescoring with a request waiting and with none. `./preview-test.sh` changes a threshold and finds no request left, then leaves a request and finds that the scheduler carried it out and cleared it.
+**Independent Test**: The unit tests run a rescoring with a request waiting and with none. `./deploy-prev.sh` changes a threshold and finds no request left, then leaves a request and finds that the scheduler carried it out and cleared it.
 
 **Acceptance Scenarios**:
 
@@ -44,7 +44,7 @@ A change to a rubric question, to a service, or to a score threshold changes the
 
 ### User Story 2 - A person can ask for a rescoring at the next run (Priority: P3)
 
-**Independent Test**: `./preview-test.sh` sets `rescore.requested` with `PATCH /settings` and runs the scheduler.
+**Independent Test**: `./deploy-prev.sh` sets `rescore.requested` with `PATCH /settings` and runs the scheduler.
 
 **Acceptance Scenarios**:
 
@@ -87,5 +87,5 @@ None are added, and no action changes. `POST /scheduler/run` (`MANAGE`) answers 
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: a threshold change leaves no request, and a request that was left is carried out by the scheduler and cleared.
+- **SC-002**: `./deploy-prev.sh` passes: a threshold change leaves no request, and a request that was left is carried out by the scheduler and cleared.
 - **SC-003**: Both databases hold the setting `rescore.requested`.

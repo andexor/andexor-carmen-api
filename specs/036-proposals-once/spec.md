@@ -22,7 +22,7 @@ The proposals job researches and scores a company with paid models and sends one
 
 ### User Story 1 - A second start soon after the first is refused, and says why (Priority: P1)
 
-**Independent Test**: The unit tests start a job twice. `./preview-test.sh` starts the job of an agreement whose job has just finished and is answered 409 with both times.
+**Independent Test**: The unit tests start a job twice. `./deploy-prev.sh` starts the job of an agreement whose job has just finished and is answered 409 with both times.
 
 **Acceptance Scenarios**:
 
@@ -41,7 +41,7 @@ The proposals job researches and scores a company with paid models and sends one
 
 ### User Story 2 - A manager can ask for a fresh job (Priority: P2)
 
-**Independent Test**: `./preview-test.sh` starts the job with `fresh=true` right after the refusal, and a second email is stored.
+**Independent Test**: `./deploy-prev.sh` starts the job with `fresh=true` right after the refusal, and a second email is stored.
 
 **Acceptance Scenarios**:
 
@@ -114,5 +114,5 @@ No endpoint is added, and no action changes. `GET /agreements/{agreement_id}` sh
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: a second start is answered 409 with both times, and a fresh job stores a second email.
+- **SC-002**: `./deploy-prev.sh` passes: a second start is answered 409 with both times, and a fresh job stores a second email.
 - **SC-003**: Both databases hold the column `agreement.proposals_started_at` and the setting `proposal.reuse_minutes`.

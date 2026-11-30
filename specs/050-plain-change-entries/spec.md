@@ -22,7 +22,7 @@ The timeline is read by the people who work with a company. An entry that shows 
 
 ### User Story 1 - An edit reads as a sentence (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` edits a fact, a deal, a company, and a task, and reads the sentence of each on the timeline.
+**Independent Test**: `./deploy-prev.sh` edits a fact, a deal, a company, and a task, and reads the sentence of each on the timeline.
 
 **Acceptance Scenarios**:
 
@@ -54,7 +54,7 @@ The timeline is read by the people who work with a company. An entry that shows 
 
 ### User Story 3 - The other entries are sentences too (Priority: P2)
 
-**Independent Test**: `./preview-test.sh` approves a renewal and reads its sentence.
+**Independent Test**: `./deploy-prev.sh` approves a renewal and reads its sentence.
 
 **Acceptance Scenarios**:
 
@@ -110,5 +110,5 @@ No endpoint is added or removed, and no action changes. Every endpoint that edit
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the tests `test_a_change_is_described_with_the_old_values` and `test_a_change_is_written_for_a_person`, which fail on the old wording.
-- **SC-002**: `./preview-test.sh` passes and reads the new sentence for an edited fact, deal, company, and task, and for an approved renewal.
+- **SC-002**: `./deploy-prev.sh` passes and reads the new sentence for an edited fact, deal, company, and task, and for an approved renewal.
 - **SC-003**: No entry made after this feature shows a column name with an underscore, an id, a number of cents, or `None`.

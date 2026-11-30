@@ -53,7 +53,7 @@ Author: Ed Jenkins
 
 ### User Story 3 - The checks and scripts say more (Priority: P3)
 
-**Independent Test**: The unit tests of `NeverCalledTest`, and `./preview-test.sh`.
+**Independent Test**: The unit tests of `NeverCalledTest`, and `./deploy-prev.sh`.
 
 **Acceptance Scenarios**:
 
@@ -108,4 +108,4 @@ No endpoint is added or removed, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the tests named above.
-- **SC-002**: `./preview-test.sh` passes with the stricter contract check: 67 operations are compared.
+- **SC-002**: `./deploy-prev.sh` passes with the stricter contract check: 67 operations are compared.

@@ -142,4 +142,4 @@ No endpoint is added or removed, and no action changes. `POST /api/v1/tasks` (`W
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with `tests/test_handlers.py` and `test_a_question_answered_twice_in_one_call_is_refused`.
-- **SC-002**: `./preview-test.sh` passes, with a task that has no company answered 400 and a task's move to another company answered 400.
+- **SC-002**: `./deploy-prev.sh` passes, with a task that has no company answered 400 and a task's move to another company answered 400.

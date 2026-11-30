@@ -4,7 +4,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-# Decommissions the preview environment made by preview-create.sh and preview-test.sh:
+# Decommissions the preview environment made by preview-create.sh and deploy-prev.sh:
 #
 #   1. Deletes the preview Worker named in env.preview of wrangler.jsonc, and with it its route.
 #   2. Deletes the preview D1 database, including all of its data.

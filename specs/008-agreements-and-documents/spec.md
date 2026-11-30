@@ -151,7 +151,7 @@ Environments:
 Tests:
 
 - **FR-024**: The unit tests cover the file name rule, the download header, and the environment rule of FR-022.
-- **FR-025**: `preview-test.sh` creates and activates an agreement, uploads a file to it and checks its checksum, downloads it and checks its content, name, and type, is refused deleting the company and the active agreement, deletes the document, ends the agreement and sees the company become `FORMER`, and deletes the agreement. Before it starts, it removes the documents and agreements of a test company left by an earlier failed run.
+- **FR-025**: `deploy-prev.sh` creates and activates an agreement, uploads a file to it and checks its checksum, downloads it and checks its content, name, and type, is refused deleting the company and the active agreement, deletes the document, ends the agreement and sees the company become `FORMER`, and deletes the agreement. Before it starts, it removes the documents and agreements of a test company left by an earlier failed run.
 
 ### Not in this feature
 
@@ -170,5 +170,5 @@ Tests:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes, and leaves no test company, agreement, or document behind, and no object in the preview bucket.
+- **SC-002**: `./deploy-prev.sh` passes, and leaves no test company, agreement, or document behind, and no object in the preview bucket.
 - **SC-003**: The check `Preview and smoke test` passes, which proves the pipeline's token can deploy a Worker bound to R2.

@@ -22,7 +22,7 @@ Each of the five let one record, one web page, or one moment of bad luck do dama
 
 ### User Story 1 - Braces in a text do not stop an email or a run (Priority: P1)
 
-**Independent Test**: The unit tests fill a prompt and an email with a value that holds `{{`. `./preview-test.sh` stores a lead whose name holds `{{`, and the scheduler run after it reports no failed step.
+**Independent Test**: The unit tests fill a prompt and an email with a value that holds `{{`. `./deploy-prev.sh` stores a lead whose name holds `{{`, and the scheduler run after it reports no failed step.
 
 **Acceptance Scenarios**:
 
@@ -41,7 +41,7 @@ Each of the five let one record, one web page, or one moment of bad luck do dama
 
 ### User Story 2 - A website that is not an address is skipped (Priority: P1)
 
-**Independent Test**: The unit tests give `pages.site_url` and `pages.pick_links` a text with an unbalanced bracket. `./preview-test.sh` stores a lead whose website is such a text, and the scheduler run after it reports no failed step.
+**Independent Test**: The unit tests give `pages.site_url` and `pages.pick_links` a text with an unbalanced bracket. `./deploy-prev.sh` stores a lead whose website is such a text, and the scheduler run after it reports no failed step.
 
 **Acceptance Scenarios**:
 
@@ -54,7 +54,7 @@ Each of the five let one record, one web page, or one moment of bad luck do dama
 
 ### User Story 3 - Two businesses on one shared site are two companies (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` sends two leads whose websites are two pages on Facebook. Both answer `created` true, and the company has no domain.
+**Independent Test**: `./deploy-prev.sh` sends two leads whose websites are two pages on Facebook. Both answer `created` true, and the company has no domain.
 
 **Acceptance Scenarios**:
 
@@ -154,5 +154,5 @@ None are added, and no action changes. `GET /settings` and `PATCH /settings` (`M
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: two leads on one shared site are two companies, and after a lead with braces in its name and a website that is not an address, both scheduler runs report no failed step.
+- **SC-002**: `./deploy-prev.sh` passes: two leads on one shared site are two companies, and after a lead with braces in its name and a website that is not an address, both scheduler runs report no failed step.
 - **SC-003**: Both databases hold the setting `company.shared_hosts`.

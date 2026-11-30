@@ -45,7 +45,7 @@ jobs:
           npm install -g cf@1.0.0-rc.6  # a fixed version: this job holds a Cloudflare token
           uv sync
       - name: Check the schema, migrate, deploy the preview, and smoke test
-        run: ./preview-test.sh
+        run: ./deploy-prev.sh
 
   production:
     name: Deploy to production

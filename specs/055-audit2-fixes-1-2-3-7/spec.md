@@ -96,4 +96,4 @@ No endpoint is added or removed, and no action changes. `POST /api/v1/companies/
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the four tests named above.
-- **SC-002**: `./preview-test.sh` passes in the pipeline.
+- **SC-002**: `./deploy-prev.sh` passes in the pipeline.

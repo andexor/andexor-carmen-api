@@ -20,7 +20,7 @@ Author: Ed Jenkins
 
 The question was a bare text with nothing that said what fast means, so a model answered it from general impressions. Now a number decides: the PageSpeed score for mobile.
 
-**Independent Test**: `./preview-test.sh` adds a PageSpeed fact of 95 to its test company, starts a scoring run, and checks the answer and its rationale.
+**Independent Test**: `./deploy-prev.sh` adds a PageSpeed fact of 95 to its test company, starts a scoring run, and checks the answer and its rationale.
 
 **Acceptance Scenarios**:
 
@@ -96,7 +96,7 @@ None are added or changed. `POST` and `PATCH` of a rubric criterion (`MANAGE`) n
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes.
-- **SC-002**: `./preview-test.sh` passes, including a scoring run that answers "Is the site fast?" `YES` from a PageSpeed fact of 95.
+- **SC-002**: `./deploy-prev.sh` passes, including a scoring run that answers "Is the site fast?" `YES` from a PageSpeed fact of 95.
 
 ## Manual steps
 

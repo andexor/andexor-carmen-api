@@ -40,7 +40,7 @@ The picture is the same for the preview and for production. Each environment's c
 
 Someone fills in the Contact Us form. The Contact Us service stores its own row and then tells Carmen, and the person appears in Carmen as a lead without anyone typing.
 
-**Independent Test**: `./preview-test.sh` sends a lead with a website, a contact, a note, and a fact, and reads them back from the company.
+**Independent Test**: `./deploy-prev.sh` sends a lead with a website, a contact, a note, and a fact, and reads them back from the company.
 
 **Acceptance Scenarios**:
 
@@ -168,7 +168,7 @@ Who may call:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: it creates a lead, matches it again by its domain and by its source reference, reads the contacts, the note, and the facts, adds facts by domain, and has a bad lead and an unknown company refused.
+- **SC-002**: `./deploy-prev.sh` passes: it creates a lead, matches it again by its domain and by its source reference, reads the contacts, the note, and the facts, adds facts by domain, and has a bad lead and an unknown company refused.
 - **SC-003**: On the preview, both methods were called over a Service Binding and answered, and a refusal came back as an answer.
 
 ## Manual steps

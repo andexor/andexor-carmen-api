@@ -147,4 +147,4 @@ Also incomplete: `GET /documents/{document_id}/content` answers the file's bytes
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes: the document validates against the OpenAPI 3.1 schema, lists the app's routes, carries the app's name and version, and is refused with 401 with no credentials and 403 for a role that may not read.
-- **SC-002**: `./preview-test.sh` passes: the preview serves the document and the Swagger UI with the service token, and neither with no credentials.
+- **SC-002**: `./deploy-prev.sh` passes: the preview serves the document and the Swagger UI with the service token, and neither with no credentials.

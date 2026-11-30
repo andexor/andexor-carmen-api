@@ -55,4 +55,4 @@ None are added, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors. The new test fails on the code before this change with `unhashable type`.
-- **SC-002**: `./preview-test.sh` passes as before.
+- **SC-002**: `./deploy-prev.sh` passes as before.

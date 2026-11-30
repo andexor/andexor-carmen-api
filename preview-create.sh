@@ -13,7 +13,7 @@
 #   5. The preview queue for AI runs named in env.preview, if it is missing.
 #
 # The preview Worker and its route (carmen-preview.andexor.net/api/*) are created by the deploy
-# in preview-test.sh. The DNS record, the Cloudflare Access application, and the service token
+# in deploy-prev.sh. The DNS record, the Cloudflare Access application, and the service token
 # are made by hand once (MANUAL-TASKS.md) and are not touched here.
 #
 # Safe to run again: every step checks what already exists. Undo it with preview-delete.sh.
@@ -130,5 +130,5 @@ python3 tools/migrate.py prev
 echo
 echo "Preview environment is ready."
 echo "  database: ${PREVIEW_DB_NAME} (${DB_ID})"
-echo "Deploy and test the preview with: ./preview-test.sh"
+echo "Deploy and test the preview with: ./deploy-prev.sh"
 echo "Remove everything with: ./preview-delete.sh"

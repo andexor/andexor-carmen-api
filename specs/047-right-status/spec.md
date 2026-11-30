@@ -35,7 +35,7 @@ A 500 says that Carmen failed. Two inputs got one though only the caller was wro
 
 ### User Story 2 - A number in a setting is written in the digits 0 to 9 (Priority: P3)
 
-**Independent Test**: The unit tests give `records.setting_problem` a whole-number setting in four spellings. `./preview-test.sh` sends `digest.hour_local` as a superscript two and in Arabic-Indic digits.
+**Independent Test**: The unit tests give `records.setting_problem` a whole-number setting in four spellings. `./deploy-prev.sh` sends `digest.hour_local` as a superscript two and in Arabic-Indic digits.
 
 **Acceptance Scenarios**:
 
@@ -70,4 +70,4 @@ None are added, and no action changes. `PATCH /settings` is `MANAGE`.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors. The three new tests fail on the code before this change.
-- **SC-002**: `./preview-test.sh` passes: both spellings of `digest.hour_local` are answered 400.
+- **SC-002**: `./deploy-prev.sh` passes: both spellings of `digest.hour_local` are answered 400.

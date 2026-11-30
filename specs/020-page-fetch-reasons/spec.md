@@ -86,7 +86,7 @@ None are added or changed. The message is read through the endpoints of feature 
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes.
-- **SC-002**: `./preview-test.sh` passes and calls no real model.
+- **SC-002**: `./deploy-prev.sh` passes and calls no real model.
 - **SC-003**: On the preview, a research run of a website that refuses the Worker ends `FAILED` with a message that names the page and the status.
 
 ## Manual steps

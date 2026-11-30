@@ -37,7 +37,7 @@ Author: Ed Jenkins
 
 ### User Story 1 - A site is checked once a day (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` creates a lead with a website, runs the scheduler twice, and reads the checks.
+**Independent Test**: `./deploy-prev.sh` creates a lead with a website, runs the scheduler twice, and reads the checks.
 
 **Acceptance Scenarios**:
 
@@ -56,7 +56,7 @@ Author: Ed Jenkins
 
 ### User Story 2 - The question is answered from the checks (Priority: P1)
 
-**Independent Test**: `./unit-test.sh` covers the share and when the fact is written. `./preview-test.sh` reads the fact.
+**Independent Test**: `./unit-test.sh` covers the share and when the fact is written. `./deploy-prev.sh` reads the fact.
 
 **Acceptance Scenarios**:
 
@@ -69,7 +69,7 @@ Author: Ed Jenkins
 
 ### User Story 3 - A person reads the checks and starts a new measurement (Priority: P2)
 
-**Independent Test**: `./preview-test.sh` reads the checks, starts a new measurement, and sees the earlier check replaced.
+**Independent Test**: `./deploy-prev.sh` reads the checks, starts a new measurement, and sees the earlier check replaced.
 
 **Acceptance Scenarios**:
 
@@ -136,4 +136,4 @@ Migration `0015_uptime_checks` in `andexor-carmen-main`: the table `uptime_check
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: a scheduler run checks a new lead's site once and stores the fact, a second run makes no second check, a new measurement replaces the earlier check (the company and its checks stay on the preview, to be looked at), and a company with no website and an unknown company are refused.
+- **SC-002**: `./deploy-prev.sh` passes: a scheduler run checks a new lead's site once and stores the fact, a second run makes no second check, a new measurement replaces the earlier check (the company and its checks stay on the preview, to be looked at), and a company with no website and an unknown company are refused.

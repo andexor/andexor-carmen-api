@@ -22,7 +22,7 @@ A change to a rubric question, to a service, or to a score threshold rescores ev
 
 ### User Story 1 - Several rubric changes, one rescoring (Priority: P2)
 
-**Independent Test**: The unit tests rescore after a change with the switch `OFF` and `ON`. `./preview-test.sh` switches it `OFF`, changes a threshold, runs the scheduler, and switches it `ON`.
+**Independent Test**: The unit tests rescore after a change with the switch `OFF` and `ON`. `./deploy-prev.sh` switches it `OFF`, changes a threshold, runs the scheduler, and switches it `ON`.
 
 **Acceptance Scenarios**:
 
@@ -86,5 +86,5 @@ None are added, and no action changes. `GET /settings` and `PATCH /settings` (`M
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: with the switch `OFF` a threshold change leaves a request and a scheduler run rescores nothing; `ON` again clears the request; and the switch is `ON` at the end.
+- **SC-002**: `./deploy-prev.sh` passes: with the switch `OFF` a threshold change leaves a request and a scheduler run rescores nothing; `ON` again clears the request; and the switch is `ON` at the end.
 - **SC-003**: Both databases hold the setting `rescore.auto` with the value `ON`.

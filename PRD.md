@@ -582,7 +582,7 @@ Sending goes through a provider interface `(channel, recipient, subject, body) -
 | --- | --- |
 | `scripts/create_env.py` | Creates the production D1 database and R2 bucket if missing and writes their ids into `wrangler.jsonc`. Idempotent |
 | `scripts/migrate.py` | Applies unapplied migrations to the named environment, recording each in `schema_migration` |
-| `preview-create.sh`, `preview-delete.sh`, `preview-test.sh` | As in the ping service, extended to the preview bucket and to activating the stub model in the preview database. Teardown refuses to touch production |
+| `preview-create.sh`, `preview-delete.sh`, `deploy-prev.sh` | As in the ping service, extended to the preview bucket and to activating the stub model in the preview database. Teardown refuses to touch production |
 | `health.sh`, `deploy.sh`, `run.sh` | Health check, production deploy by hand, local run |
 
 ## 10. CI/CD

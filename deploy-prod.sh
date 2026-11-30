@@ -7,7 +7,7 @@
 # Production deploy by hand. The normal path is the GitHub Actions pipeline.
 #
 # Production deploys only after the preview deploy and its smoke test pass (constitution
-# Principle IV), so this runs preview-test.sh first and stops if it fails.
+# Principle IV), so this runs deploy-prev.sh first and stops if it fails.
 #
 # Usage: ./deploy-prod.sh
 

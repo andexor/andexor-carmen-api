@@ -22,7 +22,7 @@ Scores are computed in code from the answers and the rubric, in three steps: rea
 
 ### User Story 1 - Two people answer questions for one company at the same moment (Priority: P1)
 
-**Independent Test**: The unit tests save answers against a database whose mark moves. `./preview-test.sh` sends two saves at the same moment and then checks that a full rescoring changes nothing for the company.
+**Independent Test**: The unit tests save answers against a database whose mark moves. `./deploy-prev.sh` sends two saves at the same moment and then checks that a full rescoring changes nothing for the company.
 
 **Acceptance Scenarios**:
 
@@ -98,5 +98,5 @@ None are added, and no action changes. `GET /companies/{company_id}` shows `scor
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: two saves at the same moment are both answered 200, the company gets a new mark, and a full rescoring right after changes none of its scores.
+- **SC-002**: `./deploy-prev.sh` passes: two saves at the same moment are both answered 200, the company gets a new mark, and a full rescoring right after changes none of its scores.
 - **SC-003**: Both databases hold the column `company.score_token`.

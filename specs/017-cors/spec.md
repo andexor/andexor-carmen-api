@@ -54,7 +54,7 @@ The deployed UI is served from the same hostname as the API and needs no CORS. A
 - **FR-004**: An `OPTIONS` request from a listed origin with an `Access-Control-Request-Method` header is a preflight. It is answered with 204 before the caller is identified, with `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE`, `Access-Control-Max-Age: 86400`, and `Access-Control-Allow-Headers` equal to the request's `Access-Control-Request-Headers` when it has one. A preflight is not a route, so it declares no action.
 - **FR-005**: Every response carries `Vary: Origin`.
 - **FR-006**: In `wrangler.jsonc`, `ALLOWED_ORIGINS` is empty for production and never contains `*` for the preview. A unit test fails otherwise.
-- **FR-007**: The unit tests cover the origin rule. `preview-test.sh` checks a listed origin and an unlisted origin on the preview. A preflight cannot be checked there (see the edge cases); it was checked in a local run.
+- **FR-007**: The unit tests cover the origin rule. `deploy-prev.sh` checks a listed origin and an unlisted origin on the preview. A preflight cannot be checked there (see the edge cases); it was checked in a local run.
 
 ### What is not tested
 
@@ -65,5 +65,5 @@ The deployed UI is served from the same hostname as the API and needs no CORS. A
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes.
-- **SC-002**: `./preview-test.sh` passes, including the CORS checks.
+- **SC-002**: `./deploy-prev.sh` passes, including the CORS checks.
 - **SC-003**: In a local run, a preflight from a listed origin gets 204 with the allowed methods, and one from an unlisted origin gets no CORS headers (405 for the local user).

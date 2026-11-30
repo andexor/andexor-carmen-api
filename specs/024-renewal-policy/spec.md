@@ -38,7 +38,7 @@ Author: Ed Jenkins
 
 Before an agreement becomes active, someone decides how it ends and what that rests on. Carmen never fills that in.
 
-**Independent Test**: `./unit-test.sh` covers every rule. `./preview-test.sh` has an agreement refused five ways before it is accepted.
+**Independent Test**: `./unit-test.sh` covers every rule. `./deploy-prev.sh` has an agreement refused five ways before it is accepted.
 
 **Acceptance Scenarios**:
 
@@ -62,7 +62,7 @@ Before an agreement becomes active, someone decides how it ends and what that re
 
 Each agreement ends the way its policy says, without anyone watching the calendar.
 
-**Independent Test**: `./preview-test.sh` creates one agreement of each ending kind, runs the scheduler, and reads the statuses, the alert, and the task.
+**Independent Test**: `./deploy-prev.sh` creates one agreement of each ending kind, runs the scheduler, and reads the statuses, the alert, and the task.
 
 **Acceptance Scenarios**:
 
@@ -86,7 +86,7 @@ Each agreement ends the way its policy says, without anyone watching the calenda
 
 A person approves the renewal with one action, and the agreement runs for another term.
 
-**Independent Test**: `./preview-test.sh` approves a renewal and reads the new end date, the timeline, and the task.
+**Independent Test**: `./deploy-prev.sh` approves a renewal and reads the new end date, the timeline, and the task.
 
 **Acceptance Scenarios**:
 
@@ -161,7 +161,7 @@ Approving a renewal:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: an agreement is refused without a policy, without a basis, without a reason, with an end date it may not have, and without a term; a run completes one agreement, expires another, and alerts for a third; a renewal is approved.
+- **SC-002**: `./deploy-prev.sh` passes: an agreement is refused without a policy, without a basis, without a reason, with an end date it may not have, and without a term; a run completes one agreement, expires another, and alerts for a third; a renewal is approved.
 
 ## Manual steps
 

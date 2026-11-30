@@ -10,7 +10,7 @@ Setup steps that a person must do on a platform such as Cloudflare, GitHub, or G
 
 ## This machine
 
-- [X] Copy `.env.example` to `.env` and fill in the Client ID and Client Secret of the Cloudflare Access service token `andexor-carmen-api`. `health.sh`, `preview-test.sh`, and `deploy.sh` need it.
+- [X] Copy `.env.example` to `.env` and fill in the Client ID and Client Secret of the Cloudflare Access service token `andexor-carmen-api`. `health.sh`, `deploy-prev.sh`, and `deploy.sh` need it.
 - [X] For local runs, create `.dev.vars` with the line `DEV_USER_EMAIL=<your email>` (see `setup.md`).
 
 ## Email (decision Q5)

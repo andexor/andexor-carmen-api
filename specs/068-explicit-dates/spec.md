@@ -62,4 +62,4 @@ No endpoint is added or removed, and no action changes. Every endpoint with a da
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the two tests named above.
-- **SC-002**: `./preview-test.sh` passes, with a task's due date "tomorrow" answered 400 and tomorrow's date, stated outright, stored.
+- **SC-002**: `./deploy-prev.sh` passes, with a task's due date "tomorrow" answered 400 and tomorrow's date, stated outright, stored.

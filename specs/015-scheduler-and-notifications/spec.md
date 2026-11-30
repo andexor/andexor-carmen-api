@@ -43,7 +43,7 @@ The code is the same in the preview and in production. The one difference is the
 
 Each morning one email lists what needs attention, so the day starts without opening the application.
 
-**Independent Test**: `./unit-test.sh` covers when the digest is due and what it says. `./preview-test.sh` runs the scheduler and reads its answer.
+**Independent Test**: `./unit-test.sh` covers when the digest is due and what it says. `./deploy-prev.sh` runs the scheduler and reads its answer.
 
 **Acceptance Scenarios**:
 
@@ -64,7 +64,7 @@ Each morning one email lists what needs attention, so the day starts without ope
 
 Some days before an agreement ends, one email says so and one task appears, so a renewal is never a surprise.
 
-**Independent Test**: `./preview-test.sh` creates an active agreement that ends in 10 days with 30 notice days, runs the scheduler, and reads the alert and the task.
+**Independent Test**: `./deploy-prev.sh` creates an active agreement that ends in 10 days with 30 notice days, runs the scheduler, and reads the alert and the task.
 
 **Acceptance Scenarios**:
 
@@ -82,7 +82,7 @@ Some days before an agreement ends, one email says so and one task appears, so a
 
 An agreement that has ended and does not renew by itself stops being listed as active, without anyone editing it.
 
-**Independent Test**: `./preview-test.sh` creates an active agreement that ended 3 days ago, runs the scheduler, and reads its status and the company's timeline.
+**Independent Test**: `./deploy-prev.sh` creates an active agreement that ended 3 days ago, runs the scheduler, and reads its status and the company's timeline.
 
 **Acceptance Scenarios**:
 
@@ -174,7 +174,7 @@ In `wrangler.jsonc`, in both environments: `triggers.crons` (`0 * * * *`), the `
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: a run expires an ended agreement and records it, makes one alert and one task for an agreement in its notice period, and a second run makes no second alert.
+- **SC-002**: `./deploy-prev.sh` passes: a run expires an ended agreement and records it, makes one alert and one task for an agreement in its notice period, and a second run makes no second alert.
 - **SC-003**: On the preview, `./email-test.sh` sent a real digest, and the provider accepted it.
 
 ## Manual steps

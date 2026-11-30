@@ -123,7 +123,7 @@ An `ADMIN` and a `MEMBER` may change and remove any fact. A fact has no owner co
 - **FR-015**: `PATCH /facts/{id}` changes `key`, `value`, `source_detail`, `notes`, and `observed_at`, under the rules of FR-004, FR-006, and FR-007. `key` and `value` cannot be blanked. `source` and `ai_run_id` do not change, so a fact from a research run that is corrected by hand still shows where it came from. A patch that changes nothing writes no record.
 - **FR-010**: `GET /facts/keys` returns `{"items": [...]}` with `key`, `label`, `value_type`, `description`, and `sort_order`: the active rows of `enrichment_key` in their order, then each key used in `enrichment_fact` that is not in that table, with type `TEXT` and no label.
 - **FR-011**: An id that names nothing gets 404.
-- **FR-012**: The unit tests cover the key rule, the value rule, and the text of a record. `preview-test.sh` adds one fact and then two, is refused a request with one bad fact, reads all facts and the newest per key, finds its key among the suggestions, changes a fact and finds the record of the old value, and removes it and finds the record of what it held. Deleting the test company removes the rest.
+- **FR-012**: The unit tests cover the key rule, the value rule, and the text of a record. `deploy-prev.sh` adds one fact and then two, is refused a request with one bad fact, reads all facts and the newest per key, finds its key among the suggestions, changes a fact and finds the record of the old value, and removes it and finds the record of what it held. Deleting the test company removes the rest.
 
 ### Not in this feature
 
@@ -138,5 +138,5 @@ An `ADMIN` and a `MEMBER` may change and remove any fact. A fact has no owner co
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes, and leaves no test company and no test fact behind.
+- **SC-002**: `./deploy-prev.sh` passes, and leaves no test company and no test fact behind.
 - **SC-003**: The check `Preview and smoke test` passes.

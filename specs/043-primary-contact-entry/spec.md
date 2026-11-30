@@ -22,7 +22,7 @@ A company has at most one primary contact. Making a contact primary takes the ma
 
 ### User Story 1 - The timeline says who replaced whom (Priority: P2)
 
-**Independent Test**: The unit tests make the sentence for a change, a first primary contact, and a removed one. `./preview-test.sh` creates a second contact as primary, makes the first one primary again, and reads both sentences on the timeline.
+**Independent Test**: The unit tests make the sentence for a change, a first primary contact, and a removed one. `./deploy-prev.sh` creates a second contact as primary, makes the first one primary again, and reads both sentences on the timeline.
 
 **Acceptance Scenarios**:
 
@@ -73,4 +73,4 @@ None are added, and no action changes: both endpoints are `WRITE`.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: both sentences are on the timeline, and the timeline does not name `is_primary`.
+- **SC-002**: `./deploy-prev.sh` passes: both sentences are on the timeline, and the timeline does not name `is_primary`.

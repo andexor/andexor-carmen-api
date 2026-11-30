@@ -22,7 +22,7 @@ The id of a service is made from its name, in the form of the page names on ande
 
 ### User Story 1 - An id that would break a list or an address is refused (Priority: P2)
 
-**Independent Test**: The unit tests give `records.new_service_id` ids in and out of the form. `./preview-test.sh` sends a service with a comma in its id and is refused.
+**Independent Test**: The unit tests give `records.new_service_id` ids in and out of the form. `./deploy-prev.sh` sends a service with a comma in its id and is refused.
 
 **Acceptance Scenarios**:
 
@@ -65,4 +65,4 @@ None are added, and no action changes. `POST /services` (`MANAGE`) refuses more 
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: a service with a comma in its id is refused.
+- **SC-002**: `./deploy-prev.sh` passes: a service with a comma in its id is refused.

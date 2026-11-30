@@ -6,7 +6,7 @@
 
 # Tries a real AI model on the preview, on demand. Never touches production.
 #
-# The pipeline's smoke test (preview-test.sh) uses only the stub model and makes no paid call.
+# The pipeline's smoke test (deploy-prev.sh) uses only the stub model and makes no paid call.
 # This script is the paid test: "run" calls the real provider and costs money. Run it when an
 # adapter, a prompt, or a model has changed, not on every pull request.
 #

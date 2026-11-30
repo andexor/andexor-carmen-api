@@ -29,7 +29,7 @@ Author: Ed Jenkins
    **When** the pipeline of `main` runs,\
    **Then** it migrates production and then deploys, with nothing for a person to do.
 3. **Given** a machine with only this repo,\
-   **When** `./run.sh`, `./preview-test.sh`, or `./deploy.sh` runs,\
+   **When** `./run.sh`, `./deploy-prev.sh`, or `./deploy.sh` runs,\
    **Then** it finds the migrations in `db/carmen/` and the runner in `tools/`.
 
 ### User Story 2 - Nothing that the main repo held is lost (Priority: P1)
@@ -67,7 +67,7 @@ Author: Ed Jenkins
 
 - **FR-001**: `db/` (with `db/carmen/` and its 33 migrations), `doc/uml/`, and the six schema tools (`new_migration.sh`, `build_schema.sh`, `build_schema.py`, `check_schemas.py`, `migrate.py`, `gen_erd.py`) are copied from `andexor-carmen-main`, unchanged but for FR-002.
 - **FR-002**: `0001_init.sql` and `0002_schema_review_fixes.sql` were built before the generator took its present form. `build_schema.BUILT_EARLIER` names them: `build_schema.py` keeps them and `check_schemas.py` does not compare them with the generator. Once on `main` they are held unchanged like every migration there.
-- **FR-003**: `preview-test.sh`, `preview-create.sh`, `deploy.sh`, `run.sh`, `tools/gen_models.py`, and `.github/workflows/ci.yml` use `db/carmen/` and `tools/migrate.py` in this repo. The variable `CARMEN_MAIN` and the second checkout in the pipeline are removed.
+- **FR-003**: `deploy-prev.sh`, `preview-create.sh`, `deploy.sh`, `run.sh`, `tools/gen_models.py`, and `.github/workflows/ci.yml` use `db/carmen/` and `tools/migrate.py` in this repo. The variable `CARMEN_MAIN` and the second checkout in the pipeline are removed.
 - **FR-004**: `unit-test.sh` runs `tools/check_schemas.py` first, so the schema checks and the type check that the main repo's workflow `checks.yml` ran are part of this repo's required check, `Preview and smoke test`. That workflow is not copied: two workflows with a job of the same name would both report under the required check. The pipeline's checkout fetches the whole history, because the schema checks compare the migrations with `origin/main`.
 - **FR-005**: The two PRDs are merged into `PRD.md`, by Ed's decision of 2026-11-30, as the one exception to their being frozen. Part I is the master PRD, with its sections named "Master 1" to "Master 14"; Part II is this app's PRD, with its sections 1 to 13. Every section keeps its number, so a citation in a specification ("master section 7", "section 5.2") still leads to the same text. A reference inside Part I to one of its own sections now says "Master N". The file begins with how it is built and a table of where each subject is in both parts.
 - **FR-013**: The merge of the PRDs changes no requirement. Besides the two titles and status lines, it changes only these statements about which repo holds what: in Part I, the convention line and the repo table of Master 2 (two repos; the `api/` folder that was never made is no longer named), the requirements row of Master 4, the migrations line of Master 10, and Master 13 (its title, first paragraph, table heading, and implementation order); in Part II, the "Governed by" line (removed), the first line of section 3 (the schema is `db/carmen/` here; the copy script that was never made is no longer named), the `db/README.md` path in section 6, and the `sync_schema.sh` row of section 9 (removed). The readiness checklist of Master 14 is history and is unchanged.

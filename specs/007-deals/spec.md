@@ -114,7 +114,7 @@ All paths are under `/api/v1`.
 - **FR-012**: `DELETE /deals/{id}` declares the action `WRITE`, then allows the delete for a role with the `DELETE` action, or when `owner_id` is the caller (feature 003, FR-017). Otherwise the answer is 403.
 - **FR-013**: `GET /companies/{id}` also returns `open_deals`: the company's deals that are neither `WON` nor `LOST`, newest first.
 - **FR-014**: `expected_close_date` is put in ISO 8601 form by the common date rule.
-- **FR-015**: The unit tests cover the id list rule. `preview-test.sh` creates a deal, sees the company move to `PROSPECT`, closes the deal as won, finds the stage entry and the record of the edit, sees that no open deal is left, deletes the deal, and finds the record of what it held.
+- **FR-015**: The unit tests cover the id list rule. `deploy-prev.sh` creates a deal, sees the company move to `PROSPECT`, closes the deal as won, finds the stage entry and the record of the edit, sees that no open deal is left, deletes the deal, and finds the record of what it held.
 
 ### Not in this feature
 
@@ -129,5 +129,5 @@ All paths are under `/api/v1`.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes, and leaves no test company and no test deal behind.
+- **SC-002**: `./deploy-prev.sh` passes, and leaves no test company and no test deal behind.
 - **SC-003**: The check `Preview and smoke test` passes.

@@ -18,7 +18,7 @@ Author: Ed Jenkins
 
 ### User Story 1 - A renewal goes back to its day (Priority: P2)
 
-**Independent Test**: The unit test of `records.add_months` with a kept day, and `./preview-test.sh`, which reads `renewal_day` after an approval and after an end date set by hand.
+**Independent Test**: The unit test of `records.add_months` with a kept day, and `./deploy-prev.sh`, which reads `renewal_day` after an approval and after an end date set by hand.
 
 **Acceptance Scenarios**:
 
@@ -56,4 +56,4 @@ No endpoint is added or removed, and no action changes. The agreement in every a
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes: 2027-01-31 renewed monthly gives 02-28, 03-31, 04-30, 05-31.
-- **SC-002**: `./preview-test.sh` passes: after an approval `renewal_day` is the day of the end date it was approved for, and after an end date set by hand it is null.
+- **SC-002**: `./deploy-prev.sh` passes: after an approval `renewal_day` is the day of the end date it was approved for, and after an end date set by hand it is null.

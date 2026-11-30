@@ -921,7 +921,7 @@ class Config(unittest.TestCase):
                 self.assertEqual(set(secret), {"binding", "store_id", "secret_name"})
 
     def test_the_smoke_test_calls_no_paid_model(self):
-        smoke = (ROOT / "preview-test.sh").read_text()
+        smoke = (ROOT / "deploy-prev.sh").read_text()
         self.assertIn('select(.provider == "STUB")', smoke)
         for provider in ("CLAUDE", "WORKERS_AI", "TYPESAFE"):
             self.assertNotIn(provider, smoke)

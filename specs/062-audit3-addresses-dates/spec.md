@@ -85,4 +85,4 @@ No endpoint is added or removed, and no action changes.
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the tests named above.
-- **SC-002**: `./preview-test.sh` passes in the pipeline.
+- **SC-002**: `./deploy-prev.sh` passes in the pipeline.

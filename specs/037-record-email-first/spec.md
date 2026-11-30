@@ -109,5 +109,5 @@ None are added, and no action changes. `GET /notifications` (`READ`) may show a 
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: an alert and a proposals email are stored as `STUBBED` with their task and their runs, and a second run makes no second alert.
+- **SC-002**: `./deploy-prev.sh` passes: an alert and a proposals email are stored as `STUBBED` with their task and their runs, and a second run makes no second alert.
 - **SC-003**: `./email-test.sh` sends one digest from the preview, and its record is `SENT`.

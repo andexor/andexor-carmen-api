@@ -22,7 +22,7 @@ A recompute rescores every company that has answers, the same work as the rescor
 
 ### User Story 1 - A recompute is answered at once (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` asks for a recompute, gets 202 with the number of companies, and waits until the queue has cleared the request.
+**Independent Test**: `./deploy-prev.sh` asks for a recompute, gets 202 with the number of companies, and waits until the queue has cleared the request.
 
 **Acceptance Scenarios**:
 
@@ -35,7 +35,7 @@ A recompute rescores every company that has answers, the same work as the rescor
 
 ### User Story 2 - A person's recompute runs while the switch is OFF (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` asks for a recompute while `rescore.auto` is `OFF`, and the request is cleared.
+**Independent Test**: `./deploy-prev.sh` asks for a recompute while `rescore.auto` is `OFF`, and the request is cleared.
 
 **Acceptance Scenarios**:
 
@@ -71,4 +71,4 @@ A recompute rescores every company that has answers, the same work as the rescor
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with `test_a_rescoring_that_a_person_asked_for_runs_while_the_switch_is_off` and the forced message in `QueueMessageTest`.
-- **SC-002**: `./preview-test.sh` passes: each recompute is answered 202 and the queue clears its request, also while the switch is `OFF`.
+- **SC-002**: `./deploy-prev.sh` passes: each recompute is answered 202 and the queue clears its request, also while the switch is `OFF`.

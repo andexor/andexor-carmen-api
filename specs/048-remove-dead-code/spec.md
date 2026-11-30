@@ -58,4 +58,4 @@ Three pieces of code did nothing here, and each misled the next reader. `plantum
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes as before.
+- **SC-002**: `./deploy-prev.sh` passes as before.

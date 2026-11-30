@@ -149,7 +149,7 @@ Common:
 Tests:
 
 - **FR-025**: The unit tests cover the domain rule, the body rule, the mapping of database errors to statuses, and, as before, that every route declares an action.
-- **FR-026**: `preview-test.sh` lists the codes, creates a company from a website, is refused a duplicate, changes the stage, is refused an unknown stage and an unknown owner, adds a primary contact, reads the company back, finds it by its contact's name, and deletes it. It first deletes a test company left by an earlier failed run.
+- **FR-026**: `deploy-prev.sh` lists the codes, creates a company from a website, is refused a duplicate, changes the stage, is refused an unknown stage and an unknown owner, adds a primary contact, reads the company back, finds it by its contact's name, and deletes it. It first deletes a test company left by an earlier failed run.
 
 ### Not in this feature
 
@@ -167,5 +167,5 @@ Tests:
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes, and leaves no test company behind.
+- **SC-002**: `./deploy-prev.sh` passes, and leaves no test company behind.
 - **SC-003**: The check `Preview and smoke test` passes.

@@ -22,7 +22,7 @@ Spec 060 made an edit hold only while the fields it changes are as they were rea
 
 ### User Story 1 - An edit writes only what it changes (Priority: P1)
 
-**Independent Test**: `./preview-test.sh` sends a whole form that repeats the stage and the city, and counts one new timeline entry.
+**Independent Test**: `./deploy-prev.sh` sends a whole form that repeats the stage and the city, and counts one new timeline entry.
 
 **Acceptance Scenarios**:
 
@@ -87,4 +87,4 @@ No endpoint is added or removed, and no action changes. `POST /api/v1/runs/{id}/
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the test named above.
-- **SC-002**: `./preview-test.sh` passes: a whole form that changes one field adds one entry.
+- **SC-002**: `./deploy-prev.sh` passes: a whole form that changes one field adds one entry.

@@ -22,7 +22,7 @@ A task names a company, a deal, and an agreement, and each was taken on its own.
 
 ### User Story 1 - A task shows under the company it is about (Priority: P2)
 
-**Independent Test**: The unit tests give `linked_company` a task with links of its own company, of another company, and with no company. `./preview-test.sh` sends a task of a second company with the first company's deal, a task with only the deal, and a change of that task's company.
+**Independent Test**: The unit tests give `linked_company` a task with links of its own company, of another company, and with no company. `./deploy-prev.sh` sends a task of a second company with the first company's deal, a task with only the deal, and a change of that task's company.
 
 **Acceptance Scenarios**:
 
@@ -76,5 +76,5 @@ None are added, and no action changes: `POST /tasks` and `PATCH /tasks/{task_id}
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes: a task of another company with the deal is answered 400, a task with only the deal has the deal's company, and its company cannot be changed while it keeps the deal.
+- **SC-002**: `./deploy-prev.sh` passes: a task of another company with the deal is answered 400, a task with only the deal has the deal's company, and its company cannot be changed while it keeps the deal.
 - **SC-003**: Both databases are at schema version 25 and hold both triggers.

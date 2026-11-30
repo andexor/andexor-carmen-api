@@ -74,7 +74,7 @@ No endpoint is added or changed. `POST /api/v1/scheduler/run` (`MANAGE`) and `GE
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors.
-- **SC-002**: `./preview-test.sh` passes.
+- **SC-002**: `./deploy-prev.sh` passes.
 - **SC-003**: On the preview, `./email-test.sh` sent a real digest on a day with nothing to report, and it said so.
 
 ## Manual steps

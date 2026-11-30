@@ -122,4 +122,4 @@ Changed on 2026-11-29 (issue #122): the subject is "The rescore job failed and w
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes with the seven tests of `RescoreFailureTest`.
-- **SC-002**: `./preview-test.sh` passes: every rescoring on the queue still succeeds, `rescore.failures` is 0, and `rescore.max_attempts` is 2 and refuses 0.
+- **SC-002**: `./deploy-prev.sh` passes: every rescoring on the queue still succeeds, `rescore.failures` is 0, and `rescore.max_attempts` is 2 and refuses 0.

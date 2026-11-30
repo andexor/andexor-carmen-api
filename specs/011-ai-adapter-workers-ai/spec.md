@@ -134,7 +134,7 @@ Prompts and data:
 Configuration and testing:
 
 - **FR-020**: `wrangler.jsonc` binds `AI` for production and for the preview. Workers AI belongs to the account, so the binding is the same in both.
-- **FR-021**: `preview-test.sh` and the pipeline MUST NOT call a Workers AI model. They use the stub.
+- **FR-021**: `deploy-prev.sh` and the pipeline MUST NOT call a Workers AI model. They use the stub.
 - **FR-022**: `./ai-test.sh run <model id> [website]` tries a Workers AI model on the preview, on demand. Two runs at once need different websites, because two companies cannot share one.
 - **FR-023**: The unit tests give the adapter canned replies and canned pages, and make no network call.
 
@@ -160,7 +160,7 @@ None are added or changed. A Workers AI model is run through the endpoints of fe
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors and no network call.
-- **SC-002**: `./preview-test.sh` passes and calls no real model.
+- **SC-002**: `./deploy-prev.sh` passes and calls no real model.
 - **SC-003**: `./ai-test.sh run <model id>` on the preview ends with both runs `SUCCEEDED` for each of the three launch models.
 - **SC-004**: The check `Preview and smoke test` passes, which shows that the pipeline's token can deploy a Worker with the `AI` binding.
 
