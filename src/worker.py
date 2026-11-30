@@ -2,15 +2,21 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-"""Andexor Carmen API: the Worker entry point. The application is in app.py, which imports nothing
-from the Workers runtime at load time, so the unit tests can import it."""
+"""Andexor Carmen API: the Worker entry point. The application is in app.py and the modules it imports; none
+imports anything from the Workers runtime at load time, so the unit tests can import them."""
 
 import json
 from typing import Any
 
 from workers import asgi
 
-from app import add_facts, app, create_lead, logger, machine_call, process_import, process_proposals, process_rescore, process_run, run_scheduler
+from app import add_facts, app, create_lead, machine_call
+from core import logger
+from csv_import import process_import
+from proposals import process_proposals
+from runs import process_run
+from scheduler import run_scheduler
+from scores import process_rescore
 
 
 def field(body: Any, name: str) -> Any:

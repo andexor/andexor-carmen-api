@@ -26,7 +26,15 @@ specs/main/          the specifications of andexor-carmen-main, with their own n
 db/                  the common data model: README.md, and the numbered migrations in carmen/
 doc/uml/             PlantUML entity-relationship diagrams, generated from the schema
 src/worker.py        the Worker entry point: requests, the queue, the hourly scheduler, and the machine methods over a Service Binding
-src/app.py           the FastAPI application: identity, role check, endpoints
+src/app.py           the FastAPI application: the endpoints of the records, the machine methods, and the settings
+src/core.py          the application object, the caller and the role check, and the helpers every module shares
+src/outbox.py        records and sends every email
+src/scores.py        stored scores and the rescore job
+src/runs.py          AI runs
+src/csv_import.py    CSV imports
+src/uptime.py        the uptime checker
+src/proposals.py     service proposals
+src/scheduler.py     the hourly scheduler and the digest
 src/records.py       what a caller may write to each kind of record, the date rule, and the domain rule
 src/scoring.py       the scoring engine: points, Fit, Need, confidence, recommendation
 src/ai.py            AI adapters (stub, Claude, Workers AI, Jev), and the cleaning of what a model returns

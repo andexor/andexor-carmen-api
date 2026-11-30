@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-11-30
 
-**Status**: Draft
+**Status**: Implemented.
 
 **Input**: Issue #163. A quality audit of the whole repo found 16 problems, and Ed asked for all of them to be fixed. Where this spec and an earlier spec differ, this spec governs.
 

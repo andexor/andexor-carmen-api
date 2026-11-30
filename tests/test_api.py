@@ -24,6 +24,11 @@ from starlette.exceptions import HTTPException  # noqa: E402
 
 import access  # noqa: E402
 import app as api  # noqa: E402
+import core  # noqa: E402
+import proposals  # noqa: E402
+import scheduler  # noqa: E402
+import runs  # noqa: E402
+import uptime  # noqa: E402
 import records  # noqa: E402
 import roles  # noqa: E402
 from roles import ADMIN, DELETE, MANAGE, MEMBER, PUBLIC, READ, READER, WRITE  # noqa: E402
@@ -72,7 +77,7 @@ def endpoint_with(needed: str | None) -> Callable[..., Any]:
 class Authorize(unittest.TestCase):
     def refused(self, needed: str | None, identity: dict[str, Any] | None) -> bool:
         try:
-            asyncio.run(api.authorize(request_for(endpoint_with(needed), identity)))
+            asyncio.run(core.authorize(request_for(endpoint_with(needed), identity)))
             return False
         except HTTPException as e:
             self.assertEqual(e.status_code, 403)
@@ -99,7 +104,7 @@ class Authorize(unittest.TestCase):
 class OwnRecords(unittest.TestCase):
     def may(self, role: str, caller: str | None, owner: str | None) -> bool:
         request = cast(Request, SimpleNamespace(state=SimpleNamespace(identity={"role": role, "id": caller})))
-        return api.may_delete(request, owner)
+        return core.may_delete(request, owner)
 
     def test_a_member_deletes_only_their_own(self):
         self.assertTrue(self.may(MEMBER, "u1", "u1"))
@@ -125,7 +130,7 @@ class MachineCaller(unittest.TestCase):
         self.assertFalse(roles.allowed(READER, roles.MACHINE))
 
     def test_only_the_two_machine_endpoints_declare_the_action(self):
-        routes = [r for r in api.app.routes if isinstance(r, APIRoute)]
+        routes = [r for r in core.app.routes if isinstance(r, APIRoute)]
         paths = sorted(r.path for r in routes if getattr(r.endpoint, "action", None) == roles.MACHINE)
         self.assertEqual(paths, ["/api/v1/machine/facts", "/api/v1/machine/leads"])
 
@@ -201,7 +206,7 @@ class Settings(unittest.TestCase):
             self.assertIsNotNone(records.setting_problem(key, value), f"{key} = {value!r}")
 
     def test_only_an_administrator_changes_settings(self):
-        actions = {(r.path, tuple(r.methods or ())): getattr(r.endpoint, "action") for r in api.app.routes if isinstance(r, APIRoute)}
+        actions = {(r.path, tuple(r.methods or ())): getattr(r.endpoint, "action") for r in core.app.routes if isinstance(r, APIRoute)}
         self.assertEqual(actions[("/api/v1/settings", ("GET",))], READ)
         self.assertEqual(actions[("/api/v1/settings", ("PATCH",))], MANAGE)
 
@@ -249,41 +254,41 @@ class RenewalPolicy(unittest.TestCase):
         self.assertEqual(records.add_months("2026-03-31", 12), "2027-03-31")
 
     def test_approving_a_renewal_is_a_write(self):
-        routes = {r.path: r for r in api.app.routes if isinstance(r, APIRoute)}
+        routes = {r.path: r for r in core.app.routes if isinstance(r, APIRoute)}
         self.assertEqual(getattr(routes["/api/v1/agreements/{agreement_id}/renewal"].endpoint, "action"), WRITE)
 
 
 class Routes(unittest.TestCase):
     def test_every_route_declares_a_known_action(self):
-        routes = [r for r in api.app.routes if isinstance(r, APIRoute)]
-        self.assertEqual(len(routes), len(api.app.routes), "a route that is not an APIRoute is being served")
+        routes = [r for r in core.app.routes if isinstance(r, APIRoute)]
+        self.assertEqual(len(routes), len(core.app.routes), "a route that is not an APIRoute is being served")
         for route in routes:
             self.assertIn(getattr(route.endpoint, "action", None), roles.ACTIONS, f"{route.path} declares no action")
 
     def test_only_a_lead_or_a_prospect_with_a_public_website_is_measured(self):
         lead = {"stage": "LEAD", "archived_at": None, "website": "acme.com", "domain": "acme.com"}
-        self.assertTrue(api.may_measure(lead))
-        self.assertTrue(api.may_measure({**lead, "stage": "PROSPECT"}))
+        self.assertTrue(uptime.may_measure(lead))
+        self.assertTrue(uptime.may_measure({**lead, "stage": "PROSPECT"}))
         for change in ({"stage": "CUSTOMER"}, {"stage": "DISQUALIFIED"}, {"archived_at": "2026-11-26T00:00:00Z"}, {"website": None}, {"website": "localhost"}, {"domain": None}):
-            self.assertFalse(api.may_measure({**lead, **change}), change)
+            self.assertFalse(uptime.may_measure({**lead, **change}), change)
 
     def test_a_setting_of_the_uptime_checker_is_used_first_and_falls_back_to_its_constant(self):
-        self.assertEqual(api.uptime_setting({"uptime.window_days": "7"}, "uptime.window_days"), 7)
-        self.assertEqual(api.uptime_setting({}, "uptime.window_days"), 14)
-        self.assertEqual(api.uptime_setting({"uptime.window_days": "many"}, "uptime.window_days"), 14)
-        self.assertEqual(api.uptime_setting({"uptime.sites_per_run": "5"}, "uptime.sites_per_run"), 5)
-        self.assertEqual(api.uptime_setting({}, "uptime.sites_per_run"), 25)
-        self.assertEqual(api.uptime_setting({"uptime.hours_between_checks": "0"}, "uptime.hours_between_checks"), 23)
+        self.assertEqual(uptime.uptime_setting({"uptime.window_days": "7"}, "uptime.window_days"), 7)
+        self.assertEqual(uptime.uptime_setting({}, "uptime.window_days"), 14)
+        self.assertEqual(uptime.uptime_setting({"uptime.window_days": "many"}, "uptime.window_days"), 14)
+        self.assertEqual(uptime.uptime_setting({"uptime.sites_per_run": "5"}, "uptime.sites_per_run"), 5)
+        self.assertEqual(uptime.uptime_setting({}, "uptime.sites_per_run"), 25)
+        self.assertEqual(uptime.uptime_setting({"uptime.hours_between_checks": "0"}, "uptime.hours_between_checks"), 23)
 
     def test_proposals_are_read_by_anyone_and_started_by_an_administrator(self):
-        routes = {r.path: r for r in api.app.routes if isinstance(r, APIRoute)}
+        routes = {r.path: r for r in core.app.routes if isinstance(r, APIRoute)}
         self.assertEqual(getattr(routes["/api/v1/companies/{company_id}/proposals"].endpoint, "action"), roles.READ)
         self.assertEqual(getattr(routes["/api/v1/agreements/{agreement_id}/proposals"].endpoint, "action"), roles.MANAGE)
 
     def test_a_job_has_a_request_with_no_caller_that_names_the_job(self):
         env = SimpleNamespace(DB="the database")
-        request = api.job_request(env, "proposals")
-        self.assertEqual(api.db(request), "the database")
+        request = core.job_request(env, "proposals")
+        self.assertEqual(core.db(request), "the database")
         self.assertIsNone(request.state.identity["id"])
         self.assertEqual(request.state.request_id, "proposals")
 
@@ -294,21 +299,21 @@ class Routes(unittest.TestCase):
 
         # No database: the start cannot be recorded, so nothing is queued. The queue's own failure is in test_runs.py.
         with self.assertLogs("carmen", level="ERROR"):
-            self.assertEqual(asyncio.run(api.queue_proposals(SimpleNamespace(RUNS=Queue()), "a1")), "FAILED")
+            self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(RUNS=Queue()), "a1")), "FAILED")
 
     def test_the_scheduler_is_run_by_an_administrator_only(self):
-        routes = {r.path: r for r in api.app.routes if isinstance(r, APIRoute)}
+        routes = {r.path: r for r in core.app.routes if isinstance(r, APIRoute)}
         self.assertEqual(getattr(routes["/api/v1/scheduler/run"].endpoint, "action"), MANAGE)
         self.assertEqual(getattr(routes["/api/v1/notifications"].endpoint, "action"), READ)
 
     def test_a_scheduler_run_with_no_database_fails_as_an_answer(self):
-        answer = asyncio.run(api.run_scheduler(SimpleNamespace(DB=None)))
+        answer = asyncio.run(scheduler.run_scheduler(SimpleNamespace(DB=None)))
         self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "digest": None, "failed": ["load_settings"]})
 
     def test_only_health_is_public(self):
-        routes = [r for r in api.app.routes if isinstance(r, APIRoute)]
+        routes = [r for r in core.app.routes if isinstance(r, APIRoute)]
         public = [r.path for r in routes if getattr(r.endpoint, "action", None) == PUBLIC]
-        self.assertEqual(public, [api.HEALTH_PATH])
+        self.assertEqual(public, [core.HEALTH_PATH])
 
 
 class Claims(unittest.TestCase):
@@ -620,12 +625,12 @@ class Records(unittest.TestCase):
                 sent.extend(statements)
                 return [{"results": [{"id": value, "name": f"Name of {value}"} for value in values]} for _, values in statements]
 
-        request = api.job_request(SimpleNamespace(DB=Names()), "test")
+        request = core.job_request(SimpleNamespace(DB=Names()), "test")
         before = {"owner_id": "u1", "service_ids": ["s1"], "name": "Renewal"}
-        names = asyncio.run(api.link_names(request, before, {"owner_id": "u2", "service_ids": ["s1", "s2"]}))
+        names = asyncio.run(core.link_names(request, before, {"owner_id": "u2", "service_ids": ["s1", "s2"]}))
         self.assertEqual(names, {key: f"Name of {key}" for key in ("u1", "u2", "s1", "s2")})
         self.assertEqual(sorted(sql.split(" FROM ")[1].split(" ")[0] for sql, _ in sent), ["app_user", "service"])
-        self.assertEqual(asyncio.run(api.link_names(request, before, {"name": "Other"})), {})  # no link in the change: no read
+        self.assertEqual(asyncio.run(core.link_names(request, before, {"name": "Other"})), {})  # no link in the change: no read
         self.assertEqual(len(sent), 2)
 
     def test_a_stage_move_is_decided_where_it_is_written(self):
@@ -649,31 +654,31 @@ class Records(unittest.TestCase):
             def bind(self, *values: object) -> None:
                 link.execute(self.sql, values)
 
-        request = api.job_request(SimpleNamespace(DB=Real()), "scheduler")
+        request = core.job_request(SimpleNamespace(DB=Real()), "scheduler")
 
         def stage(company_id: str) -> tuple[str, list[str]]:
             entries = [row[0] for row in link.execute("SELECT body FROM activity WHERE company_id = ?", (company_id,))]
             return link.execute("SELECT stage FROM company WHERE id = ?", (company_id,)).fetchone()[0], entries
 
-        with self.assertLogs(api.logger, "INFO") as logged:
+        with self.assertLogs(core.logger, "INFO") as logged:
             # No agreement of c1 is active: it becomes a former customer, with one entry.
-            api.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
+            core.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
             # c3 still has an active agreement: nothing moves and nothing is written.
-            api.company_stage_move(request, "c3", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
+            core.company_stage_move(request, "c3", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
             # c2 was read as a lead but is a prospect by now: it still becomes a customer, and the entry names PROSPECT.
-            api.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
+            core.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
             # A second move of c2 finds it a customer already: no second entry.
-            api.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
+            core.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
         self.assertEqual(stage("c1"), ("FORMER", ["The stage of this company has changed from CUSTOMER to FORMER, because the last active agreement ended."]))
         self.assertEqual(stage("c3"), ("CUSTOMER", []))
         self.assertEqual(stage("c2"), ("CUSTOMER", ["The stage of this company has changed from PROSPECT to CUSTOMER, because an agreement became active."]))
         self.assertIn("if no other agreement is still active", "".join(logged.output))
 
     def test_two_questions_with_one_wording_stay_two_answers(self):
-        start = api.answer_subject({"q1": "Is it so?", "q2": "Is it so?"})
+        start = core.answer_subject({"q1": "Is it so?", "q2": "Is it so?"})
         said = records.describe_change("the answers", {"q1": "YES", "q2": "NO"}, {"q1": "NO", "q2": "YES"}, None, start)
         self.assertEqual(said, 'The answer to "Is it so?" has changed from YES to NO. The answer to "Is it so?" has changed from NO to YES.')
-        self.assertTrue(api.answer_subject({"q1": "Is it so?"}, "Stub")("q1").startswith("With the run by Stub, "))
+        self.assertTrue(core.answer_subject({"q1": "Is it so?"}, "Stub")("q1").startswith("With the run by Stub, "))
 
     def test_odd_input_is_refused_not_an_error(self):
         with self.assertRaises(records.BadBody):
@@ -707,14 +712,14 @@ class Records(unittest.TestCase):
                 return (self.sql, values)
 
         before = {"city": "Atlanta", "phone": None, "service_ids": ["s1"], "name": "Acme"}
-        sql, values = api.edit_guard(Kept(), "company", "c1", before, {"city": "Boston", "phone": "555", "service_ids": ["s2"]})
+        sql, values = core.edit_guard(Kept(), "company", "c1", before, {"city": "Boston", "phone": "555", "service_ids": ["s2"]})
         self.assertEqual(sql, "SELECT CASE WHEN EXISTS (SELECT 1 FROM company WHERE id = ? AND city IS ? AND phone IS ?) THEN 1 ELSE abs(-9223372036854775808) END")
         self.assertEqual(values, ("c1", "Atlanta", None))  # the services are no column, and name does not change
         # With a company, audit puts the guard before the entry; with no guard it gives the entry alone.
-        request = api.job_request(SimpleNamespace(DB=Kept()), "test")
-        with self.assertLogs(api.logger, "INFO"):
-            guarded = asyncio.run(api.audit(request, "the company Acme", "c1", before, {"city": "Boston"}, guard=("company", "c1")))
-            plain = asyncio.run(api.audit(request, "the company Acme", "c1", before, {"city": "Boston"}))
+        request = core.job_request(SimpleNamespace(DB=Kept()), "test")
+        with self.assertLogs(core.logger, "INFO"):
+            guarded = asyncio.run(core.audit(request, "the company Acme", "c1", before, {"city": "Boston"}, guard=("company", "c1")))
+            plain = asyncio.run(core.audit(request, "the company Acme", "c1", before, {"city": "Boston"}))
         self.assertEqual([statement[0].split(" ")[0] for statement in guarded], ["SELECT", "INSERT"])
         self.assertEqual(len(plain), 1)
 
@@ -748,46 +753,48 @@ class Records(unittest.TestCase):
 
         real = Real()
         read = {"city": "Atlanta", "phone": None, "stage": "LEAD"}
-        self.assertIsNone(api.edit_guard(real, "company", "c1", read, {"city": "Boston", "phone": "555"}))  # as read, with a NULL
-        self.assertIn(api.MOVED, api.edit_guard(real, "company", "c1", {**read, "city": "Macon"}, {"city": "Boston"}) or "")  # changed since
-        self.assertIn(api.MOVED, api.edit_guard(real, "company", "c9", read, {"city": "Boston"}) or "")  # deleted since
-        self.assertIsNone(api.edit_guard(real, "company", "c1", read, {"stage": "PROSPECT"}))
+        self.assertIsNone(core.edit_guard(real, "company", "c1", read, {"city": "Boston", "phone": "555"}))  # as read, with a NULL
+        self.assertIn(core.MOVED, core.edit_guard(real, "company", "c1", {**read, "city": "Macon"}, {"city": "Boston"}) or "")  # changed since
+        self.assertIn(core.MOVED, core.edit_guard(real, "company", "c9", read, {"city": "Boston"}) or "")  # deleted since
+        self.assertIsNone(core.edit_guard(real, "company", "c1", read, {"stage": "PROSPECT"}))
         # The company's other primary contact is still the one that was read, or it is not.
         self.assertIsNone(real.prepare(api.PRIMARY_STILL).bind("c1", "p2", "p1"))
-        self.assertIn(api.MOVED, real.prepare(api.PRIMARY_STILL).bind("c1", "p2", None) or "")
+        self.assertIn(core.MOVED, real.prepare(api.PRIMARY_STILL).bind("c1", "p2", None) or "")
         self.assertIsNone(real.prepare(api.PRIMARY_STILL).bind("c1", "p1", None))  # none other than p1 itself
         # Every fact that is decided is still proposed, or nothing is written.
-        self.assertIsNone(api.still_proposed(real, ["f1"]))
-        self.assertIn(api.MOVED, api.still_proposed(real, ["f1", "f2"]) or "")
+        self.assertIsNone(core.still_proposed(real, ["f1"]))
+        self.assertIn(core.MOVED, core.still_proposed(real, ["f1", "f2"]) or "")
 
     def test_an_edit_whose_record_moved_is_read_again(self):
-        request = api.job_request(SimpleNamespace(DB=None), "test")
+        request = core.job_request(SimpleNamespace(DB=None), "test")
         calls: list[int] = []
 
         async def edit(request: api.Request, moved: int) -> api.Response:
             calls.append(1)
             if len(calls) <= moved:
                 # What a handler does when its batch fails: it asks failed, which sees the guard's error.
-                return api.failed(request, "update_company", RuntimeError("D1_ERROR: integer overflow: SQLITE_ERROR"))
+                return core.failed(request, "update_company", RuntimeError("D1_ERROR: integer overflow: SQLITE_ERROR"))
             return api.JSONResponse({"ok": True})
 
-        with self.assertLogs(api.logger, "INFO") as logged:
-            answer = asyncio.run(api.reread(edit)(request=request, moved=2))
+        with self.assertLogs(core.logger, "INFO") as logged:
+            answer = asyncio.run(core.reread(edit)(request=request, moved=2))
         self.assertEqual((answer.status_code, len(calls)), (200, 3))  # read again twice, then stored
         self.assertEqual("".join(logged.output).count("carmen_edit_again"), 2)
         calls.clear()
-        with self.assertLogs(api.logger, "INFO"):
-            answer = asyncio.run(api.reread(edit)(request=request, moved=9))
-        self.assertEqual((answer.status_code, len(calls)), (409, api.EDIT_TRIES))
+        with self.assertLogs(core.logger, "INFO"):
+            answer = asyncio.run(core.reread(edit)(request=request, moved=9))
+        self.assertEqual((answer.status_code, len(calls)), (409, core.EDIT_TRIES))
         # Any other failure is answered as before, and nothing is tried again.
-        with self.assertLogs(api.logger, "ERROR"):
-            self.assertEqual(api.failed(request, "update_company", RuntimeError("the database is away")).status_code, 500)
+        with self.assertLogs(core.logger, "ERROR"):
+            self.assertEqual(core.failed(request, "update_company", RuntimeError("the database is away")).status_code, 500)
 
     def test_every_edit_with_a_timeline_entry_is_read_again(self):
         guarded = {"update_criterion", "start_uptime", "update_company", "update_contact", "update_activity", "update_task", "update_fact", "update_deal", "update_agreement", "rate_run", "decide_facts"}
         for name in guarded:
-            self.assertTrue(hasattr(getattr(api, name), "__wrapped__"), name)  # it carries reread
-            self.assertTrue(hasattr(getattr(api, name), "action"), name)  # and still its action
+            module = runs if name in ("rate_run", "decide_facts") else uptime if name == "start_uptime" else api
+            handler = getattr(module, name)
+            self.assertTrue(hasattr(handler, "__wrapped__"), name)  # it carries reread
+            self.assertTrue(hasattr(handler, "action"), name)  # and still its action
 
     def test_today_is_the_date_in_the_time_zone(self):
         late = datetime.datetime(2026, 11, 24, 3, 30, tzinfo=datetime.UTC)  # 22:30 on the 23rd in New York
@@ -835,23 +842,23 @@ class Records(unittest.TestCase):
             "D1_ERROR: no such table: company": 500,
         }
         for text, status in cases.items():
-            self.assertEqual(api.db_status(Exception(text)), status, text)
-        self.assertEqual(api.db_status(records.BadBody("x")), 400)
+            self.assertEqual(core.db_status(Exception(text)), status, text)
+        self.assertEqual(core.db_status(records.BadBody("x")), 400)
 
 
 class Cors(unittest.TestCase):
     def test_only_a_listed_origin_gets_headers(self):
         allowed = "http://localhost:3000, https://app.example.invalid"
         for origin in ("http://localhost:3000", "https://app.example.invalid"):
-            headers = api.cors_headers(origin, allowed)
+            headers = core.cors_headers(origin, allowed)
             self.assertEqual(headers["Access-Control-Allow-Origin"], origin)
             self.assertEqual(headers["Access-Control-Allow-Credentials"], "true")
         for origin in (None, "", "http://localhost:3001", "https://evil.invalid", "localhost:3000", "*", "null"):
-            self.assertEqual(api.cors_headers(origin, allowed), {}, repr(origin))
+            self.assertEqual(core.cors_headers(origin, allowed), {}, repr(origin))
 
     def test_no_allowed_origins_means_no_headers(self):
         for allowed in (None, "", " "):
-            self.assertEqual(api.cors_headers("http://localhost:3000", allowed), {}, repr(allowed))
+            self.assertEqual(core.cors_headers("http://localhost:3000", allowed), {}, repr(allowed))
 
 
 class Config(unittest.TestCase):

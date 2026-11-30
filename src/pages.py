@@ -203,7 +203,7 @@ def is_up(status: int | None) -> bool:
 
 def percent_up(ups: int, checks: int) -> float:
     """The share of successful uptime checks, 0 to 100, with one decimal. A half rounds up, as in the
-    database, which computes the stored fact (UPTIME_FACT in app.py)."""
+    database, which computes the stored fact (UPTIME_FACT in uptime.py)."""
     return int(1000 * ups / checks + 0.5) / 10
 
 

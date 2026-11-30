@@ -22,11 +22,12 @@ from fastapi.routing import APIRoute  # noqa: E402
 from openapi_spec_validator import OpenAPIV31SpecValidator  # noqa: E402
 
 import app as api  # noqa: E402
+import core  # noqa: E402
 import contract_check  # noqa: E402
 import gen_models  # noqa: E402
 from roles import READ, READER  # noqa: E402
 
-OWN = {api.OPENAPI_PATH, api.DOCS_PATH}
+OWN = {core.OPENAPI_PATH, core.DOCS_PATH}
 
 
 class Users:
@@ -102,7 +103,7 @@ class NeverCalledTest(unittest.TestCase):
 
 class Specification(unittest.TestCase):
     def fetched(self) -> dict[str, Any]:
-        status, body = get(api.OPENAPI_PATH, signed_in(READER))
+        status, body = get(core.OPENAPI_PATH, signed_in(READER))
         self.assertEqual(status, 200)
         return json.loads(body)
 
@@ -133,7 +134,7 @@ class Specification(unittest.TestCase):
                 operation = spec["paths"][route.path][method.lower()]
                 self.assertEqual(operation["x-carmen-action"], getattr(route.endpoint, "action"), route.path)
                 self.assertNotIn("422", operation["responses"], route.path)
-        self.assertEqual(spec["paths"][api.HEALTH_PATH]["get"]["security"], [])
+        self.assertEqual(spec["paths"][core.HEALTH_PATH]["get"]["security"], [])
         self.assertIn("403", spec["paths"]["/api/v1/me"]["get"]["responses"])
 
     def test_every_operation_describes_its_answer_and_its_body(self):
@@ -173,13 +174,13 @@ class Specification(unittest.TestCase):
         self.assertIn("a body the API accepted does not fit", found[0])
 
     def test_a_request_with_no_credentials_is_refused(self):
-        for path in (api.OPENAPI_PATH, api.DOCS_PATH):
+        for path in (core.OPENAPI_PATH, core.DOCS_PATH):
             status, body = get(path, NOBODY)
             self.assertEqual(status, 401, path)
             self.assertNotIn(b"openapi", body)
 
     def test_a_role_that_may_not_read_is_refused(self):
-        for path in (api.OPENAPI_PATH, api.DOCS_PATH):
+        for path in (core.OPENAPI_PATH, core.DOCS_PATH):
             self.assertEqual(get(path, signed_in("MACHINE"))[0], 403, path)
             self.assertEqual(get(path, signed_in("NO_SUCH_ROLE"))[0], 403, path)
 
@@ -192,9 +193,9 @@ class Specification(unittest.TestCase):
         self.assertEqual(get("/openapi.json", signed_in(READER))[0], 404)
 
     def test_the_swagger_ui_reads_the_served_specification(self):
-        status, body = get(api.DOCS_PATH, signed_in(READER))
+        status, body = get(core.DOCS_PATH, signed_in(READER))
         self.assertEqual(status, 200)
-        self.assertIn(f"url: '{api.OPENAPI_PATH}'".encode(), body)
+        self.assertIn(f"url: '{core.OPENAPI_PATH}'".encode(), body)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import app as api  # noqa: E402
+import core  # noqa: E402
+import outbox  # noqa: E402
+import proposals  # noqa: E402
+import runs  # noqa: E402
+import scores  # noqa: E402
+import uptime  # noqa: E402
 
 RUN = {"id": "r1", "status": "QUEUED", "provider": "NO_SUCH_PROVIDER", "kind": "RESEARCH", "label": "Model", "company_id": "c1", "requested_by": "u1"}
 
@@ -64,10 +70,10 @@ class Queue:
 class RunHandlerTest(unittest.TestCase):
     def test_a_recorded_failure_is_settled_and_an_unrecorded_one_is_delivered_again(self):
         with self.assertLogs("carmen"):
-            self.assertTrue(asyncio.run(api.process_run(SimpleNamespace(DB=Database(None)), "r1")))  # no such run
-            self.assertTrue(asyncio.run(api.process_run(SimpleNamespace(DB=Database(dict(RUN))), "r1")))  # failed, and recorded
+            self.assertTrue(asyncio.run(runs.process_run(SimpleNamespace(DB=Database(None)), "r1")))  # no such run
+            self.assertTrue(asyncio.run(runs.process_run(SimpleNamespace(DB=Database(dict(RUN))), "r1")))  # failed, and recorded
             # The failure cannot be written: False, so that the queue delivers the message again.
-            self.assertFalse(asyncio.run(api.process_run(SimpleNamespace(DB=Database(dict(RUN), writes=False)), "r1")))
+            self.assertFalse(asyncio.run(runs.process_run(SimpleNamespace(DB=Database(dict(RUN), writes=False)), "r1")))
 
     def test_a_run_that_cannot_be_read_is_ended_by_its_id_and_not_delivered_again(self):
         class Unread(Database):
@@ -86,7 +92,7 @@ class RunHandlerTest(unittest.TestCase):
 
         database = Unread()
         with self.assertLogs("carmen"):
-            self.assertTrue(asyncio.run(api.process_run(SimpleNamespace(DB=database), "r1")))  # settled: the work is not tried again
+            self.assertTrue(asyncio.run(runs.process_run(SimpleNamespace(DB=database), "r1")))  # settled: the work is not tried again
         entry, waiting, own = database.sent[1:]
         self.assertTrue(entry.startswith("INSERT INTO activity"))
         self.assertIn("input_run_id = ? AND status = 'QUEUED'", waiting)
@@ -95,7 +101,7 @@ class RunHandlerTest(unittest.TestCase):
         away = Unread()
         away.writes = False
         with self.assertLogs("carmen"):
-            self.assertTrue(asyncio.run(api.process_run(SimpleNamespace(DB=away), "r1")))
+            self.assertTrue(asyncio.run(runs.process_run(SimpleNamespace(DB=away), "r1")))
 
     def test_the_scheduler_stops_runs_that_nothing_works_on(self):
         class Stuck(Database):
@@ -112,18 +118,18 @@ class RunHandlerTest(unittest.TestCase):
 
         database = Stuck(None)
         with self.assertLogs("carmen") as logged:
-            self.assertEqual(asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=database), {"ai.run.stuck_minutes": "30"})), 2)
+            self.assertEqual(asyncio.run(runs.stop_stuck_runs(SimpleNamespace(DB=database), {"ai.run.stuck_minutes": "30"})), 2)
         self.assertEqual(database.sql, ["batch", "batch"])  # one fail_run for each, and no run is started
         self.assertIn("The run did not finish and was stopped", "".join(logged.output))
-        self.assertEqual(asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=Stuck(None)), {})), 2)  # no setting: the fallback
+        self.assertEqual(asyncio.run(runs.stop_stuck_runs(SimpleNamespace(DB=Stuck(None)), {})), 2)  # no setting: the fallback
         # The age that reaches the database: the setting, or 60 minutes for none and for one under the floor of 20.
         for setting, age in ((None, "-60 minutes"), ("30", "-30 minutes"), ("5", "-60 minutes"), ("0", "-60 minutes"), ("abc", "-60 minutes")):
             asked = Stuck(None)
             with self.assertLogs("carmen"):
-                asyncio.run(api.stop_stuck_runs(SimpleNamespace(DB=asked), {} if setting is None else {"ai.run.stuck_minutes": setting}))
+                asyncio.run(runs.stop_stuck_runs(SimpleNamespace(DB=asked), {} if setting is None else {"ai.run.stuck_minutes": setting}))
             self.assertEqual(asked.bound, (age, age), setting)
-        self.assertIn("r.status = 'QUEUED' AND r.created_at <", api.STUCK_RUNS)
-        self.assertIn("r.status = 'RUNNING' AND r.started_at <", api.STUCK_RUNS)
+        self.assertIn("r.status = 'QUEUED' AND r.created_at <", runs.STUCK_RUNS)
+        self.assertIn("r.status = 'RUNNING' AND r.started_at <", runs.STUCK_RUNS)
 
     def test_a_run_that_another_delivery_has_is_left_alone(self):
         class Taken(Database):
@@ -134,7 +140,7 @@ class RunHandlerTest(unittest.TestCase):
 
         database = Taken({**RUN, "provider": "STUB"})
         with self.assertLogs("carmen") as logged:
-            self.assertTrue(asyncio.run(api.process_run(SimpleNamespace(DB=database), "r1")))
+            self.assertTrue(asyncio.run(runs.process_run(SimpleNamespace(DB=database), "r1")))
         self.assertIn("another delivery has the run", "".join(logged.output))
         self.assertIn("AND status = 'QUEUED' RETURNING id", database.last)  # the claim was the last statement: no model was called
 
@@ -164,9 +170,9 @@ class RunHandlerTest(unittest.TestCase):
 
         env = SimpleNamespace(DB=Real())
         with self.assertLogs("carmen"):
-            asyncio.run(api.fail_run(env, {**RUN, "id": "done"}, "late"))
-            asyncio.run(api.fail_run(env, {**RUN, "id": "open"}, "cut off"))
-            asyncio.run(api.fail_run(env, {**RUN, "id": "open"}, "cut off"))  # a second time: nothing more
+            asyncio.run(runs.fail_run(env, {**RUN, "id": "done"}, "late"))
+            asyncio.run(runs.fail_run(env, {**RUN, "id": "open"}, "cut off"))
+            asyncio.run(runs.fail_run(env, {**RUN, "id": "open"}, "cut off"))  # a second time: nothing more
         states = dict(link.execute("SELECT id, status FROM ai_run"))
         self.assertEqual(states, {"done": "SUCCEEDED", "waits1": "QUEUED", "open": "FAILED", "waits2": "FAILED"})
         self.assertEqual(link.execute("SELECT COUNT(*) FROM activity").fetchone()[0], 1)
@@ -193,28 +199,28 @@ class RunHandlerTest(unittest.TestCase):
         self.assertEqual((database.batches, answer["created"]), (2, True))  # tried once more, and no third time
         always = Leads()
         always.batch = Database(None, writes=False).batch  # every batch fails, and not as a duplicate
-        with self.assertRaises(api.StepFailed):
+        with self.assertRaises(core.StepFailed):
             asyncio.run(api.create_lead(always, body))
 
     def test_a_measured_question_reads_the_stored_facts_under_the_run_s_facts(self):
         stored = [{"key": "uptime_percent", "value": "100"}, {"key": "pagespeed_mobile", "value": "40"}]
         of_run = [{"key": "pagespeed_mobile", "value": "95"}, {"key": "has_blog", "value": "YES"}]
-        self.assertEqual(api.facts_for_measuring(stored, of_run), {"uptime_percent": "100", "pagespeed_mobile": "95", "has_blog": "YES"})
+        self.assertEqual(runs.facts_for_measuring(stored, of_run), {"uptime_percent": "100", "pagespeed_mobile": "95", "has_blog": "YES"})
         # What only the checker measures is never taken from a research run, which may propose it.
         proposed = [{"key": "uptime_percent", "value": "100"}]
-        self.assertEqual(api.facts_for_measuring([{"key": "uptime_percent", "value": "80"}], proposed), {"uptime_percent": "80"})
-        self.assertEqual(api.facts_for_measuring([], proposed), {})
+        self.assertEqual(runs.facts_for_measuring([{"key": "uptime_percent", "value": "80"}], proposed), {"uptime_percent": "80"})
+        self.assertEqual(runs.facts_for_measuring([], proposed), {})
 
     def test_a_page_on_a_shared_site_is_not_measured(self):
         lead = {"stage": "LEAD", "archived_at": None, "website": "https://acme.example", "domain": "acme.example"}
-        self.assertTrue(api.may_measure(lead))
-        self.assertFalse(api.may_measure({**lead, "website": "https://www.facebook.com/acme", "domain": None}))
-        self.assertIn("c.domain IS NOT NULL", api.UPTIME_DUE)
+        self.assertTrue(uptime.may_measure(lead))
+        self.assertFalse(uptime.may_measure({**lead, "website": "https://www.facebook.com/acme", "domain": None}))
+        self.assertIn("c.domain IS NOT NULL", uptime.UPTIME_DUE)
 
     def test_a_scoring_run_that_cannot_be_started_fails_alone(self):
         database = Database(None)
         with self.assertLogs("carmen", level="ERROR"):
-            asyncio.run(api.start_waiting(SimpleNamespace(DB=database, RUNS=Queue()), "r1"))
+            asyncio.run(runs.start_waiting(SimpleNamespace(DB=database, RUNS=Queue()), "r1"))
         # Only the waiting run is failed, by its own id. The research run is not touched.
         self.assertEqual(len(database.sql), 1)
         self.assertIn("status = 'QUEUED' AND id = ?", database.sql[0])
@@ -281,7 +287,7 @@ class Statement:
     async def first(self) -> dict[str, Any]:
         if "score_token" in self.sql:
             return {"score_token": self.database.token}  # the company's mark as it is stored now
-        if self.values == (api.RESCORE_AUTO,):
+        if self.values == (scores.RESCORE_AUTO,):
             return {"value": self.database.auto}  # the switch for automatic rescoring
         return {"value": self.database.mark}
 
@@ -290,7 +296,7 @@ class Statement:
         if "score_token" in self.sql:
             return {"results": [{"id": company_id, "score_token": database.token} for company_id in self.values]}  # the marks as stored now
         # Otherwise: the settings of a rescoring, read together.
-        values = {api.RESCORE: database.mark, api.RESCORE_AUTO: database.auto, api.RESCORE_FAILURES: database.failures, "digest.recipient": "Someone <someone@test.example>"}
+        values = {scores.RESCORE: database.mark, scores.RESCORE_AUTO: database.auto, scores.RESCORE_FAILURES: database.failures, "digest.recipient": "Someone <someone@test.example>"}
         return {"results": [{"key": key, "value": value} for key, value in values.items()]}
 
     async def run(self) -> None:
@@ -324,7 +330,7 @@ class Scores:
             return [QUESTION]
         if sql.startswith("SELECT criterion_id, value FROM rubric_answer"):
             return [{"criterion_id": "q1", "value": self.stored}] if self.stored else []
-        if sql.startswith(api.SCORED_COMPANY) and self.company:
+        if sql.startswith(scores.SCORED_COMPANY) and self.company:
             return [
                 {"id": f"c{number}", "fit_score": None, "need_score": None, "recommendation": None, "score_token": self.token}
                 for number in range(1, self.many + 1)
@@ -341,12 +347,12 @@ class Scores:
             raise RuntimeError("the batch was refused")
         self.written += statements
         # The count of failures answers with its row while it is below the limit of one: the write counted.
-        return [{"results": [{"key": api.RESCORE_FAILURES}] if "RETURNING key" in statement.sql and self.failures == "0" else []} for statement in statements]
+        return [{"results": [{"key": scores.RESCORE_FAILURES}] if "RETURNING key" in statement.sql and self.failures == "0" else []} for statement in statements]
 
 
 class RescoreTest(unittest.TestCase):
     def rescore(self, database: Scores) -> int:
-        return asyncio.run(api.rescore_all(api.job_request(SimpleNamespace(DB=database), "test")))
+        return asyncio.run(scores.rescore_all(core.job_request(SimpleNamespace(DB=database), "test")))
 
     def test_a_rescoring_clears_the_request_it_found_and_no_other(self):
         database = Scores("2026-11-27T10:00:00Z 1a2b3c4d")
@@ -355,7 +361,7 @@ class RescoreTest(unittest.TestCase):
         # Cleared by its value: a request written while the rescoring ran has another value and stays.
         self.assertIn("SET value = ''", clear.sql)
         self.assertIn("AND value = ?", clear.sql)
-        self.assertEqual(clear.values, (api.RESCORE, "2026-11-27T10:00:00Z 1a2b3c4d"))
+        self.assertEqual(clear.values, (scores.RESCORE, "2026-11-27T10:00:00Z 1a2b3c4d"))
 
     def test_with_no_request_nothing_is_cleared(self):
         database = Scores("")
@@ -363,8 +369,8 @@ class RescoreTest(unittest.TestCase):
         self.assertEqual(database.written, [])
 
     def test_two_requests_never_write_the_same_value(self):
-        first, second = api.rescore_mark(Scores("")), api.rescore_mark(Scores(""))
-        self.assertEqual(first.values[1], api.RESCORE)
+        first, second = scores.rescore_mark(Scores("")), scores.rescore_mark(Scores(""))
+        self.assertEqual(first.values[1], scores.RESCORE)
         self.assertNotEqual(first.values[0], second.values[0])
 
 
@@ -381,12 +387,12 @@ class RescoreSwitchTest(unittest.TestCase):
             sent.append(body)
 
         env = SimpleNamespace(DB=database, RUNS=SimpleNamespace(send=send))
-        asyncio.run(api.rescore_after(api.job_request(env, "test")))
+        asyncio.run(scores.rescore_after(core.job_request(env, "test")))
         return database, sent
 
     def queued(self, mark: str, auto: str = "ON", refuse: int = 0, force: bool = False) -> Scores:
         database = Scores(mark, company=True, auto=auto, refuse=refuse, moves=False)
-        asyncio.run(api.process_rescore(SimpleNamespace(DB=database), force))
+        asyncio.run(scores.process_rescore(SimpleNamespace(DB=database), force))
         return database
 
     def test_while_the_switch_is_off_a_change_queues_nothing_and_its_request_stays(self):
@@ -419,21 +425,21 @@ class RescoreSwitchTest(unittest.TestCase):
     def test_a_queued_rescoring_that_fails_raises_nothing_and_keeps_the_request(self):
         database = self.queued("request", refuse=1)
         changed = [statement.values for statement in database.written if statement.sql.startswith("UPDATE setting")]
-        self.assertEqual(changed, [(api.RESCORE_FAILURES, 1), (api.RESCORE_AUTO,)])  # the count and the switch, and the request stays
+        self.assertEqual(changed, [(scores.RESCORE_FAILURES, 1), (scores.RESCORE_AUTO,)])  # the count and the switch, and the request stays
 
     def test_the_scheduler_queues_a_job_that_waits_and_may_run(self):
-        waits = {api.RESCORE: "request", api.RESCORE_AUTO: "ON", api.RESCORE_FAILURES: "0", api.RESCORE_ATTEMPTS: "1"}
-        self.assertTrue(api.rescore_due(waits))
-        self.assertTrue(api.rescore_due({api.RESCORE: "request"}))  # missing settings: ON, and not stopped
-        for change in ({api.RESCORE: ""}, {api.RESCORE_AUTO: "OFF"}, {api.RESCORE_FAILURES: "1"}):
-            self.assertFalse(api.rescore_due({**waits, **change}), change)
+        waits = {scores.RESCORE: "request", scores.RESCORE_AUTO: "ON", scores.RESCORE_FAILURES: "0", scores.RESCORE_ATTEMPTS: "1"}
+        self.assertTrue(scores.rescore_due(waits))
+        self.assertTrue(scores.rescore_due({scores.RESCORE: "request"}))  # missing settings: ON, and not stopped
+        for change in ({scores.RESCORE: ""}, {scores.RESCORE_AUTO: "OFF"}, {scores.RESCORE_FAILURES: "1"}):
+            self.assertFalse(scores.rescore_due({**waits, **change}), change)
 
     def test_a_queue_that_is_away_is_told_to_the_caller(self):
         async def send(_: object) -> None:
             raise RuntimeError("the queue is away")
 
-        with self.assertLogs(api.logger, "ERROR"):
-            self.assertFalse(asyncio.run(api.queue_rescore(SimpleNamespace(RUNS=SimpleNamespace(send=send)), force=True)))
+        with self.assertLogs(core.logger, "ERROR"):
+            self.assertFalse(asyncio.run(scores.queue_rescore(SimpleNamespace(RUNS=SimpleNamespace(send=send)), force=True)))
 
 
 class RescoreFailureTest(unittest.TestCase):
@@ -447,8 +453,8 @@ class RescoreFailureTest(unittest.TestCase):
         async def notification(*given: object) -> None:
             sent.append(given)
 
-        with mock.patch.object(api, "notification", notification), self.assertLogs(api.logger, "INFO") as logged:
-            outcome = asyncio.run(api.rescore_job(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "scheduler"))
+        with mock.patch.object(scores, "notification", notification), self.assertLogs(core.logger, "INFO") as logged:
+            outcome = asyncio.run(scores.rescore_job(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "scheduler"))
         return database, outcome, sent, [line for line in logged.output if line.startswith("ERROR")]
 
     def test_the_first_failure_aborts_the_job_and_is_logged_recorded_and_emailed(self):
@@ -460,9 +466,9 @@ class RescoreFailureTest(unittest.TestCase):
         self.assertEqual({key: line[key] for key in expected}, expected)
         self.assertEqual((line["error"], line["description"]), ("RuntimeError", "the batch was refused"))
         self.assertEqual((line["companies_left"], line["companies"]), (1, [{"id": "c1", "name": "c1"}]))
-        count = next(statement for statement in database.written if statement.values == (api.RESCORE_FAILURES, 1))
+        count = next(statement for statement in database.written if statement.values == (scores.RESCORE_FAILURES, 1))
         self.assertIn("SET value = '1',", count.sql)  # the limit, so the scheduler does not try it again
-        switch = [statement for statement in database.written if statement.values == (api.RESCORE_AUTO,)]
+        switch = [statement for statement in database.written if statement.values == (scores.RESCORE_AUTO,)]
         self.assertEqual([("'OFF'" in statement.sql) for statement in switch], [True])  # automatic rescoring is switched off
         entry = database.written[-1]
         self.assertTrue(entry.sql.startswith("INSERT INTO activity"))
@@ -490,7 +496,7 @@ class RescoreFailureTest(unittest.TestCase):
         database, outcome, sent, logged = self.attempt(refuse=2, moves=True)
         self.assertEqual((outcome, sent, logged), (1, [], []))  # read again twice, then written; nothing is reported
         self.assertEqual(database.reads, 3)
-        self.assertFalse(any(statement.values == (api.RESCORE_AUTO,) for statement in database.written))
+        self.assertFalse(any(statement.values == (scores.RESCORE_AUTO,) for statement in database.written))
 
     def test_a_failure_outside_the_batches_is_named_as_such(self):
         database = Scores("request", company=True)
@@ -502,8 +508,8 @@ class RescoreFailureTest(unittest.TestCase):
         async def cannot_read(_: object) -> int:
             raise RuntimeError("the rubric could not be read")
 
-        with mock.patch.object(api, "notification", notification), mock.patch.object(api, "rescore_all", cannot_read), self.assertLogs(api.logger, "ERROR"):
-            self.assertIsNone(asyncio.run(api.rescore_job(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "queue")))
+        with mock.patch.object(scores, "notification", notification), mock.patch.object(scores, "rescore_all", cannot_read), self.assertLogs(core.logger, "ERROR"):
+            self.assertIsNone(asyncio.run(scores.rescore_job(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "queue")))
         body = str(sent[0][5])
         self.assertIn("The rescore job failed before it could write the scores of any company. It is not tried again.", body)
         self.assertIn("not reached before the rescoring stopped: not known", body)
@@ -513,21 +519,21 @@ class RescoreFailureTest(unittest.TestCase):
     def test_other_writers_first_every_time_is_reported_with_that_cause(self):
         database, outcome, sent, _ = self.attempt(refuse=99, moves=True)
         self.assertIsNone(outcome)
-        self.assertEqual(database.reads, api.SCORE_TRIES)
+        self.assertEqual(database.reads, scores.SCORE_TRIES)
         self.assertIn("could not write some companies, because their scores kept being changed by others", str(sent[0][5]))
 
     def test_a_request_that_cannot_be_cleared_is_no_failure_of_the_job(self):
         database = Scores("request", company=True)
         setattr(database, "clear_fails", True)
-        with self.assertLogs(api.logger, "ERROR") as logged:
-            self.assertEqual(asyncio.run(api.rescore_job(SimpleNamespace(DB=database), "queue")), 1)
+        with self.assertLogs(core.logger, "ERROR") as logged:
+            self.assertEqual(asyncio.run(scores.rescore_job(SimpleNamespace(DB=database), "queue")), 1)
         self.assertIn("clear_rescore_request", "".join(logged.output))
-        self.assertFalse(any(statement.values == (api.RESCORE_AUTO,) for statement in database.written))  # not stopped
+        self.assertFalse(any(statement.values == (scores.RESCORE_AUTO,) for statement in database.written))  # not stopped
 
     def test_the_wording_of_a_stopped_job(self):
-        self.assertEqual(api.rescore_how(True, True), "was aborted at its first failure")
-        self.assertIn("changed by others", api.rescore_how(True, False))
-        self.assertEqual(api.rescore_how(False, False), "failed before it could write the scores of any company")
+        self.assertEqual(scores.rescore_how(True, True), "was aborted at its first failure")
+        self.assertIn("changed by others", scores.rescore_how(True, False))
+        self.assertEqual(scores.rescore_how(False, False), "failed before it could write the scores of any company")
 
     def test_a_failure_that_another_job_counted_is_reported_once(self):
         # The count is already at its limit: another job wrote it a moment ago, so this one reports nothing.
@@ -538,9 +544,9 @@ class RescoreFailureTest(unittest.TestCase):
         async def notification(*given: object) -> None:
             sent.append(given)
 
-        failure = api.RescoreFailed([{"id": "c1", "name": "c1"}], RuntimeError("the batch was refused"), True, 0)
-        with mock.patch.object(api, "notification", notification), self.assertLogs(api.logger, "ERROR"):
-            asyncio.run(api.rescore_failed(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "queue", failure, {}, 1, 1))
+        failure = scores.RescoreFailed([{"id": "c1", "name": "c1"}], RuntimeError("the batch was refused"), True, 0)
+        with mock.patch.object(scores, "notification", notification), self.assertLogs(core.logger, "ERROR"):
+            asyncio.run(scores.rescore_failed(SimpleNamespace(DB=database, EMAIL_PROVIDER="STUB"), "queue", failure, {}, 1, 1))
         self.assertEqual(sent, [])
         self.assertFalse(any(statement.sql.startswith("INSERT INTO activity") for statement in database.written))
 
@@ -555,17 +561,17 @@ class RescoreFailureTest(unittest.TestCase):
             async def all(self) -> dict[str, Any]:
                 return {"results": []}  # the company is no longer there
 
-        self.assertTrue(asyncio.run(api.scores_moved(Gone(), [{"id": "c1", "score_token": None}])))
+        self.assertTrue(asyncio.run(scores.scores_moved(Gone(), [{"id": "c1", "score_token": None}])))
 
     def test_a_stopped_job_is_not_tried_again(self):
         database = Scores("request", company=True)
         database.failures = "1"
-        self.assertEqual(asyncio.run(api.rescore_job(SimpleNamespace(DB=database), "scheduler")), 0)
+        self.assertEqual(asyncio.run(scores.rescore_job(SimpleNamespace(DB=database), "scheduler")), 0)
         self.assertEqual((database.reads, database.written), (0, []))
 
     def test_a_new_request_puts_the_count_back(self):
-        statement = api.rescore_mark(Scores(""))
-        self.assertEqual(statement.values[1:], (api.RESCORE, api.RESCORE_FAILURES))
+        statement = scores.rescore_mark(Scores(""))
+        self.assertEqual(statement.values[1:], (scores.RESCORE, scores.RESCORE_FAILURES))
         self.assertIn("ELSE '0'", statement.sql)
 
 
@@ -574,16 +580,16 @@ class ScoreMarkTest(unittest.TestCase):
 
     def test_scores_are_written_under_the_mark_that_was_read_and_get_a_new_one(self):
         database = Scores(company=True)
-        self.assertEqual(asyncio.run(api.rescore_all(api.job_request(SimpleNamespace(DB=database), "test"))), 1)
+        self.assertEqual(asyncio.run(scores.rescore_all(core.job_request(SimpleNamespace(DB=database), "test"))), 1)
         guard, update = database.written[0], database.written[-1]
-        self.assertEqual((guard.sql, guard.values), (api.SCORE_GUARD, ("t1", "c1")))
+        self.assertEqual((guard.sql, guard.values), (scores.SCORE_GUARD, ("t1", "c1")))
         self.assertIn("score_token = ?", update.sql)
         self.assertNotIn(update.values[-2], (None, "t1"))  # every write gives the company a new mark
 
     def test_a_rescoring_reads_a_company_again_when_another_writer_was_first(self):
         database = Scores("request", company=True, refuse=1)
         with self.assertLogs("carmen"):
-            self.assertEqual(asyncio.run(api.rescore_all(api.job_request(SimpleNamespace(DB=database), "test"))), 1)
+            self.assertEqual(asyncio.run(scores.rescore_all(core.job_request(SimpleNamespace(DB=database), "test"))), 1)
         self.assertEqual(database.reads, 2)
         self.assertEqual(database.written[0].values, ("t2", "c1"))  # written under the mark of the second read
         self.assertIn("SET value = ''", database.written[-1].sql)  # and only then is the request cleared
@@ -591,12 +597,12 @@ class ScoreMarkTest(unittest.TestCase):
     def test_a_rescoring_that_cannot_finish_keeps_its_request(self):
         database = Scores("request", company=True, refuse=99)
         with self.assertLogs("carmen"), self.assertRaises(RuntimeError):
-            asyncio.run(api.rescore_all(api.job_request(SimpleNamespace(DB=database), "test")))
-        self.assertEqual(database.reads, api.SCORE_TRIES)
+            asyncio.run(scores.rescore_all(core.job_request(SimpleNamespace(DB=database), "test")))
+        self.assertEqual(database.reads, scores.SCORE_TRIES)
         self.assertEqual(database.written, [])  # the request stays set
 
     def answer(self, database: Scores, value: str = "yes") -> int:
-        request = api.job_request(SimpleNamespace(DB=database), "test")
+        request = core.job_request(SimpleNamespace(DB=database), "test")
         body = {"answers": [{"criterion_id": "q1", "value": value}]}
         return asyncio.run(api.set_answers(request, "c1", body)).status_code
 
@@ -612,7 +618,7 @@ class ScoreMarkTest(unittest.TestCase):
         self.assertEqual(sum("INSERT INTO rubric_answer" in statement.sql for statement in database.written), 1)
 
     def test_a_question_answered_twice_in_one_call_is_refused(self):
-        request = api.job_request(SimpleNamespace(DB=Scores(company=True)), "test")
+        request = core.job_request(SimpleNamespace(DB=Scores(company=True)), "test")
         body = {"answers": [{"criterion_id": "q1", "value": "no"}, {"criterion_id": "q1", "value": "yes"}]}
         with self.assertLogs("carmen", level="ERROR"):
             self.assertEqual(asyncio.run(api.set_answers(request, "c1", body)).status_code, 400)
@@ -621,7 +627,7 @@ class ScoreMarkTest(unittest.TestCase):
         database = Scores(company=True, refuse=1)
         self.assertEqual(self.answer(database), 200)
         self.assertEqual(database.reads, 2)
-        guard = next(statement for statement in database.written if statement.sql == api.SCORE_GUARD)
+        guard = next(statement for statement in database.written if statement.sql == scores.SCORE_GUARD)
         self.assertEqual(guard.values, ("t2", "c1"))
         self.assertEqual(sum("INSERT INTO rubric_answer" in statement.sql for statement in database.written), 1)  # stored once
 
@@ -635,7 +641,7 @@ class ScoreMarkTest(unittest.TestCase):
         database = Scores(company=True, refuse=99)
         with self.assertLogs("carmen", level="ERROR"):
             self.assertEqual(self.answer(database), 500)
-        self.assertEqual(database.reads, api.SCORE_TRIES)
+        self.assertEqual(database.reads, scores.SCORE_TRIES)
 
 
 class Agreements:
@@ -675,24 +681,24 @@ class Sent:
 class ProposalsStartTest(unittest.TestCase):
     def test_a_start_is_recorded_and_a_second_one_soon_after_is_refused(self):
         database, queue = Agreements(free=True), Sent()
-        self.assertEqual(asyncio.run(api.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1")), "QUEUED")
+        self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1")), "QUEUED")
         self.assertEqual(database.values, ("a1", 0, "-45 minutes"))  # refused inside the time the setting gives
         self.assertEqual(queue.messages, [{"proposal_agreement_id": "a1", "real": False, "fresh": False}])
         database, queue = Agreements(free=False), Sent()
         with self.assertLogs("carmen"):
-            self.assertEqual(asyncio.run(api.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1")), "RECENT")
+            self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1")), "RECENT")
         self.assertEqual(queue.messages, [])  # nothing is queued, so no model is paid and no email is sent
 
     def test_a_fresh_job_is_started_whatever_was_started_before(self):
         database, queue = Agreements(free=True), Sent()
-        self.assertEqual(asyncio.run(api.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1", real=True, fresh=True)), "QUEUED")
+        self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1", real=True, fresh=True)), "QUEUED")
         self.assertEqual(database.values[1], 1)  # the statement then takes the agreement at any time
         self.assertEqual(queue.messages, [{"proposal_agreement_id": "a1", "real": True, "fresh": True}])
 
     def test_a_start_that_cannot_be_queued_is_not_left_recorded(self):
         database = Agreements(free=True)
         with self.assertLogs("carmen", level="ERROR"):
-            self.assertEqual(asyncio.run(api.queue_proposals(SimpleNamespace(DB=database, RUNS=Queue()), "a1")), "FAILED")
+            self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=Queue()), "a1")), "FAILED")
         # The record is taken back, or the next start would be refused although no job ran.
         self.assertEqual(len(database.ran), 1)
         self.assertIn("proposals_started_at = NULL", database.ran[0])
@@ -753,7 +759,7 @@ class EmailOrderTest(unittest.TestCase):
     def message(self, mail: Mail, works: bool = True, task: dict[str, Any] | None = None) -> dict[str, Any] | None:
         env = SimpleNamespace(DB=mail)
         to = "Some One <someone@test.example>"
-        return asyncio.run(api.notification(env, Post(mail, works), "RENEWAL_ALERT", to, "Subject", "Body", "a1", "2026-11-27", task))
+        return asyncio.run(outbox.notification(env, Post(mail, works), "RENEWAL_ALERT", to, "Subject", "Body", "a1", "2026-11-27", task))
 
     def test_a_message_is_recorded_then_sent_and_then_gets_its_result(self):
         mail = Mail()
