@@ -99,6 +99,24 @@ Direct calls to the two models, with one fact hidden in repeated filler and a ye
 
 Cutting was never seen, but it is documented, and Cloudflare may change what it does. The checks stay inside the documented windows.
 
+### Real runs on the preview (2026-11-30)
+
+`./ai-test.sh run`, website `https://www.cloudflare.com`, one run each. Clef and Clef-flash scored a dossier that Haiku researched in the same call. Costs are estimates from the token counts at list prices, plus $10 for 1,000 searches.
+
+| Model | Result | Tokens in / out, research | Tokens in / out, scoring | Estimated cost |
+| --- | --- | --- | --- | --- |
+| Claude Haiku 5.5 | **Not usable.** All three research runs ended `SUCCEEDED`, but web search failed: each dossier read says that it did (input-format errors, then the call limit), and the runs proposed 0, 2, and 0 facts | 37,275 / 1,441 (first run) | 2,273 / 52 | $0.015 for the first run |
+| DeepSeek V4.1 Flash | Succeeded: 15 facts, 6 answers | 5,496 / 11,914 | 2,867 / 3,063 | $0.021 |
+| Gemma 4 26B | Succeeded: 5 facts, 4 answers. Slow: 151 s and 128 s | 5,046 / 6,136 | 2,394 / 5,741 | $0.004 |
+| GLM-4.7-Flash | **Failed** in research after 360 s: `AiError: 3046: Request timeout` | - | - | not known |
+| Qwen 3.8 27B | **Failed** in research after 221 s: `AiError: 3046: Request timeout` | - | - | not known |
+| Clef | Succeeded: 8 answers in 1 s | - | 5,729 / 0 | $0.0014 |
+| Clef-flash | Succeeded: 9 answers in 1 s | - | 5,532 / 0 | $0.0002 |
+
+- SC-003 is not met for Haiku, GLM-4.7-Flash, and Qwen. They are enabled in the migration, so Ed was told (FR-012).
+- A server tool's error does not fail a Claude run: the API answers 200 with an error block, and the adapter does not look for one. This is older than this feature.
+- Both Clef models scored a dossier that held almost nothing, and still answered NO at 0.7 or more to most yes-or-no questions, each marked "weak evidence". The rule of feature 012 keeps such an answer. A NO counts as a need, so thin material raised Need to 100. Jev was not run on the same dossiers.
+
 ### How this breaks
 
 - **Two at once, or half done**: a run is claimed and stored as before (feature 009); the adapter writes nothing. A split scoring run whose second request fails stores no answer.
