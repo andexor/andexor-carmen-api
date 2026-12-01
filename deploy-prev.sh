@@ -584,6 +584,9 @@ expect 201 '"created":true' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"name\"
 # carries pipeline_test, and each of its scheduler runs says pipeline=true, which acts on those
 # agreements alone and makes no digest (specs/074-prev-like-prod/spec.md). A unit test holds both. The dates leave a margin of days, so the time zone
 # of the machine that runs this does not matter.
+# The preview's hourly run is not marked and can start at any moment, and it may do this test's work
+# first. A step therefore checks what is stored, never what its own run counted (a count of 0 is the one
+# exception, because another run cannot add to it). A unit test holds it (specs/076-smoke-scheduler-race/spec.md).
 STAG="sched${RANDOM}${RANDOM}"
 expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"name\":\"Scheduler ${STAG}\"}" "${BASE}/companies"
 SCO=$(jq -r '.id' "${BODY}")
@@ -600,14 +603,20 @@ PROJECT=$(jq -r '.id' "${BODY}")
 # the check is down whatever the network does, and no real site is called.
 expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"name\":\"Uptime ${STAG}\",\"website\":\"https://www.up-${STAG}.example\"}" "${BASE}/companies"
 UPCO=$(jq -r '.id' "${BODY}")
-expect 200 '"checks":0' "${BASE}/companies/${UPCO}/uptime"
+# No check count is expected here: the hourly run may have checked the site already.
+expect 200 '"measuring":true' "${BASE}/companies/${UPCO}/uptime"
 expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
-if [[ "$(jq -c '[.expired >= 1, .completed >= 1, .alerts >= 1]' "${BODY}")" != "[true,true,true]" ]]; then
-    echo "FAILED: the run should expire one agreement, complete another, and alert for a third: $(cat "${BODY}")"
-    exit 1
-fi
-echo "ok: the run expired an agreement, completed another, and made an alert"
-# The run checked the new lead's site once, and stored the share of successful checks as a fact.
+# Whichever run did the work, its records are stored when this run returns. Only the alert's email may
+# still be on its way, when the other run is the one sending it.
+ALERT="${BASE}/notifications?kind=RENEWAL_ALERT&agreement_id=${RENEWING}"
+for attempt in $(seq 1 60); do
+    expect 200 '"items"' "${ALERT}" > /dev/null
+    [[ "$(jq -r '.items | length' "${BODY}")" -ge 1 && "$(jq -r '.items[0].status' "${BODY}")" != "QUEUED" ]] && break
+    sleep 2
+done
+expect 200 "\"subject\":\"PREV: Renewal: Renewing ${STAG} ends" "${ALERT}"
+expect 200 '"status":"STUBBED"' "${ALERT}"
+# The new lead's site was checked once, and the share of successful checks is stored as a fact.
 expect 200 '"checks":1' "${BASE}/companies/${UPCO}/uptime"
 if [[ "$(jq -c '[.percent == 0, .up, .measuring, .items[0].up, (.items[0].detail | length > 0)]' "${BODY}")" != "[true,0,true,0,true]" ]]; then
     echo "FAILED: one failed check, still measuring, was expected: $(cat "${BODY}")"
@@ -667,8 +676,6 @@ expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-0000
 expect 404 '"error":"NOT_FOUND"' -X POST "${BASE}/agreements/00000000-0000-4000-8000-00000000dead/proposals"
 expect 409 '"error":"CONFLICT"' -X POST "${JSON[@]}" -d '{"end_date":"2030-01-01"}' "${BASE}/agreements/${ENDED}/renewal"
 expect 200 "It ended on" "${BASE}/companies/${SCO}/activities?kind=SYSTEM"
-expect 200 "\"subject\":\"PREV: Renewal: Renewing ${STAG} ends" "${BASE}/notifications?kind=RENEWAL_ALERT&agreement_id=${RENEWING}"
-expect 200 '"status":"STUBBED"' "${BASE}/notifications?kind=RENEWAL_ALERT&agreement_id=${RENEWING}"
 expect 200 "\"title\":\"Renewal: Renewing ${STAG}\"" "${BASE}/tasks?company_id=${SCO}"
 # A second run makes no second alert and no second task.
 expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
@@ -737,10 +744,6 @@ rescored
 # (specs/056-audit2-rescore-job/spec.md), and the rescore job then clears it.
 expect 200 "\"key\":\"rescore.requested\",\"value\":\"smoke ${STAG}\"" "${PATCH[@]}" -d "{\"rescore.requested\":\"smoke ${STAG}\"}" "${BASE}/settings"
 expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
-if [[ "$(jq -c '.rescored == 1' "${BODY}")" != "true" ]]; then
-    echo "FAILED: the run should queue the rescore job: $(cat "${BODY}")"
-    exit 1
-fi
 rescored
 
 # The switch for automatic rescoring (specs/040-rescore-switch/spec.md). While it is OFF a threshold
