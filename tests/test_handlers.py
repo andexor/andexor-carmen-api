@@ -695,13 +695,14 @@ class Handlers(unittest.TestCase):
         self.assertIn("1 left unknown, each with a note on the run (1 weak evidence, 0 not sure)", self.entries()[-1])
         status, shown = self.call(runs.get_run, run_id="r1")
         self.assertEqual(status, 200)
-        self.assertEqual({row["criterion_id"]: (row["value"], row["rationale"]) for row in shown["answers"]}, {asked[0]: ("YES", None), asked[1]: (None, "weak")})
+        self.assertEqual({row["criterion_id"]: row["value"] for row in shown["answers"]}, {asked[0]: "YES", asked[1]: None})
         left = next(row for row in shown["answers"] if row["value"] is None)
+        self.assertEqual(left["rationale"], "weak No research report was scored, only the company's own facts.")
         self.assertEqual([left[column] for column in runs.DETAIL_COLUMNS], [None, "WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
         self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [0, 0, 0, 1, 1, 0])
         status, compared = self.call(runs.compare_runs, company_id="c1", run_ids="r1")
         own = {row["criterion_id"]: row["runs"]["r1"] for row in compared["items"]}
-        self.assertEqual((status, own[asked[1]]["value"], own[asked[1]]["rationale"]), (200, None, "weak"))
+        self.assertEqual((status, own[asked[1]]["value"], own[asked[1]]["rationale"]), (200, None, left["rationale"]))
         # Applying the run makes no answer of it.
         self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
         self.assertEqual(self.get("SELECT criterion_id FROM rubric_answer WHERE company_id = 'c1'"), [asked[0]])
@@ -725,6 +726,15 @@ class Handlers(unittest.TestCase):
         self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
         stats = self.call(api.model_stats)[1]["items"][0]
         self.assertEqual([stats[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
+
+    def test_what_carmen_knows_names_the_research_and_a_tied_fact(self):
+        searched = runs.research_words({"label": "Claude", "web_search": 1, "search_count": 1})
+        self.assertEqual(searched, "The research was by Claude, with 1 web search.")
+        self.assertIn("cannot search the web", runs.research_words({"label": "DeepSeek", "web_search": 0, "search_count": None}))
+        tied = {"enrichment_key": "pagespeed_mobile"}
+        self.assertEqual(runs.what_carmen_knows({}, searched, []), searched)
+        self.assertIn("pagespeed_mobile, which was not among the facts", runs.what_carmen_knows(tied, searched, []))
+        self.assertIn('which was given as "95"', runs.what_carmen_knows(tied, searched, [{"key": "pagespeed_mobile", "value": 95}]))
 
     def test_applying_a_run_keeps_a_persons_answer_where_the_run_has_none(self):
         one, two, three = self.get("SELECT id FROM rubric_criterion WHERE answer_type = 'YES_NO' AND active = 1 ORDER BY id LIMIT 3")

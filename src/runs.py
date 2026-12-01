@@ -274,15 +274,42 @@ def facts_for_measuring(stored: list[Row], of_run: list[Row]) -> dict[str, str]:
     return {fact["key"]: fact["value"] for fact in [*stored, *found]}
 
 
+def research_words(source: Row | None) -> str:
+    """Who wrote the research that is being scored, and how it looked."""
+    if not source:
+        return "The research that was to be scored could not be found."
+    if not source["web_search"]:
+        how = "which cannot search the web and reads pages of the company's website"
+    else:
+        count = source["search_count"]
+        how = "with web search; the number of searches was not recorded" if count is None else f"with {count} web {'search' if count == 1 else 'searches'}"
+    return f"The research was by {source['label']}, {how}."
+
+
+def what_carmen_knows(criterion: Row, research: str, facts: list[Row]) -> str:
+    """What Carmen knows about one finding, for its note: the research, and the fact that the
+    question is tied to, when it is tied to one. facts are those that the model was given."""
+    key = criterion.get("enrichment_key")
+    if not key:
+        return research
+    found = [str(fact["value"]) for fact in facts if fact["key"] == key]
+    tied = f'This question is tied to the fact {key}, which was given as "{found[-1][:200]}".' if found else f"This question is tied to the fact {key}, which was not among the facts."
+    return f"{research} {tied}"
+
+
 async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
     database = env.DB
     company = await database.prepare("SELECT * FROM company WHERE id = ?").bind(run["company_id"]).first()
     if run["input_run_id"]:
         # The dossier of one research run and all of its facts, accepted or not.
-        source = await database.prepare("SELECT dossier FROM ai_run WHERE id = ?").bind(run["input_run_id"]).first()
+        sql = (
+            "SELECT r.dossier, r.search_count, m.label, m.web_search FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id WHERE r.id = ?"
+        )
+        source = await database.prepare(sql).bind(run["input_run_id"]).first()
         sql = "SELECT key, value FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
         facts = await database.prepare(sql).bind(run["input_run_id"]).all()
         text = ai.material(company, facts["results"], source["dossier"] if source else None)
+        research, given = research_words(source), facts["results"]
         # A measured question is answered from a stored fact that no research run holds (uptime_percent
         # is written by the checker), so the company's own facts are read as well.
         stored = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
@@ -291,6 +318,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         # The company's latest fact for each key.
         facts = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
         text = ai.material(company, facts["results"])
+        research, given = "No research report was scored, only the company's own facts.", facts["results"]
         known = facts_for_measuring(facts["results"], [])
     criteria, services, thresholds = await load_rubric(database)
     in_use = scoring_in_use(criteria, services)
@@ -315,6 +343,10 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     for answer in answers:
         own = {"basis": "FACT"} if measured(by_id[answer["criterion_id"]]) else marks.get(answer["criterion_id"], {"basis": "NOT_RATED"})
         answer.update(own, question=ai.question_text(by_id[answer["criterion_id"]]))
+    # A finding that rests on little carries what Carmen knows about it, which the model that judged it does not.
+    for answer in answers:
+        if answer.get("basis") == "WEAK":
+            answer["rationale"] = f"{answer.get('rationale') or ''} {what_carmen_knows(by_id[answer['criterion_id']], research, given)}".strip()
     statements = [insert(database, "ai_run_answer", {"ai_run_id": run["id"], **answer}) for answer in answers]
     statements += [
         insert(database, "ai_run_service", {"ai_run_id": run["id"], "service_id": service_id, **own})
@@ -325,7 +357,9 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     open_asked = {criterion["id"] for criterion in asked} - answered
     left: list[Row] = output.get("unknown") or []
     unknown = [item for item in left if item["criterion_id"] in open_asked]
-    statements += [insert(database, "ai_run_unknown", {"ai_run_id": run["id"], **item}) for item in unknown]
+    for item in unknown:
+        about = what_carmen_knows(by_id[item["criterion_id"]], research, given)
+        statements.append(insert(database, "ai_run_unknown", {"ai_run_id": run["id"], **item, "note": f"{item['note']} {about}"}))
     counted = [answer["basis"] for answer in answers]
     reasons = [item.get("reason") for item in unknown]
     parts = [(counted.count(code), words) for code, words in BASIS_WORDS]
