@@ -32,7 +32,7 @@ New migration: `./tools/new_migration.sh short_name`, write the changes, then `.
 - Migrations are the only path that runs Data Definition Language (DDL). They run through `tools/migrate.py`. Runtime code never issues `CREATE`, `ALTER`, or `DROP`.
 - Identifiers the system generates are lowercase Universally Unique Identifiers (UUIDs). Service ids are lowercase slugs that match the page names on andexor.net.
 - Timestamps are ISO-8601 UTC text. Dates are `YYYY-MM-DD`.
-- Money is an integer number of cents plus a currency code (default `USD`). The one exception is a model's list price (`ai_model.input_microusd_per_mtok` and `output_microusd_per_mtok`): millionths of a US dollar for one million tokens, because a price such as $0.042 is no whole number of cents. NULL is not known, and 0 is free.
+- Money is an integer number of cents plus a currency code (default `USD`). A model's list price (`ai_model.input_usd_per_mtok` and `output_usd_per_mtok`) is not money that is counted: it is a note for a person, in US dollars for one million tokens as prices are published, such as 2 or 0.042. NULL is not known, and 0 is free.
 - Durations are whole numbers set by triggers, never by code: `ai_run.duration_ms` (milliseconds, start to finish) and `deal.total_deal_time` (seconds, `created_at` to `closed_at`, set when the stage becomes `WON` or `LOST`).
 - A field is required only when a row is meaningless without it. See master PRD section 7.
 

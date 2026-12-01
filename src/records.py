@@ -112,10 +112,11 @@ AGREEMENT_FIELDS: dict[str, type] = {
 MODEL_FIELDS: dict[str, type] = {
     **dict.fromkeys(("provider", "model_id", "label", "notes"), str),
     **dict.fromkeys(("can_research", "can_score", "web_search", "active"), bool),
-    **dict.fromkeys(("sort_order", "input_microusd_per_mtok", "output_microusd_per_mtok"), int),
+    "sort_order": int,
+    **dict.fromkeys(("input_usd_per_mtok", "output_usd_per_mtok"), float),
 }
-MODEL_PRICES = ("input_microusd_per_mtok", "output_microusd_per_mtok")
-MOST_PRICE = 1_000_000_000  # $1,000 for one million tokens: more is a typing mistake
+MODEL_PRICES = ("input_usd_per_mtok", "output_usd_per_mtok")
+MOST_PRICE = 1_000  # US dollars for one million tokens: more is a typing mistake
 RUN_FIELDS: dict[str, type] = {"user_rating": int, "user_note": str}
 
 # Fact sources that only Carmen's own importer and uptime checker write. Undo of an import does not
@@ -241,6 +242,8 @@ def clean(body: Values, fields: dict[str, type]) -> Values:
             value = value.strip() or None
             if value:
                 value = iso(key, value)
+        elif kind is float and type(value) is int and abs(value) < 10**15:  # 2 is a number of dollars too
+            value = float(value)
         elif kind is bool and value in (True, False):  # also accepts 0 and 1
             value = int(value)
         elif value is not None and (type(value) is not kind or kind is bool):

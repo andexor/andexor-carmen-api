@@ -124,10 +124,18 @@ class ModelCatalog(unittest.TestCase):
         for row in rows:
             self.assertIsNone(proposals.ai.model_problem(row), row["model_id"])
             if row["provider"] != "STUB":
-                self.assertIsNotNone(row["input_microusd_per_mtok"], row["model_id"])
-                self.assertIsNotNone(row["output_microusd_per_mtok"], row["model_id"])
+                self.assertIsNotNone(row["input_usd_per_mtok"], row["model_id"])
+                self.assertIsNotNone(row["output_usd_per_mtok"], row["model_id"])
         self.assertEqual([row["model_id"] for row in rows if row["can_research"] and not row["can_score"]], ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"])
         self.assertEqual(set(proposals.ai.WORKERS_AI_CONTEXT), {row["model_id"] for row in rows if row["provider"] == "WORKERS_AI"})
+
+    def test_the_list_prices_are_plain_dollars_for_one_million_tokens(self):
+        prices = {row["label"]: (row["input_usd_per_mtok"], row["output_usd_per_mtok"]) for row in self.rows(Database(), "SELECT * FROM ai_model WHERE provider != 'STUB'")}
+        self.assertEqual(
+            prices,
+            {"Claude": (2, 10), "gpt-oss-120b": (0.35, 0.75), "GLM-5.3": (1.4, 4.4), "Llama 3.3 70B": (0.293, 2.253),
+             "Jev": (0.042, 0), "Claude Haiku 5.5": (0.1, 0.5), "DeepSeek V4.1 Flash": (0.3, 1.2)},
+        )
 
     def test_a_retired_model_with_a_run_is_kept_disabled_and_its_run_is_kept(self):
         every = gen_models.migrations()
@@ -697,23 +705,23 @@ class Handlers(unittest.TestCase):
 
     def test_a_model_the_code_cannot_run_is_not_enabled_and_a_bad_price_is_refused(self):
         gpt = model_uuid("02")
-        for body in ({"model_id": "@cf/unknown/model"}, {"provider": "WORKERS_AI_DECISION"}, {"input_microusd_per_mtok": -1}, {"output_microusd_per_mtok": records.MOST_PRICE + 1}):
+        for body in ({"model_id": "@cf/unknown/model"}, {"provider": "WORKERS_AI_DECISION"}, {"input_usd_per_mtok": -1}, {"output_usd_per_mtok": records.MOST_PRICE + 1}, {"input_usd_per_mtok": float("nan")}, {"input_usd_per_mtok": 10**400}, {"input_usd_per_mtok": "2"}):
             self.assertEqual(self.call(api.update_model, model_id=gpt, body=body)[0], 400, body)
         new = {"provider": "WORKERS_AI", "model_id": "@cf/unknown/model", "label": "New", "can_score": True}
         self.assertEqual(self.call(api.create_model, body=new)[0], 400)
 
     def test_a_model_that_becomes_another_model_loses_the_old_price(self):
         status, row = self.call(api.update_model, model_id=model_uuid("01"), body={"model_id": "claude-next"})
-        self.assertEqual((status, row["input_microusd_per_mtok"], row["output_microusd_per_mtok"]), (200, None, None))
-        status, row = self.call(api.update_model, model_id=model_uuid("01"), body={"model_id": "claude-third", "input_microusd_per_mtok": 5})
-        self.assertEqual((row["input_microusd_per_mtok"], row["output_microusd_per_mtok"]), (5, None))
+        self.assertEqual((status, row["input_usd_per_mtok"], row["output_usd_per_mtok"]), (200, None, None))
+        status, row = self.call(api.update_model, model_id=model_uuid("01"), body={"model_id": "claude-third", "input_usd_per_mtok": 5})
+        self.assertEqual((row["input_usd_per_mtok"], row["output_usd_per_mtok"]), (5.0, None))
 
     def test_a_price_set_while_a_model_is_renamed_does_not_stay_on_the_new_one(self):
         sonnet = model_uuid("01")
-        self.put("UPDATE ai_model SET input_microusd_per_mtok = NULL, output_microusd_per_mtok = NULL WHERE id = ?", sonnet)
-        self.later(f"UPDATE ai_model SET input_microusd_per_mtok = 7 WHERE id = '{sonnet}'")
+        self.put("UPDATE ai_model SET input_usd_per_mtok = NULL, output_usd_per_mtok = NULL WHERE id = ?", sonnet)
+        self.later(f"UPDATE ai_model SET input_usd_per_mtok = 7 WHERE id = '{sonnet}'")
         status, row = self.call(api.update_model, model_id=sonnet, body={"model_id": "claude-next"})
-        self.assertEqual((status, row["input_microusd_per_mtok"]), (200, None))
+        self.assertEqual((status, row["input_usd_per_mtok"]), (200, None))
 
     def test_a_model_is_not_enabled_when_it_became_another_model_in_between(self):
         gpt = model_uuid("02")
