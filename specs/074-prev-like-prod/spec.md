@@ -34,6 +34,7 @@ The pipeline pays no model and sends no email, also when the hourly trigger acts
 - **FR-008**: The migration marks the agreements that earlier pipeline runs left, by the only titles the smoke test has used (`Smoke MSA`, and `Renewing`, `Ended`, and `Project` before `sched` and digits). An agreement a person made keeps real models and email.
 - **FR-009**: `digest_now=true` of the scheduler call makes and sends today's digest at once. `email-test.sh` uses it.
 - **FR-010** (Ed: "Make sure all of these testing tricks like the fresh and test parameters are documented in the API docs"): the OpenAPI document explains `fresh`, `pipeline`, `digest_now`, and `pipeline_test`, with the cost and the email of each, and has the section "Testing without surprises". A unit test fails for a true-or-false query parameter with no description.
+- **FR-012** (migration 0045; Ed, 2026-12-01: "Go ahead and get rid of all of it in both envs now"): every record that testing made before 2026-12-01T07:17:03Z is removed from both databases, and the AI models that were tried and not kept. Users, settings, the rubric, the services, the fact keys, the code lists, and the models in use stay. Anything made after that moment stays, which protects production until the merge. The stored files of the preview that existed before the cleanup are deleted by hand after the migration has removed their rows; production has none. This removes the records that FR-008 marks, so FR-008 now matters only to a database that had none of them removed.
 - **FR-011**: A change to research, scoring, an adapter, a prompt, a model, an email, or a job that uses them is checked with real runs on the preview, and their cost is reported.
 
 ## How this breaks
@@ -48,6 +49,8 @@ The pipeline pays no model and sends no email, also when the hourly trigger acts
 | The preview's hourly run now sends test data to the recipient | Meant: that is what production does. The recipient is the setting `digest.recipient`, and no email goes to a prospect or customer |
 | A rescoring that the pipeline started fails | It is a real failure of the preview, and its email is sent |
 | The pipeline calls `real` or `email`, or an old queue message holds `real` | The names are ignored; an old message runs as a job of its agreement |
+| Something real is added to production before the merge applies the cleanup | FR-012: only what was made before the stated moment is removed |
+| The cleanup of files removes a file a new record needs | Only the keys listed before the cleanup are deleted, after their rows are gone |
 | The migration is on the preview before the new code | The old code ignores the column |
 
 ## Out of Scope
