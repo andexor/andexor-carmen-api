@@ -58,6 +58,8 @@ A rejected value fails the statement with a message that names the table, column
 | `PROPOSAL_STATUS` | PROPOSED, ACCEPTED, REJECTED |
 | `UNKNOWN_REASON` | WEAK_EVIDENCE, NOT_SURE |
 | `ANSWER_BASIS` | STRONG, WEAK, FACT, NOT_RATED |
+| `APPLY_SKIP` | NEWER_APPLIED, PERSON_APPLIED, FAILED |
+| `KEPT_REASON` | ENTERED, CLEARED, FACT |
 | `AI_PROVIDER` | CLAUDE, WORKERS_AI, TYPESAFE, STUB (WORKERS_AI_DECISION is inactive) |
 | `AI_RUN_KIND` | RESEARCH, SCORING |
 | `RUN_STATUS` | QUEUED, RUNNING, SUCCEEDED, FAILED |
@@ -70,7 +72,7 @@ A rejected value fails the statement with a message that names the table, column
 | `END_BASIS` | SIGNED_CONTRACT, INTERNAL_DECISION |
 | `ACTIVITY_KIND` | NOTE, CALL, MEETING, EMAIL, STAGE_CHANGE, SCORE_CHANGE, SYSTEM |
 | `TASK_STATUS` | OPEN, DONE, CANCELLED |
-| `NOTIFICATION_KIND` | DAILY_DIGEST, RENEWAL_ALERT, SERVICE_PROPOSALS, RESCORE_FAILED |
+| `NOTIFICATION_KIND` | DAILY_DIGEST, RENEWAL_ALERT, SERVICE_PROPOSALS, RESCORE_FAILED, CHOSEN_PROPOSALS |
 | `CHANNEL` | EMAIL |
 | `NOTIFICATION_STATUS` | STUBBED, QUEUED, SENT, FAILED |
 | `USER_ROLE` | READER, MEMBER, ADMIN |
@@ -127,7 +129,10 @@ An unanswered criterion has no row. The scoring formulas are in master PRD secti
 
 - `ai_run.kind = 'RESEARCH'` writes `dossier` and rows in `ai_run_fact` with `decision = 'PROPOSED'`. Accepting a fact copies it, including its `notes`, into `enrichment_fact` with `source = 'AI'` and the run's id, and sets `decision = 'ACCEPTED'`.
 - `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read the company's accepted facts. A question that the run left unknown (Jev's evidence was weak, or it was not sure either way) is a row of `ai_run_unknown`: a note, and the reason, the leaning and its probability, the evidence score and the threshold, and the question as asked. It has no value, counts in no score, and is not applied. A question that is tied to a fact (`enrichment_key`) is answered by code, with the basis `FACT`, when a fact of a suiting type states an answer; then no model is asked it. A fact that a person entered (`source = 'MANUAL'`, which a fact also gets when a person changes its key or value) beats the research run's; when the two differ, the answer keeps the research's value in `research_value`.
-- Applying a scoring run makes the run's answers the company's `rubric_answer` rows (`source = 'AI'`, `ai_run_id` set). It replaces only the answers to the questions that the run answers; every other current answer stays, with its own source, run, and time. It recomputes `company_service` and the scores on `company`, and stamps `ai_run.applied_at`.
+- Research and scoring need no approval (`andexor-carmen-api`, `specs/073-no-approval/spec.md`). A run with `ai_run.auto_apply` 1 changes the company by itself: research has its facts accepted as it succeeds (`observed_at` is the run's `created_at`), and scoring is applied after its result is stored. `applied_manually` is 1 for a person's apply, and `applied_by` names the person when there is one. `apply_skipped` says why an automatic apply did not happen.
+- Applying a scoring run makes the run's answers the company's `rubric_answer` rows (`source = 'AI'`, `ai_run_id` set). It replaces only the answers to the questions that the run answers; every other current answer stays. It never replaces a `MANUAL` answer or fills a question in `rubric_cleared`, and what a person's current fact states is stored in place of the run's answer; `ai_run_answer.kept_reason` and `kept_value` record each difference. It recomputes `company_service` and the scores on `company`, and stamps `ai_run.applied_at`.
+- `rubric_cleared` holds a question that a person cleared. `fact_cleared` holds a fact key whose current fact a person deleted. The current fact of a key is a person's (`MANUAL`) before any other, then the newest; while the key is in `fact_cleared`, only a person's fact can be current. `uptime_percent` is the uptime checker's, and neither rule applies to it. `ai_run_fact.kept_reason` and `kept_value` record where a research fact differs from what a person decided.
+- `agreement.proposals_chosen` and `proposals_chosen_at` are the last start of a proposals job that named a result (the run and whether it was a test). They hold back only the same choice.
 - Runs are never updated after they finish, except for `user_rating`, `user_note`, `applied_at`, and fact decisions. That is what makes them comparable.
 - `ai_run.model_id_used` copies `ai_model.model_id` at run time, so changing a model row later does not rewrite history.
 - Timings: `duration_ms` is end to end, `started_at` to `finished_at`, and a trigger sets it when both are present; code never writes it. `model_ms` is the time spent waiting on the model, written by code. Queue wait is `created_at` to `started_at`. Code writes `started_at` and `finished_at` as UTC with milliseconds, for example `2026-11-21T14:03:05.123Z`.

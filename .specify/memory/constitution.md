@@ -66,11 +66,14 @@ changes nothing; MEMBER reads and changes records but cannot delete anything, ch
 settings, the rubric, the service catalog, or the AI model list; ADMIN can do anything.
 Rationale: a CRM holds other people's contact details and signed agreements.
 
-### VII. AI Proposes, a Person Decides
-An AI run MUST NOT change a company record. Proposed facts take effect only when a user accepts
-them, and a scoring run's answers take effect only when a user applies the run. Every run MUST be
-kept with its model, answers, scores, token counts, and duration. All score arithmetic MUST be done
-in code, never by a model. Text fetched from the web is untrusted input.
+### VII. Automation Applies, a Person Can Change It
+A research or scoring result MAY change a company record with no approval. What a person entered,
+changed, cleared, or deleted MUST NOT be replaced by automation; a difference MUST be recorded where
+the person can find it. Every automatic change MUST be recorded, traced to its run, and open to
+change by a person. A result that is older than what is applied, or than a person's later decision,
+MUST NOT be applied. A comparison of models MUST NOT change a company. Every run MUST be kept with
+its model, answers, scores, token counts, and duration. All score arithmetic MUST be done in code,
+never by a model. Text fetched from the web is untrusted input.
 Rubric questions, answers, and enrichment facts MUST be worded positively, so that yes, true, or a
 high value is always the good outcome (for example "Is the site mobile friendly?"). A need is
 identified where an answer is false or low. The scoring and matching code, never a person, MUST do
@@ -166,4 +169,8 @@ removing or redefining a principle, MINOR for adding a principle or materially e
 PATCH for wording fixes. Reviewers MUST check each pull request against these principles, and any
 deviation MUST be justified in the pull request.
 
-**Version**: 3.0.0 | **Ratified**: 2026-11-15 | **Last Amended**: 2026-11-30
+**Version**: 4.0.0 | **Ratified**: 2026-11-15 | **Last Amended**: 2026-12-01
+
+Amendment 4.0.0 (2026-12-01) redefines principle VII, which was "AI Proposes, a Person Decides".
+Reason, decided by Ed: to work with speed at scale, with no approval step, and to adapt and refine
+the algorithms as needed. See `specs/073-no-approval/spec.md`.

@@ -395,10 +395,23 @@ for attempt in $(seq 1 60); do
 done
 echo "ok: the runs finished with ${STATUS} after ${attempt} checks"
 expect 200 '"status":"SUCCEEDED"' "${BASE}/runs/${SCORING}"
-expect 200 '"decision":"PROPOSED"' "${BASE}/runs/${RESEARCH}"
-# Nothing a run produces reaches the company until someone decides.
-expect 200 '"decision":"ACCEPTED"' -X POST "${JSON[@]}" -d '{"all":"ACCEPTED"}' "${BASE}/runs/${RESEARCH}/facts/decide"
+# With no approval, the facts are accepted and the scores applied by themselves (specs/073-no-approval/spec.md).
+# Applying follows the stored result, so it is waited for.
+for attempt in $(seq 1 30); do
+    expect 200 '"kind":"SCORING"' "${BASE}/runs/${SCORING}" > /dev/null
+    [[ "$(jq -r '.applied_at // empty' "${BODY}")" != "" ]] && break
+    sleep 2
+done
+expect 200 '"applied_manually":0' "${BASE}/runs/${SCORING}"
+if [[ "$(jq -c '[.auto_apply, .applied_at != null, .apply_skipped]' "${BODY}")" != '[1,true,null]' ]]; then
+    echo "FAILED: the scoring run should have been applied by itself: $(cat "${BODY}")"
+    exit 1
+fi
+echo "ok: the result was applied with no call to apply it"
+expect 200 '"decision":"ACCEPTED"' "${BASE}/runs/${RESEARCH}"
 expect 200 '"source":"AI"' "${BASE}/companies/${ID}/facts"
+expect 200 '"items"' "${BASE}/companies/${ID}/facts?latest=true"
+# A person can still apply a result, and research is never applied.
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/runs/${RESEARCH}/apply"
 expect 200 '"recommendation":"' -X POST "${BASE}/runs/${SCORING}/apply"
 expect 200 '"source":"AI"' "${BASE}/companies/${ID}/answers"
@@ -414,8 +427,29 @@ if [[ "$(jq -r --arg id "${KEPT}" '.items[] | select(.id == $id) | [.source, (.a
 fi
 expect 200 '"disagreement":false' "${BASE}/companies/${ID}/runs/compare?run_ids=${SCORING}"
 expect 200 '"user_rating":5' -X PATCH "${JSON[@]}" -d '{"user_rating":5}' "${BASE}/runs/${SCORING}"
-expect 200 '"agreement_rate":1' "${BASE}/ai/models/stats"
+expect 200 '"agreement_rate":' "${BASE}/ai/models/stats"
 expect 200 '"kind":"RESEARCH"' "${BASE}/companies/${ID}/runs"
+# With apply false nothing reaches the company, and its facts wait for a person. The research is scored all the same.
+expect 202 '"run_ids"' -X POST "${JSON[@]}" -d "{\"kind\":\"RESEARCH\",\"ai_model_ids\":[\"${STUB}\"],\"apply\":false}" "${BASE}/companies/${ID}/runs"
+TRIED=$(jq -r '.run_ids[0]' "${BODY}")
+TRIED_SCORING=$(jq -r '.run_ids[1]' "${BODY}")
+for attempt in $(seq 1 60); do
+    expect 200 '"kind":"SCORING"' "${BASE}/runs/${TRIED_SCORING}" > /dev/null
+    STATUS=$(jq -r '.status' "${BODY}")
+    [[ "${STATUS}" == "SUCCEEDED" || "${STATUS}" == "FAILED" ]] && break
+    sleep 2
+done
+expect 200 '"applied_at":null' "${BASE}/runs/${TRIED_SCORING}"
+expect 200 '"decision":"PROPOSED"' "${BASE}/runs/${TRIED}"
+expect 200 '"decision":"ACCEPTED"' -X POST "${JSON[@]}" -d '{"all":"ACCEPTED"}' "${BASE}/runs/${TRIED}/facts/decide"
+# A question a person keeps empty, and then hands back to automation. The hand-back of a fact is called for a
+# key that holds nothing, so that it removes nothing.
+EMPTY=$(curl -sS -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" "${BASE}/companies/${ID}/answers" | jq -r '[.items[] | select(.value == null)][0].id')
+expect 200 '"fit_score":' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${EMPTY}\",\"clear\":true}]}" "${BASE}/companies/${ID}/answers"
+expect 200 '"cleared_at":"2' "${BASE}/companies/${ID}/answers"
+expect 200 '"fit_score":' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${EMPTY}\",\"automatic\":true}]}" "${BASE}/companies/${ID}/answers"
+expect 200 '"items":\[\]' "${BASE}/companies/${ID}/facts/cleared"
+expect 200 '"items":\[\]' -X POST "${JSON[@]}" -d '{"key":"smoke_holds_nothing"}' "${BASE}/companies/${ID}/facts/automatic"
 
 # A measured criterion is answered by code from its fact, whatever the model says
 # (specs/021-measured-criteria/spec.md). "Is the site fast?" is YES at a PageSpeed score of 90 or more.
@@ -614,6 +648,20 @@ for wanted in 1 2; do
 done
 echo "ok: the proposals emails came from fresh stub runs"
 expect 200 '"provider":"STUB"' "${BASE}/companies/${SCO}/runs"
+# An A/B test of a chosen result (specs/073-no-approval/spec.md). The agreement carries pipeline_test, so its email
+# is stubbed whatever the options say. A second start of the same choice is refused.
+CHOSEN=$(jq -r '[.items[] | select(.kind == "SCORING" and .status == "SUCCEEDED")][0].id' "${BODY}")
+expect 400 '"error":"BAD_REQUEST"' -X POST "${BASE}/agreements/${PROJECT}/proposals?test=true"
+expect 202 '"queued":true' -X POST "${BASE}/agreements/${PROJECT}/proposals?run_id=${CHOSEN}&test=true"
+expect 409 '"error":"CONFLICT"' -X POST "${BASE}/agreements/${PROJECT}/proposals?run_id=${CHOSEN}&test=true"
+TESTS="${BASE}/notifications?kind=CHOSEN_PROPOSALS&agreement_id=${PROJECT}"
+for attempt in $(seq 1 60); do
+    expect 200 '"items"' "${TESTS}" > /dev/null
+    [[ "$(jq -r '.items | length' "${BODY}")" -ge 1 && "$(jq -r '.items[0].status' "${BODY}")" != "QUEUED" ]] && break
+    sleep 2
+done
+expect 200 '"subject":"PREV: TEST: Proposals for ' "${TESTS}"
+expect 200 '"status":"STUBBED"' "${TESTS}"
 expect 200 '"scored_at":"2' "${BASE}/companies/${SCO}/proposals"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-00000000dead/proposals"
 expect 404 '"error":"NOT_FOUND"' -X POST "${BASE}/agreements/00000000-0000-4000-8000-00000000dead/proposals"

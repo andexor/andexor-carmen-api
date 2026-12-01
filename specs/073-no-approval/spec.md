@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-01
 
-**Status**: Approved by Ed on 2026-12-01 ("build it"). Being built. A fresh reader reviewed it for how it breaks on 2026-12-01; the 12 findings are worked in.
+**Status**: Implemented. Approved by Ed on 2026-12-01 ("build it"). A fresh reader reviewed the design for how it breaks before it was built.
 
 **Input**: Issue #167. Ed, 2026-12-01: "I want to remove the requirement for an approval. I want the ability to change a decision later if I want to, but I expect this to be rare."
 
@@ -170,6 +170,14 @@ Each rule gets a unit test on the real schema, and each "How this breaks" row th
 - Restoring a company's earlier state in one step.
 - A list of the companies that an algorithm or threshold touched. Each answer keeps its run, its basis, and its question as asked, so it can be made later without losing data.
 - A measurement of accuracy. Ed checks real results in a soft launch after the UI is built.
+
+### Corrections made while building
+
+- A person's apply is marked by `ai_run.applied_manually`. `applied_by` alone cannot mark it: a service token, which a test script uses, has no user. FR-021's `PERSON_APPLIED` reads the mark.
+- A start that names a run is recorded in `agreement.proposals_chosen` and `proposals_chosen_at`, not in the record of a plain start, so that an A/B test never holds back the proposals job of an agreement that is completed a moment later. Its email has the new kind `CHOSEN_PROPOSALS`, so a plain job and a chosen one never take each other's email for their own.
+- An agreement with `pipeline_test` stays stubbed for every call, `run_id` too (spec 074, FR-004): the smoke test uses `run_id`, and must send nothing.
+- A machine caller that names the source `MANUAL` is stored as `API`: a person's fact now comes before every other.
+- Accepting a fact by hand (`/facts/decide`) of a key that was deleted removes the remembered delete: the person asks for it.
 
 ## Success Criteria
 
