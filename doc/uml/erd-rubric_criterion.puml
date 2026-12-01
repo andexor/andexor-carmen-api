@@ -13,6 +13,11 @@ entity ai_run_answer {
   * criterion_id : TEXT <<PK>> <<FK>>
 }
 
+entity ai_run_unknown {
+  * ai_run_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<PK>> <<FK>>
+}
+
 entity rubric_answer {
   * company_id : TEXT <<PK>> <<FK>>
   * criterion_id : TEXT <<PK>> <<FK>>
@@ -38,6 +43,7 @@ entity service {
 }
 
 ai_run_answer }o--|| rubric_criterion : criterion_id
+ai_run_unknown }o--|| rubric_criterion : criterion_id
 rubric_answer }o--|| rubric_criterion : criterion_id
 rubric_criterion }o--o| service : service_id
 @enduml

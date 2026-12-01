@@ -705,7 +705,7 @@ class TypeSafeAdapter(unittest.TestCase):
         parts = ai.material_parts(self.MATERIAL)
         choice = {"type": "choice", "choice": "B", "confidence": 0.7, "probabilities": {"A": 0.2, "B": 0.8}}
         _, reply = judged(c1=0.9, c1_answerable=0.35, c2=levels(4), c2_answerable=0.8, c4=choice, c4_answerable=0.95)
-        got = {answer["criterion_id"]: answer for answer in ai.typesafe_answers(self.ASKED, reply["answers"], parts)}
+        got = {answer["criterion_id"]: answer for answer in ai.typesafe_answers(self.ASKED, reply["answers"], parts)[0]}
         self.assertEqual((got["c1"]["value"], got["c1"]["probability"]), ("YES", 0.9))
         self.assertEqual((got["c2"]["value"], got["c2"]["probability"]), ("4", 0.6))
         self.assertEqual((got["c4"]["value"], got["c4"]["probability"]), ("B", 0.8))
@@ -718,13 +718,19 @@ class TypeSafeAdapter(unittest.TestCase):
         kept, dropped = ai.clean_answers(list(got.values()), CRITERIA)
         self.assertEqual((len(kept), dropped), (4, 0))
 
-        _, no = judged(c1=0.1)
-        self.assertEqual([(a["value"], a["probability"], a["rationale"]) for a in ai.typesafe_answers(self.ASKED[:1], no["answers"], {})], [("NO", 0.9, "Jev: no 0.90.")])
+        # A NO is kept only on enough evidence. Otherwise it is unknown, with a note that says why.
+        _, no = judged(c1=0.1, c1_answerable=0.7)
+        kept, unknown = ai.typesafe_answers(self.ASKED[:1], no["answers"], {})
+        self.assertEqual(([(a["value"], a["probability"], a["rationale"]) for a in kept], unknown), ([("NO", 0.9, "Jev: no 0.90. Enough information to answer: 0.70.")], []))
+        for companion, how in (({"c1_answerable": 0.69}, "enough information to answer: 0.69"), ({}, "Jev did not say whether there was enough information")):
+            _, thin = judged(c1=0.1, **companion)
+            note = f"Jev scored NO (0.90) on weak evidence ({how}), so this is left unknown."
+            self.assertEqual(ai.typesafe_answers(self.ASKED[:1], thin["answers"], {}), ([], [{"criterion_id": "c1", "note": note}]))
         # Between the thresholds, a companion that is not sure, a missing answer, a damaged one, and a number with no fact.
         _, unsure = judged(c1=0.5, c2=levels(4), c2_answerable=0.4, c4=choice)
-        self.assertEqual(ai.typesafe_answers(self.ASKED, unsure["answers"], {}), [])
+        self.assertEqual(ai.typesafe_answers(self.ASKED, unsure["answers"], {}), ([], []))
         _, damaged = judged(c1={"type": "noul", "noul": "high"}, c2={"type": "score", "probabilities": {}}, c2_answerable=0.9, c4="B", c4_answerable=0.9)
-        self.assertEqual(ai.typesafe_answers(self.ASKED, damaged["answers"], {}), [])
+        self.assertEqual(ai.typesafe_answers(self.ASKED, damaged["answers"], {}), ([], []))
 
     def test_scoring_is_one_request_with_the_material_and_every_question(self):
         fake = FakeClaude(judged(c1=0.9))

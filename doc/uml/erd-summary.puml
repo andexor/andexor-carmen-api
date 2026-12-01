@@ -17,6 +17,7 @@ entity ai_run
 entity ai_run_answer
 entity ai_run_fact
 entity ai_run_service
+entity ai_run_unknown
 entity app_user
 entity company
 entity company_service
@@ -56,6 +57,8 @@ ai_run_answer }o--|| ai_run
 ai_run_fact }o--|| ai_run
 ai_run_service }o--|| service
 ai_run_service }o--|| ai_run
+ai_run_unknown }o--|| rubric_criterion
+ai_run_unknown }o--|| ai_run
 company }o--o| app_user
 company }o--o| import_batch
 company_service }o--|| service

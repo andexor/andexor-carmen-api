@@ -148,6 +148,14 @@ class AiRunService(Row):
     confidence: int | None
 
 
+class AiRunUnknown(Row):
+    """One row of the table ai_run_unknown."""
+
+    ai_run_id: str
+    criterion_id: str
+    note: str
+
+
 class AppUser(Row):
     """One row of the table app_user."""
 

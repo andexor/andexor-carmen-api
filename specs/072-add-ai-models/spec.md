@@ -86,7 +86,7 @@ Claude Opus 5.5 was not tried, because of its price. Llama 3.3 70B is kept for r
 ### Failures
 
 - **FR-007**: Claude research with no web search that gave results fails before the facts request. The API answers 200 for a failed search; the error is a block in the reply. When some searches worked, the failed ones are logged.
-- **FR-015**: Claude calls web search directly (`allowed_callers` `["direct"]`), without dynamic filtering, and the research prompt says how many searches it may make (`ai.research.max_searches`). The API's `max_uses` stays as the limit that holds.
+- **FR-015**: Claude calls web search directly (`allowed_callers` `["direct"]`), without dynamic filtering, and the research prompt says how many searches it may make (`ai.research.max_searches`). The API's `max_uses` stays as the limit that holds. Direct search is the default for every model that can search (Ed, 2026-12-01). Today only the Claude adapter searches; the others read pages that Carmen fetches. An adapter that gets web search later calls it directly too.
 - **FR-008**: A research run with no usable fact fails. A scoring run fails when the model gave answers and none of them can be used. A scoring run with no answer at all does not fail: the prompt tells a model to leave out what the material does not support, and Jev may leave every question unsettled (feature 012).
 - **FR-009**: One run takes at most `ai.run.timeout_seconds` (300; from 30 to 600). All runs of one proposals job share 720 seconds, of the 900 that a queue delivery has, and no model is tried with less than 60 left. The job then sends its email with the failure, as before.
 - **FR-010**: A Workers AI answer that was cut off at the token limit is asked for once more with twice the limit; the tokens of both are counted. The second limit never passes what the context window leaves beside the prompt, and there is no second try when that is no more than the first. A run that is still cut off fails. A Workers AI time-out (code 3046) says so in the run's error.
@@ -100,6 +100,15 @@ This changes `specs/025-service-proposals/spec.md` (Ed, 2026-12-01).
 - **FR-014**: Every enabled model with `can_score` may score, whether it also researches or not. The models that only score come first: now Jev. Among them, and among the others, the default comes first, then the catalog order. So a job now scores with Jev before it tries the default scoring model, Claude Sonnet.
 
 For research the order is as before: the default, then the catalog order.
+
+### A NO on weak evidence
+
+Ed's decision of 2026-12-01. It changes `specs/012-ai-adapter-typesafe/spec.md`.
+
+- **FR-016**: A NO from Jev to a yes-or-no question is kept only when the companion question reaches 0.7, the threshold that a rating or a choice already needs. Otherwise, also when no companion was returned, the question is unknown: no answer, no points, no Need from it. A YES on weak evidence is kept and marked, as before.
+- **FR-017**: Such a question is stored in `ai_run_unknown` (migration 0040) with the note "Jev scored NO (0.90) on weak evidence (enough information to answer: 0.35), so this is left unknown." The run's details and the comparison show it with no value and the note as its rationale, and the run's timeline entry says how many there are. Applying a run, the scores, and the model statistics do not read the table. It is written in the same batch as the run's answers, under the same condition, so a run that was ended while it worked stores no note either.
+- A language model marks no evidence, so FR-016 does not reach it. Its prompt tells it to leave out what the material does not support.
+- On the six reports of the comparison below, 26 of Jev's 27 NO answers were marked weak. With this rule they are unknown, so research of that kind will seldom show a need.
 
 ### How this breaks
 
@@ -181,14 +190,13 @@ All three scored the same six research reports on the preview, three with detail
 
 - Where two of the models both answered a question, they never differed (31, 34, and 40 shared answers).
 - Jev left more questions unsettled. On two reports with detail, a weak NO that only Clef and Clef-flash gave raised Need to 100.
-- **The weak-evidence NO is not a fault of Clef.** Jev does it too: on a report with no fact it gave 8 NO answers, each marked weak, and Need was 100. It follows from the rule of feature 012, which keeps a yes-or-no answer however little evidence it rests on. This feature does not change that rule. An earlier version of this spec laid it to the Clef models alone, from runs in which Jev was not tried.
+- **The weak-evidence NO is not a fault of Clef.** Jev does it too: on a report with no fact it gave 8 NO answers, each marked weak, and Need was 100. It followed from the rule of feature 012, which kept a yes-or-no answer however little evidence it rested on. FR-016 changes that rule. An earlier version of this spec laid it to the Clef models alone, from runs in which Jev was not tried.
 - Ed saw these results on 2026-12-01 and decided to remove both Clef models.
 
 ### Out of Scope
 
 - A ranking of the models by cost and weight. Ed reviews a ranking first.
 - A price for web searches as a column of its own.
-- The rule for a yes-or-no answer that rests on weak evidence. It is Ed's decision, because it changes what Jev's answers mean.
 
 ## Success Criteria
 

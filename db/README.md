@@ -86,6 +86,7 @@ company ─┬─ contact
          ├─ company_service ── service (Need score per service)
          ├─ ai_run ─┬─ ai_run_fact     (RESEARCH: proposed facts)
          │          ├─ ai_run_answer   (SCORING: the run's answers)
+         │          ├─ ai_run_unknown  (SCORING: questions left unknown, with a note)
          │          └─ ai_run_service  (SCORING: the run's Need per service)
          ├─ deal ── deal_service ── service
          ├─ agreement ─┬─ agreement (parent: SOW under MSA)
@@ -123,7 +124,7 @@ An unanswered criterion has no row. The scoring formulas are in master PRD secti
 ## Research and scoring runs
 
 - `ai_run.kind = 'RESEARCH'` writes `dossier` and rows in `ai_run_fact` with `decision = 'PROPOSED'`. Accepting a fact copies it, including its `notes`, into `enrichment_fact` with `source = 'AI'` and the run's id, and sets `decision = 'ACCEPTED'`.
-- `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read the company's accepted facts.
+- `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read the company's accepted facts. A question that the run left unknown for a reason a person should see (Jev said NO on weak evidence) is a row of `ai_run_unknown` with a note. It has no value, counts in no score, and is not applied.
 - Applying a scoring run replaces the company's `rubric_answer` rows with the run's answers (`source = 'AI'`, `ai_run_id` set), recomputes `company_service` and the scores on `company`, and stamps `ai_run.applied_at`.
 - Runs are never updated after they finish, except for `user_rating`, `user_note`, `applied_at`, and fact decisions. That is what makes them comparable.
 - `ai_run.model_id_used` copies `ai_model.model_id` at run time, so changing a model row later does not rewrite history.

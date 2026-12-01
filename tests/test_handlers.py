@@ -680,6 +680,33 @@ class Handlers(unittest.TestCase):
                 self.assertTrue(asyncio.run(runs.process_run(env, run)))
             self.assertEqual(self.said(run), said)
 
+    def test_a_question_left_unknown_is_shown_with_its_note_and_is_no_answer(self):
+        asked: list[str] = []
+
+        class WeakNo:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                asked.extend(row["id"] for row in criteria if row["answer_type"] == "YES_NO")
+                return {"answers": [{"criterion_id": asked[0], "value": "YES"}], "unknown": [{"criterion_id": asked[1], "note": "weak"}]}
+
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": WeakNo()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.get("SELECT criterion_id FROM ai_run_answer WHERE ai_run_id = 'r1'"), [asked[0]])
+        self.assertIn("1 left unknown after a NO on weak evidence", self.entries()[-1])
+        status, shown = self.call(runs.get_run, run_id="r1")
+        self.assertEqual(status, 200)
+        self.assertEqual({row["criterion_id"]: (row["value"], row["rationale"]) for row in shown["answers"]}, {asked[0]: ("YES", None), asked[1]: (None, "weak")})
+        status, compared = self.call(runs.compare_runs, company_id="c1", run_ids="r1")
+        own = {row["criterion_id"]: row["runs"]["r1"] for row in compared["items"]}
+        self.assertEqual((status, own[asked[1]]["value"], own[asked[1]]["rationale"]), (200, None, "weak"))
+        # Applying the run makes no answer of it.
+        self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
+        self.assertEqual(self.get("SELECT criterion_id FROM rubric_answer WHERE company_id = 'c1'"), [asked[0]])
+
+    def test_only_a_model_of_the_adapter_that_searches_directly_has_web_search(self):
+        self.assertEqual(self.get("SELECT DISTINCT provider FROM ai_model WHERE web_search = 1"), ["CLAUDE"])
+        self.assertEqual(api.ai.claude_search_body("any-claude-model", "p", 5)["tools"][0]["allowed_callers"], ["direct"])
+
     def test_a_model_that_does_not_finish_in_time_fails_the_run(self):
         class Slow:
             async def research(self, env: Any, model: Any, company: Any) -> Any:

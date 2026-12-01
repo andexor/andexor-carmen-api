@@ -580,12 +580,12 @@ NO_AT = 0.3  # and NO at or below this
 # kept only when the companion says yes strongly enough. Otherwise the criterion is left unknown,
 # which lowers confidence and never lowers a score.
 #
-# A YES_NO question has a companion too, for another reason. Its own probability says how sure Jev
-# is of yes or no, and that already decides whether it is kept. But Jev can be sure on thin
-# material. The companion says whether the material held the evidence, so it is written into the
-# answer's rationale, and an answer whose companion is low is marked "weak evidence" there. It does
-# not remove a YES_NO answer.
-ANSWERABLE_AT = 0.7  # a rating or a choice is kept when its companion question reaches this
+# A YES_NO question has a companion too. Its own probability says how sure Jev is of yes or no, but
+# Jev can be sure on thin material, and the companion says whether the material held the evidence.
+# A NO counts as a need, and missing evidence shows none: a NO is kept only when the companion says
+# yes strongly enough, and is otherwise left unknown with a note. A YES is kept either way, and is
+# marked "weak evidence" in its rationale when the companion is low.
+ANSWERABLE_AT = 0.7  # a rating, a choice, or a NO is kept when its companion question reaches this
 ANSWERABLE = "Is there enough information here to answer this question: {prompt}"
 # A rating is 0 to 5. Each level is worded so that it makes sense read by itself.
 RATING_LEVELS = [
@@ -650,11 +650,13 @@ def _chance(value: object) -> float | None:
     return float(value)
 
 
-def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> list[Row]:
-    """The answers to store, from the model's judgments and, for a NUMBER criterion, from the facts.
-    A criterion that is not settled is left out and counts as unknown."""
+def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[list[Row], list[Row]]:
+    """(the answers to store, from the model's judgments and, for a NUMBER criterion, from the facts;
+    the criteria left unknown for a reason that is noted). A criterion that is not settled is left out
+    and counts as unknown. A NO on weak evidence counts as unknown too, and is noted."""
     facts: dict[str, str] = {**parts.get("company", {}), **parts.get("facts", {})}
     answers: list[Row] = []
+    unknown: list[Row] = []
 
     def keep(criterion: Row, value: str, probability: float | None, rationale: str | None = None) -> None:
         answers.append({"criterion_id": criterion["id"], "value": value, "probability": probability, "rationale": rationale})
@@ -678,12 +680,17 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> list[Row]
         else:
             evidence = f" Enough information to answer: {answerable:.2f}{' (weak evidence)' if answerable < ANSWERABLE_AT else ''}."
         if kind == "YES_NO":
-            # Kept or not by its own probability. The companion only marks the evidence.
+            # Settled or not by its own probability. The companion marks a YES, and decides whether a NO is kept.
             yes = _chance(reply.get("noul"))
             if yes is not None and yes >= YES_AT:
                 keep(criterion, "YES", yes, f"Jev: yes {yes:.2f}.{evidence}")
             elif yes is not None and yes <= NO_AT:
-                keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}")
+                if answerable is not None and answerable >= ANSWERABLE_AT:
+                    keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}")
+                else:
+                    how = "Jev did not say whether there was enough information" if answerable is None else f"enough information to answer: {answerable:.2f}"
+                    note = f"Jev scored NO ({1 - yes:.2f}) on weak evidence ({how}), so this is left unknown."
+                    unknown.append({"criterion_id": criterion["id"], "note": note})
             continue
         # A rating or a choice. Its companion question decides whether the pick is kept: below
         # ANSWERABLE_AT the material does not settle it, and the criterion is left unknown.
@@ -694,7 +701,7 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> list[Row]
         ranked = {str(name): _chance(chance) or 0.0 for name, chance in cast(dict[Any, Any], chances).items()}
         top = max(ranked, key=lambda name: ranked[name])
         keep(criterion, top, ranked[top], f"Jev: {'level ' if kind == 'RATING' else ''}{top} at {ranked[top]:.2f}.{evidence}")
-    return answers
+    return answers, unknown
 
 
 JUDGMENTS_PER_LINE = 16  # a log line is cut at 8,000 characters, so a long reply takes several lines
@@ -756,7 +763,8 @@ class TypeSafe:
             tokens = {"input_tokens": _count(usage.get("input_tokens")) or 0, "output_tokens": _count(usage.get("output_tokens")) or 0}
             # The reply names the version that answered. It is the pinned one: see specs/027-pin-jev-version/spec.md.
             tokens["model_id_used"] = _text(reply.get("model"), 200)
-        return {"answers": typesafe_answers(criteria, judged, parts), **tokens}
+        answers, unknown = typesafe_answers(criteria, judged, parts)
+        return {"answers": answers, "unknown": unknown, **tokens}
 
 
 # The providers that can run. A model of any other provider cannot start a run.
