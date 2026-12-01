@@ -22,7 +22,7 @@ import contract
 import models
 from contract import Items, Page, takes
 from core import (
-    LATEST_FACTS,
+    LATEST_FACTS, OWN_FACTS,
     MOVED,
     NOW,
     RUBRIC_FROM,
@@ -56,12 +56,12 @@ from scoring import Row, fact_answer, from_fact, measured, points, score, in_use
 # What a run said about each question, for a person to read: its answers, and the questions it left unknown with a
 # note, which have no value. Applying a run and the statistics read ai_run_answer alone.
 RUN_ANSWERS = (
-    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale, basis, NULL AS reason, NULL AS leaning,"
+    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale, basis, research_value, NULL AS reason, NULL AS leaning,"
     " NULL AS leaning_probability, evidence, evidence_needed, question FROM ai_run_answer"
-    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note, NULL, reason, leaning, leaning_probability, evidence,"
+    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note, NULL, NULL, reason, leaning, leaning_probability, evidence,"
     " evidence_needed, question FROM ai_run_unknown)"
 )
-DETAIL_COLUMNS = ("basis", "reason", "leaning", "leaning_probability", "evidence", "evidence_needed", "question")
+DETAIL_COLUMNS = ("basis", "research_value", "reason", "leaning", "leaning_probability", "evidence", "evidence_needed", "question")
 
 
 BASIS_WORDS = (("STRONG", "on strong evidence"), ("WEAK", "on weak evidence"), ("FACT", "from facts"), ("NOT_RATED", "with evidence not rated"))
@@ -266,12 +266,13 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
 CHECKER_FACTS = frozenset({"uptime_percent"})  # written by the uptime checker; a model's word for them is not used
 
 
-def facts_for_measuring(stored: list[Row], of_run: list[Row]) -> dict[str, str]:
-    """The facts a measured question is answered from: the company's stored facts, with the facts of
-    the research run that is being scored laid over them. A fact that only the checker measures is
-    taken from the stored facts alone, whatever a research run proposes for it."""
-    found = [fact for fact in of_run if fact["key"] not in CHECKER_FACTS]
-    return {fact["key"]: fact["value"] for fact in [*stored, *found]}
+def facts_for_measuring(stored: list[Row], of_run: list[Row], own: list[Row] | None = None) -> dict[str, str]:
+    """The facts that code answers a question from: the company's stored facts, with the facts of
+    the research run that is being scored laid over them, and over those the facts that a person
+    entered (own). A fact that only the checker measures is taken from the stored facts alone,
+    whatever a research run proposes for it."""
+    over = [fact for fact in [*of_run, *(own or [])] if fact["key"] not in CHECKER_FACTS]
+    return {fact["key"]: fact["value"] for fact in [*stored, *over]}
 
 
 def research_words(source: Row | None) -> str:
@@ -300,6 +301,7 @@ def what_carmen_knows(criterion: Row, research: str, facts: list[Row]) -> str:
 async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
     database = env.DB
     company = await database.prepare("SELECT * FROM company WHERE id = ?").bind(run["company_id"]).first()
+    own_facts: list[Row] = []
     if run["input_run_id"]:
         # The dossier of one research run and all of its facts, accepted or not.
         sql = (
@@ -313,7 +315,9 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         # A measured question is answered from a stored fact that no research run holds (uptime_percent
         # is written by the checker), so the company's own facts are read as well.
         stored = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
-        known = facts_for_measuring(stored["results"], facts["results"])
+        entered = await database.prepare(OWN_FACTS).bind(run["company_id"]).all()
+        own_facts = entered["results"]
+        known = facts_for_measuring(stored["results"], facts["results"], own_facts)
         of_run = [fact for fact in facts["results"] if fact["key"] not in CHECKER_FACTS]
     else:
         # The company's latest fact for each key.
@@ -330,13 +334,18 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     # reads text cannot measure. With no such fact it stays unknown.
     # So is a judged question whose fact states the answer. A key that the research gives two values for states none.
     disputed = {fact["key"] for fact in of_run if len({other["value"] for other in of_run if other["key"] == fact["key"]}) > 1}
-    usable = {key: value for key, value in known.items() if key not in disputed}
+    owned = {fact["key"] for fact in own_facts if fact["key"] not in CHECKER_FACTS}
+    usable = {key: value for key, value in known.items() if key not in disputed - owned}
     told = [answer for answer in (fact_answer(criterion, usable, key_types) for criterion in in_use) if answer]
     found = {answer["criterion_id"] for answer in told}
     from_run = {fact["key"] for fact in of_run}
     keyed = {criterion["id"]: criterion.get("enrichment_key") for criterion in in_use}
     for answer in told:
-        origin = f"It is from the research that was scored. {research}" if keyed[answer["criterion_id"]] in from_run else "It is from the company's stored facts."
+        key = keyed[answer["criterion_id"]]
+        if key in owned:
+            origin = "It is a fact that a person entered."
+        else:
+            origin = f"It is from the research that was scored. {research}" if key in from_run else "It is from the company's stored facts."
         answer["rationale"] = f"{answer['rationale']} {origin}"
     asked = [criterion for criterion in in_use if not measured(criterion) and criterion["id"] not in found]
     output: Row = {"answers": []}
@@ -359,6 +368,18 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     for answer in answers:
         own = {"basis": "FACT"} if measured(by_id[answer["criterion_id"]]) or answer["criterion_id"] in found else marks.get(answer["criterion_id"], {"basis": "NOT_RATED"})
         answer.update(own, question=ai.question_text(by_id[answer["criterion_id"]]))
+    # Where a person's fact answered and the research says otherwise, the answer keeps what the research said.
+    differ: list[str] = []
+    for answer in answers:
+        key = str(by_id[answer["criterion_id"]].get("enrichment_key") or "")
+        if answer["basis"] != "FACT" or key not in owned:
+            continue
+        mine = str(known[key])
+        other = ", ".join(sorted({str(fact["value"]) for fact in of_run if fact["key"] == key and str(fact["value"]).upper() != mine.upper()}))
+        if other:
+            answer["research_value"] = other[:2000]
+            answer["rationale"] = f'{answer["rationale"]} The research that was scored says "{other[:200]}", which differs.'
+            differ.append(f"{by_id[answer['criterion_id']]['prompt']} (the entered fact {mine[:100]}, the research {other[:100]})")
     # A finding that rests on little carries what Carmen knows about it, which the model that judged it does not.
     for answer in answers:
         if answer.get("basis") == "WEAK":
@@ -383,6 +404,8 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     noted = f" ({used})" if used else ""
     if unknown:
         noted += f"; {len(unknown)} left unknown, each with a note on the run ({reasons.count('WEAK_EVIDENCE')} weak evidence, {reasons.count('NOT_SURE')} not sure)"
+    if differ:
+        noted += f"; the research differs from a fact that a person entered for {len(differ)}: {'; '.join(differ)}"
     said = (
         f"{len(answers)} answers{noted}; Fit {scores['fit_score']}, Need {scores['need_score']},"
         f" recommendation {scores['recommendation']}. Nothing was applied"

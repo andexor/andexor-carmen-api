@@ -1362,7 +1362,8 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
         # The record of the old values is written first, in the same transaction as the edit.
         statements = [
             *await audit(request, f"the fact {current['key']}", current["company_id"], current, changed, guard=("enrichment_fact", fact_id)),
-            update(db(request), "enrichment_fact", changed, fact_id, stamp=False),
+            # A value that a person changes is theirs from then on (specs/072-add-ai-models/spec.md).
+            update(db(request), "enrichment_fact", {**changed, "source": "MANUAL"} if {"key", "value"} & changed.keys() else changed, fact_id, stamp=False),
         ]
         results = await db(request).batch(statements)
         row = results[-1]["results"][0]

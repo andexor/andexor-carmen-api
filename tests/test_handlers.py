@@ -698,7 +698,7 @@ class Handlers(unittest.TestCase):
         self.assertEqual({row["criterion_id"]: row["value"] for row in shown["answers"]}, {asked[0]: "YES", asked[1]: None})
         left = next(row for row in shown["answers"] if row["value"] is None)
         self.assertEqual(left["rationale"], "weak No research report was scored, only the company's own facts.")
-        self.assertEqual([left[column] for column in runs.DETAIL_COLUMNS], [None, "WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
+        self.assertEqual([left[column] for column in runs.DETAIL_COLUMNS], [None, None, "WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
         self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [0, 0, 0, 1, 1, 0])
         status, compared = self.call(runs.compare_runs, company_id="c1", run_ids="r1")
         own = {row["criterion_id"]: row["runs"]["r1"] for row in compared["items"]}
@@ -740,6 +740,8 @@ class Handlers(unittest.TestCase):
         for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("current_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"))):
             self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES (?, 'r0', ?, ?)", f"fact{number}", key, value)
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'mobile_friendly', 'NO', 'MANUAL')")
+        # What a person entered beats what the research says.
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f2', 'c1', 'has_website', 'NO', 'MANUAL')")
         env = self.queued("r1", "SCORING", "CLAUDE")
         self.put("UPDATE ai_run SET input_run_id = 'r0' WHERE id = 'r1'")
         with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Notes()}):
@@ -748,13 +750,27 @@ class Handlers(unittest.TestCase):
             "SELECT c.enrichment_key, a.value, a.basis, a.rationale FROM ai_run_answer a JOIN rubric_criterion c ON c.id = a.criterion_id WHERE a.ai_run_id = 'r1'"
         ).fetchall()
         got = {row[0]: (row[1], row[2]) for row in rows}
-        self.assertEqual(got, {"has_website": ("YES", "FACT"), "core_web_vitals_mobile": ("NO", "FACT"), "current_provider": ("AGENCY", "FACT"), "mobile_friendly": ("NO", "FACT")})
+        self.assertEqual(got, {"has_website": ("NO", "FACT"), "core_web_vitals_mobile": ("NO", "FACT"), "current_provider": ("AGENCY", "FACT"), "mobile_friendly": ("NO", "FACT")})
         said = {row[0]: row[3] for row in rows}
-        self.assertIn("from the research that was scored. The research was by", said["has_website"])
-        self.assertTrue(said["mobile_friendly"].endswith("It is from the company's stored facts."))
+        self.assertTrue(said["has_website"].endswith('It is a fact that a person entered. The research that was scored says "YES", which differs.'))
+        # Where the two differ is stored, shown on the run, and said in the timeline; nowhere else.
+        shown = self.call(runs.get_run, run_id="r1")[1]["answers"]
+        self.assertEqual([row["research_value"] for row in shown if row["research_value"]], ["YES"])
+        self.assertIn("the research differs from a fact that a person entered for 1:", self.entries()[-1])
+        self.assertIn("(the entered fact NO, the research YES)", self.entries()[-1])
+        self.assertIn("from the research that was scored. The research was by", said["core_web_vitals_mobile"])
+        self.assertTrue(said["mobile_friendly"].endswith("It is a fact that a person entered."))
         # A fact that is no answer, and a key the research gives two values for, are left to the model.
         self.assertEqual({"employee_count", "https"} - set(asked), set())
         self.assertEqual(set(got) & set(asked), set())
+
+    def test_a_fact_whose_value_a_person_changes_becomes_theirs(self):
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f9', 'c1', 'https', 'YES', 'AI')")
+        source = "SELECT source FROM enrichment_fact WHERE id = 'f9'"
+        self.assertEqual(self.call(api.update_fact, fact_id="f9", body={"notes": "seen"})[0], 200)
+        self.assertEqual(self.get(source), ["AI"])
+        self.assertEqual(self.call(api.update_fact, fact_id="f9", body={"value": "no"})[0], 200)
+        self.assertEqual(self.get(source), ["MANUAL"])
 
     def test_what_carmen_knows_names_the_research_and_a_tied_fact(self):
         searched = runs.research_words({"label": "Claude", "web_search": 1, "search_count": 1})

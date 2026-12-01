@@ -164,6 +164,7 @@ class RunAnswer(Row):
     probability: float | None
     rationale: str | None
     basis: str | None = Field(None, description="A code of the SRT domain ANSWER_BASIS, for an answer")
+    research_value: str | None = Field(None, description="What the scored research said, when a fact that a person entered answered instead and the two differ")
     reason: str | None = Field(None, description="A code of the SRT domain UNKNOWN_REASON, for a question left unknown")
     leaning: str | None = None
     leaning_probability: float | None = None
@@ -191,6 +192,7 @@ class CompareAnswer(Row):
     probability: float | None
     rationale: str | None
     basis: str | None = Field(None, description="A code of the SRT domain ANSWER_BASIS, for an answer")
+    research_value: str | None = Field(None, description="What the scored research said, when a fact that a person entered answered instead and the two differ")
     reason: str | None = Field(None, description="A code of the SRT domain UNKNOWN_REASON, for a question left unknown")
     leaning: str | None = None
     leaning_probability: float | None = None

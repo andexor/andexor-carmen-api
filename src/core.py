@@ -554,6 +554,9 @@ LATEST_FACTS = (
     f" {NEWEST_FACT}) AS place FROM enrichment_fact WHERE company_id = ?) WHERE place = 1 ORDER BY key"
 )
 
+# The latest fact for each key among those a person entered, or changed by hand.
+OWN_FACTS = LATEST_FACTS.replace("company_id = ?", "company_id = ? AND source = 'MANUAL'")
+
 
 def log_change(request: Request, change: str, company_id: str | None, detail: Values | None = None) -> None:
     """Write a change to the Worker log. Called before the change, and its timeline entry, are sent to the database.

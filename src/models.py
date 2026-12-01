@@ -130,6 +130,7 @@ class AiRunAnswer(Row):
     evidence: float | None
     evidence_needed: float | None
     question: str | None
+    research_value: str | None
 
 
 class AiRunFact(Row):

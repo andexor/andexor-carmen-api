@@ -24,6 +24,7 @@ entity ai_run_answer {
     evidence : REAL
     evidence_needed : REAL
     question : TEXT
+    research_value : TEXT
 }
 
 entity rubric_criterion {
