@@ -82,7 +82,7 @@ RUN_SELECT = (
     f"SELECT{RUN_COUNT_COLUMNS} r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
     " r.input_run_id, r.status, r.fit_score, r.need_score, r.confidence, r.recommendation, r.input_tokens,"
     " r.output_tokens, r.search_count, r.duration_ms, r.model_ms, r.user_rating, r.user_note, r.applied_at,"
-    " r.requested_by, r.error, r.created_at, r.started_at, r.finished_at"
+    " r.requested_by, r.by_proposals, r.error, r.created_at, r.started_at, r.finished_at"
     " FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
 )
 

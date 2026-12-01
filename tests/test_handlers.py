@@ -811,6 +811,25 @@ class Handlers(unittest.TestCase):
         self.assertEqual(self.call(api.update_fact, fact_id="f9", body={"value": "no"})[0], 200)
         self.assertEqual(self.get(source), ["MANUAL"])
 
+    def test_a_proposals_job_uses_again_only_the_runs_that_a_proposals_job_made(self):
+        stub = self.get("SELECT id FROM ai_model WHERE provider = 'STUB' LIMIT 1")[0]
+        # A comparison that was asked for a moment ago, with no requester, as a service token leaves it.
+        done = "INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, input_run_id, finished_at) VALUES (?, 'c1', ?, ?, 'SUCCEEDED', ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+        self.put(done, "asked-r", "RESEARCH", stub, None)
+        self.put(done, "asked-s", "SCORING", stub, "asked-r")
+        env = type("Env", (), {"DB": self.database})()
+        settings = {"proposal.reuse_minutes": "60"}
+
+        problem, first = asyncio.run(proposals.fresh_scores(env, "a1", "c1", settings, stub=True))
+        self.assertIsNone(problem)
+        made = {run["id"] for run in first}
+        self.assertEqual(made & {"asked-r", "asked-s"}, set())
+        self.assertEqual([(run["kind"], run["by_proposals"], run.get("reused")) for run in first], [("RESEARCH", 1, None), ("SCORING", 1, None)])
+        self.assertEqual(self.get("SELECT applied_at FROM ai_run WHERE id = 'asked-s'"), [None])
+        # A second delivery uses the job's own runs, and pays for none.
+        _, second = asyncio.run(proposals.fresh_scores(env, "a1", "c1", settings, stub=True))
+        self.assertEqual(({run["id"] for run in second}, [run["reused"] for run in second]), (made, [True, True]))
+
     def test_what_carmen_knows_names_the_research_and_a_tied_fact(self):
         searched = runs.research_words({"label": "Claude", "web_search": 1, "search_count": 1})
         self.assertEqual(searched, "The research was by Claude, with 1 web search.")

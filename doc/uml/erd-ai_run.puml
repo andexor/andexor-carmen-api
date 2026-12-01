@@ -39,6 +39,7 @@ entity ai_run {
   * created_at : TEXT
     started_at : TEXT
     finished_at : TEXT
+  * by_proposals : INTEGER
 }
 
 entity ai_run_answer {

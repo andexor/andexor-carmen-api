@@ -213,6 +213,7 @@ app = Api(
                 "**The preview works as production does:** research, scoring, and the proposals job use real models, which cost money, and every email is"
                 " real. A preview email comes from `Carmen PREV`, and its subject starts with `PREV: `. To pay nothing for a run, name the stub model"
                 " when you start it.\n\n"
+                "**Comparing models never changes a later proposal:** a proposals job uses again only runs that a proposals job made.\\n\\n"
                 "| To | Use | Cost and email |\n| --- | --- | --- |\n"
                 "| Run the proposals job again without waiting | `fresh=true` on the proposals call | New paid research and scoring, one real email |\n"
                 "| Send today's digest now | `digest_now=true` on the scheduler call | One real email, and whatever else the hourly run does |\n"
