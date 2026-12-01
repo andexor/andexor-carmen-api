@@ -237,7 +237,9 @@ def claude_search_body(model_id: str, prompt: str, max_searches: int) -> Row:
         "model": model_id,
         "max_tokens": CLAUDE_MAX_TOKENS,
         "messages": [{"role": "user", "content": prompt}],
-        "tools": [{"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": max_searches}],
+        # "direct": Claude calls the search itself, with no code of its own in between (dynamic filtering). In real runs
+        # that code met the search limit and lost every result, and no error block said so (specs/072-add-ai-models/spec.md).
+        "tools": [{"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": max_searches, "allowed_callers": ["direct"]}],
     }
 
 

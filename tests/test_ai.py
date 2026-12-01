@@ -238,7 +238,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_the_search_request_caps_searches_and_asks_for_no_fixed_shape(self):
         body = ai.claude_search_body("claude-sonnet-5-5", "prompt", 5)
         self.assertEqual(body["model"], "claude-sonnet-5-5")
-        self.assertEqual(body["tools"], [{"type": ai.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 5}])
+        self.assertEqual(body["tools"], [{"type": ai.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 5, "allowed_callers": ["direct"]}])
         self.assertNotIn("output_config", body)  # web search returns citations, which a fixed JSON shape refuses
 
     def test_the_json_request_has_a_schema_and_no_tools(self):
