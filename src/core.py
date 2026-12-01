@@ -207,7 +207,18 @@ class Api(FastAPI):
 app = Api(
     title=APP_NAME,
     version=APP_VERSION,
-    description="The Carmen API. Every path but the health check is behind Cloudflare Access, and each needs an action that the caller's role allows.",
+    description=(
+                "The Carmen API. Every path but the health check is behind Cloudflare Access, and each needs an action that the caller's role allows."
+                "\n\n## Testing without surprises\n\n"
+                "**The preview works as production does:** research, scoring, and the proposals job use real models, which cost money, and every email is"
+                " real. A preview email comes from `Carmen PREV`, and its subject starts with `PREV: `. To pay nothing for a run, name the stub model"
+                " when you start it.\n\n"
+                "| To | Use | Cost and email |\n| --- | --- | --- |\n"
+                "| Run the proposals job again without waiting | `fresh=true` on the proposals call | New paid research and scoring, one real email |\n"
+                "| Send today's digest now | `digest_now=true` on the scheduler call | One real email, and whatever else the hourly run does |\n"
+                "| Run as the pipeline's smoke test does (preview only) | `pipeline_test` when an agreement is created, `pipeline=true` on the scheduler call"
+                " | No paid model and no email for the marked agreements |"
+            ),
     dependencies=[Depends(authorize)],
     openapi_url=OPENAPI_PATH,
     docs_url=DOCS_PATH,
@@ -556,6 +567,11 @@ LATEST_FACTS = (
 
 # The latest fact for each key among those a person entered, or changed by hand.
 OWN_FACTS = LATEST_FACTS.replace("company_id = ?", "company_id = ? AND source = 'MANUAL'")
+
+def pipeline_allowed(env: Any) -> bool:
+    """True where a call may say that it is the pipeline's own, which skips paid models and real email
+    for what it creates and does. The preview alone (specs/074-prev-like-prod/spec.md)."""
+    return env_var(env, "PIPELINE_MARK") == "ALLOW"
 
 
 def log_change(request: Request, change: str, company_id: str | None, detail: Values | None = None) -> None:

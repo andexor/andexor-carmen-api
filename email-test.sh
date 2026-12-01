@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins
-# Runs the scheduler on the preview now, with real email, on demand. Never touches production.
+# Runs the scheduler on the preview now, and sends today's digest at once. Never touches production.
 #
-# The preview normally sends nothing (EMAIL_PROVIDER is STUB), and neither does the pipeline's
-# smoke test (deploy-prev.sh). This script is the real test: it sends today's digest of the
-# preview's data, whatever the day and also when there is nothing to report, and an alert for each agreement that is due one, to the setting digest.recipient
-# of the preview database. Run it when a template or the sending has changed.
+# The preview sends real email by itself, as production does (specs/074-prev-like-prod/spec.md). This
+# script is for not waiting: it sends today's digest of the preview's data, whatever the day and also
+# when one was made today, and does the rest of the hourly run. An agreement that is due to end ends,
+# and the proposals job of a one-time one then pays for real models.
 #
 # Usage:
 #   ./email-test.sh
@@ -37,7 +37,7 @@ call() {
         exit 1
     fi
 }
-call -X POST "${BASE}/scheduler/run?email=true"
+call -X POST "${BASE}/scheduler/run?digest_now=true"
 echo "The run: $(cat "${BODY}")"
 call "${BASE}/notifications?limit=5"
 echo "The newest notifications:"

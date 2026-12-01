@@ -28,10 +28,12 @@ from core import (
     app,
     company_stage_move,
     db,
+    error,
     failed,
     job_request,
     logger,
     page,
+    pipeline_allowed,
 )
 from csv_import import IMPORT_STUCK_SETTING, stop_stuck_imports
 from outbox import notification, scheduler_log
@@ -60,7 +62,7 @@ ALERTS_DUE = (
     " JOIN company c ON c.id = a.company_id WHERE a.status = 'ACTIVE' AND a.end_date >= ?"
     f" AND {NOTICE_DATE} <= ? AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.kind = 'RENEWAL_ALERT'"
     f" AND n.agreement_id = a.id AND n.created_at >= date({NOTICE_DATE}, '-1 day') AND n.subject LIKE '%ends ' || a.end_date)"
-    " ORDER BY a.end_date, a.id LIMIT ?"
+    " AND (? = 0 OR a.pipeline_test = 1) ORDER BY a.end_date, a.id LIMIT ?"
 )
 
 
@@ -89,12 +91,13 @@ ALERT_WORDS = {
 }
 
 
-async def end_agreements(env: Any, date: str) -> dict[str, int]:
+async def end_agreements(env: Any, date: str, pipeline: bool = False) -> dict[str, int]:
     """An active agreement past its end date becomes what its renewal policy says: COMPLETED or EXPIRED.
-    Returns how many of each. A completed one gets its proposals job (specs/025-service-proposals/spec.md)."""
+    Returns how many of each. A completed one gets its proposals job (specs/025-service-proposals/spec.md).
+    A pipeline's run ends only the agreements that the pipeline created."""
     database = env.DB
-    sql = "SELECT * FROM agreement WHERE status = 'ACTIVE' AND end_date < ? AND renewal_policy IN ('ONE_TIME', 'APPROVAL') LIMIT ?"
-    found = await database.prepare(sql).bind(date, DIGEST_ROWS).all()
+    sql = "SELECT * FROM agreement WHERE status = 'ACTIVE' AND end_date < ? AND renewal_policy IN ('ONE_TIME', 'APPROVAL') AND (? = 0 OR pipeline_test = 1) LIMIT ?"
+    found = await database.prepare(sql).bind(date, 1 if pipeline else 0, DIGEST_ROWS).all()
     statements: list[Any] = []
     places: list[int] = []
     counts = {"COMPLETED": 0, "EXPIRED": 0}
@@ -134,10 +137,11 @@ async def end_agreements(env: Any, date: str) -> dict[str, int]:
     return counts
 
 
-async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_days: int, recipient: str) -> int:
+async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_days: int, recipient: str, pipeline: bool = False) -> int:
     """One alert and one task for each active agreement that has reached its notice date. An agreement
-    that renews automatically has no end date, so it gets none. Returns how many alerts this run made."""
-    found = await env.DB.prepare(ALERTS_DUE).bind(notice_days, date, notice_days, date, notice_days, DIGEST_ROWS).all()
+    that renews automatically has no end date, so it gets none. Returns how many alerts this run made.
+    The alert of an agreement that the pipeline created is stubbed, whoever makes it."""
+    found = await env.DB.prepare(ALERTS_DUE).bind(notice_days, date, notice_days, date, notice_days, 1 if pipeline else 0, DIGEST_ROWS).all()
     made = 0
     for agreement in found["results"]:
         title = str(agreement["title"] or agreement["type"])
@@ -166,7 +170,8 @@ async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_
             "EXISTS (SELECT 1 FROM agreement WHERE id = ? AND status = 'ACTIVE' AND end_date = ? AND renewal_policy IS ?)",
             (agreement["id"], agreement["end_date"], agreement["renewal_policy"]),
         )
-        if await notification(env, provider, "RENEWAL_ALERT", recipient, subject, body, agreement["id"], since, task, holds):
+        own = notify.PROVIDERS["STUB"] if agreement["pipeline_test"] else provider
+        if await notification(env, own, "RENEWAL_ALERT", recipient, subject, body, agreement["id"], since, task, holds):
             made += 1
     return made
 
@@ -208,14 +213,16 @@ async def daily_digest(
     return str(stored["status"]) if stored else "ALREADY_MADE"
 
 
-async def run_scheduler(env: Any, email: bool = False) -> Row:
+async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = False) -> Row:
     """One run of the scheduler. Never raises: a step that fails is logged and named in the answer,
     and the other steps still run.
 
-    email is for a person who wants to see the messages: this run sends real email whatever the
-    variable EMAIL_PROVIDER says, and makes the digest now. The Cron Trigger never sets it.
+    pipeline is the smoke test's run (specs/074-prev-like-prod/spec.md): it ends and alerts only the
+    agreements that the pipeline created, and makes no digest, so that nothing it records can make a
+    real message count as sent. digest_now is for a person who wants today's digest at once. The
+    Cron Trigger sets neither.
     """
-    provider = notify.PROVIDERS["CLOUDFLARE"] if email else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
+    provider = notify.provider(getattr(env, "EMAIL_PROVIDER", None))
     summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
@@ -232,7 +239,7 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
     recipient = settings.get("digest.recipient", "")
 
     try:
-        ended = await end_agreements(env, date)
+        ended = await end_agreements(env, date, pipeline)
         summary.update(completed=ended["COMPLETED"], expired=ended["EXPIRED"])
     except Exception as e:
         scheduler_log("failed", f"end_agreements: {type(e).__name__}: {e}")
@@ -270,12 +277,12 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
         summary["failed"].append("recipient")
         return summary
     try:
-        summary["alerts"] = await renewal_alerts(env, provider, date, notice_days, recipient)
+        summary["alerts"] = await renewal_alerts(env, provider, date, notice_days, recipient, pipeline)
     except Exception as e:
         scheduler_log("failed", f"renewal_alerts: {type(e).__name__}: {e}")
         summary["failed"].append("renewal_alerts")
     try:
-        summary["digest"] = await daily_digest(env, provider, settings, date, notice_days, recipient, email)
+        summary["digest"] = "SKIPPED" if pipeline else await daily_digest(env, provider, settings, date, notice_days, recipient, digest_now)
     except Exception as e:
         scheduler_log("failed", f"daily_digest: {type(e).__name__}: {e}")
         summary["failed"].append("daily_digest")
@@ -284,11 +291,25 @@ async def run_scheduler(env: Any, email: bool = False) -> Row:
 
 
 # For an administrator, and for the smoke test: the same run the Cron Trigger makes, now.
-# With email=true the run sends real email in any environment, and makes the digest now. The smoke test never sets it.
+PIPELINE_OPTION = (
+    "A testing option for the pipeline's smoke test, accepted in the preview only (400 elsewhere). The run ends and alerts only the"
+    " agreements that carry pipeline_test, so it pays no model and sends no email for them, and it makes no digest. Default false: the"
+    " run does what the hourly run does, with real email and, for a one-time agreement that ends, real paid models."
+)
+DIGEST_NOW_OPTION = (
+    "A testing option. Makes and sends today's digest now, whatever the day and the hour, even when one was made today. It sends a real"
+    " email. The rest of the run is the normal run. Default false. Not used with pipeline."
+)
+
+
 @app.post("/api/v1/scheduler/run", response_model=contract.SchedulerRun)
 @action(MANAGE)
-async def run_scheduler_now(request: Request, email: bool = False) -> JSONResponse:
-    return JSONResponse(await run_scheduler(request.scope["env"], email))
+async def run_scheduler_now(
+    request: Request, pipeline: bool = Query(False, description=PIPELINE_OPTION), digest_now: bool = Query(False, description=DIGEST_NOW_OPTION)
+) -> JSONResponse:
+    if pipeline and (digest_now or not pipeline_allowed(request.scope["env"])):
+        return error(request, 400)
+    return JSONResponse(await run_scheduler(request.scope["env"], pipeline, digest_now))
 
 
 @app.get("/api/v1/notifications", response_model=Page[models.Notification])

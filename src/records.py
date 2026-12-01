@@ -333,7 +333,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "service_id": ("service", "name"),
     "service_ids": ("service", "name"),
 }
-SWITCHES = frozenset({"is_primary", "offered", "active", "can_research", "can_score", "web_search"})
+SWITCHES = frozenset({"pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search"})
 
 
 def field_label(column: str) -> str:

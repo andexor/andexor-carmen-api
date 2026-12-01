@@ -360,7 +360,46 @@ class Handlers(unittest.TestCase):
     # ---- The scheduler ----
 
     def alerts(self, date: str) -> list[Any]:
-        return self.get(scheduler.ALERTS_DUE, 30, date, 30, date, 30, scheduler.DIGEST_ROWS)
+        return self.get(scheduler.ALERTS_DUE, 30, date, 30, date, 30, 0, scheduler.DIGEST_ROWS)
+
+    def test_the_pipelines_run_touches_only_its_own_agreements_and_blocks_no_real_message(self):
+        fields = "(id, company_id, type, title, status, renewal_policy, end_date, pipeline_test)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('mine', 'c1', 'SOW', 'Real', 'ACTIVE', 'ONE_TIME', '2026-11-01', 0), ('ci', 'c1', 'SOW', 'Piped', 'ACTIVE', 'ONE_TIME', '2026-11-01', 1)")
+        queued: list[Any] = []
+
+        async def queue(env: Any, agreement_id: str, fresh: bool = False) -> str:
+            queued.append(agreement_id)
+            return "QUEUED"
+
+        env = type("Env", (), {"DB": self.database, "EMAIL_PROVIDER": "CLOUDFLARE"})()
+        with unittest.mock.patch.object(scheduler, "queue_proposals", queue), unittest.mock.patch.object(scheduler, "daily_digest") as digest:
+            summary = asyncio.run(scheduler.run_scheduler(env, pipeline=True))
+        self.assertEqual((queued, summary["digest"], digest.called), (["ci"], "SKIPPED", False))
+        self.assertEqual(self.get("SELECT status FROM agreement WHERE id = 'mine'"), ["ACTIVE"])
+        # The hourly run then ends the real one.
+        with unittest.mock.patch.object(scheduler, "queue_proposals", queue):
+            asyncio.run(scheduler.end_agreements(env, "2026-11-29"))
+        self.assertEqual(queued, ["ci", "mine"])
+
+    def test_the_alert_of_a_pipeline_agreement_is_stubbed_and_any_other_is_sent(self):
+        fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months, renewal_notice_days, pipeline_test)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('mine', 'c1', 'MSA', 'Real', 'ACTIVE', 'APPROVAL', '2026-12-10', 12, 30, 0), ('ci', 'c1', 'MSA', 'Piped', 'ACTIVE', 'APPROVAL', '2026-12-10', 12, 30, 1)")
+
+        class Real:
+            status = "SENT"
+
+            async def send(self, env: Any, recipient: str, subject: str, body: str) -> str:
+                return "ref"
+
+        env = type("Env", (), {"DB": self.database})()
+        self.assertEqual(asyncio.run(scheduler.renewal_alerts(env, Real(), "2026-11-30", 30, "Ann <ann@test.example>")), 2)
+        rows = self.database.link.execute("SELECT agreement_id, status FROM notification WHERE kind = 'RENEWAL_ALERT'").fetchall()
+        self.assertEqual({row[0]: row[1] for row in rows}, {"mine": "SENT", "ci": "STUBBED"})
+
+    def test_only_the_preview_lets_a_call_say_that_it_is_the_pipelines(self):
+        body = {"company_id": "c1", "type": "MSA", "pipeline_test": True}
+        self.assertEqual(self.call(api.create_agreement, body=body)[0], 400)
+        self.assertEqual(self.get("SELECT COUNT(*) FROM agreement"), [0])
 
     def test_a_renewed_term_gets_its_own_alert_also_when_the_notice_is_longer_than_the_term(self):
         fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months, renewal_notice_days)"
