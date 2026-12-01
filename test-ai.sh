@@ -13,10 +13,10 @@
 # A test run changes nothing on its company: it is started with apply false.
 #
 # Usage:
-#   ./ai-test.sh models                 List the models on the preview: id, provider, enabled, runnable.
-#   ./ai-test.sh enable <model id>      Enable a model on the preview.
-#   ./ai-test.sh disable <model id>     Disable a model on the preview, so that nobody runs it by mistake.
-#   ./ai-test.sh run <model id> [website] [--research <model id>]
+#   ./test-ai.sh models                 List the models on the preview: id, provider, enabled, runnable.
+#   ./test-ai.sh enable <model id>      Enable a model on the preview.
+#   ./test-ai.sh disable <model id>     Disable a model on the preview, so that nobody runs it by mistake.
+#   ./test-ai.sh run <model id> [website] [--research <model id>]
 #                                       Research a company with the model, then score the dossier with
 #                                       the same model. Prints the dossier, the proposed facts, the
 #                                       scores, and what the run used. The test company stays on the

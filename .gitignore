@@ -64,7 +64,9 @@ python_modules/
 .venv-workers/
 
 # Test files
-test*.sh
+test-carmen-preview.sh
+test-carmen.sh
+test-email.sh
 
 # Downloaded tools, never committed (the PlantUML jar from install-plantuml.sh)
 .tools/
