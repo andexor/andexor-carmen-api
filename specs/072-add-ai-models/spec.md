@@ -81,7 +81,7 @@ Claude Opus 5.5 was not tried, because of its price. Llama 3.3 70B is kept for r
 - **FR-003**: `ai_model` has `input_microusd_per_mtok` and `output_microusd_per_mtok`: whole millionths of a US dollar for one million tokens. NULL is not known, 0 is free. The database refuses a negative price. The API also refuses one above 1,000,000,000 ($1,000) with 400.
 - **FR-004**: When an edit changes a model's provider or model id, a price that the same edit does not give is emptied, so no price is shown for another model.
 - **FR-005**: The decision adapter and the context sizes of the removed models are removed. The code `WORKERS_AI_DECISION` stays, inactive, because a retired row on the preview names it. The TypeSafe judgments are still logged several to a line, because a log line is cut at 8,000 characters.
-- **FR-006**: DeepSeek V4.1 Flash keeps its context size (1,048,576 tokens). The proposals job picks the same models as before: Sonnet, gpt-oss-120b, GLM-5.3.
+- **FR-006**: DeepSeek V4.1 Flash keeps its context size (1,048,576 tokens).
 
 ### Failures
 
@@ -90,6 +90,15 @@ Claude Opus 5.5 was not tried, because of its price. Llama 3.3 70B is kept for r
 - **FR-009**: One run takes at most `ai.run.timeout_seconds` (300; from 30 to 600). All runs of one proposals job share 720 seconds, of the 900 that a queue delivery has, and no model is tried with less than 60 left. The job then sends its email with the failure, as before.
 - **FR-010**: A Workers AI answer that was cut off at the token limit is asked for once more with twice the limit; the tokens of both are counted. The second limit never passes what the context window leaves beside the prompt, and there is no second try when that is no more than the first. A run that is still cut off fails. A Workers AI time-out (code 3046) says so in the run's error.
 - **FR-011**: `ai.model_problem` decides whether the code can run a model: its provider has an adapter, and a Workers AI model has a context size in the code. Creating a model, switching one on, or changing its provider or model id is refused with 400 when it cannot run; a disabled one can still be edited. The edit is written only while the provider and the model id are still the ones that were checked, and is read again otherwise. Runs and the proposals job use the same rule.
+
+### Which models a proposals job tries
+
+This changes `specs/025-service-proposals/spec.md` (Ed, 2026-12-01).
+
+- **FR-013**: There is no limit on the number of models. Migration 0037 removes the setting `proposal.max_tries`. A job tries every enabled model that can do a part, in order, until one succeeds or its time is used. Research stops trying with 180 of the job's 720 seconds left, so that scoring has time. With slow failures a job can still run out of time before the end of the list; it logs which model was not tried.
+- **FR-014**: Every enabled model with `can_score` may score, whether it also researches or not. The models that only score come first: now Jev. Among them, and among the others, the default comes first, then the catalog order. So a job now scores with Jev before it tries the default scoring model, Claude Sonnet.
+
+For research the order is as before: the default, then the catalog order.
 
 ### How this breaks
 
@@ -164,7 +173,7 @@ All three scored the same six research reports on the preview, three with detail
 
 ### Out of Scope
 
-- A ranking of the models by cost, and a change to which models the proposals job tries. Ed reviews a ranking first.
+- A ranking of the models by cost and weight. Ed reviews a ranking first.
 - A price for web searches as a column of its own.
 - The rule for a yes-or-no answer that rests on weak evidence. It is Ed's decision, because it changes what Jev's answers mean.
 

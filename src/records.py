@@ -577,7 +577,7 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _whole(text, 30, 600), "a whole number of seconds from 30 to 600"  # a queue delivery ends after 900
     elif key in ("ai.run.stuck_minutes", "import.stuck_minutes"):
         ok, wanted = _whole(text, 20), "a whole number of minutes, at least 20"  # a run that is stopped while it works is lost
-    elif key in ("document.max_size_bytes", "import.max_rows", "ai.research.max_pages", "proposal.max_tries") or key.startswith("uptime."):
+    elif key in ("document.max_size_bytes", "import.max_rows", "ai.research.max_pages") or key.startswith("uptime."):
         ok, wanted = _whole(text, 1), "a whole number of at least 1"
     else:
         return None

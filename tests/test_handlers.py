@@ -99,11 +99,21 @@ class ModelCatalog(unittest.TestCase):
     def rows(self, database: Database, sql: str) -> list[Any]:
         return asyncio.run(database.prepare(sql).all())["results"]
 
-    def test_the_new_models_do_not_change_what_the_proposals_job_tries(self):
+    def test_a_job_may_try_every_model_and_scoring_prefers_the_models_that_only_score(self):
         database = Database()
-        for capability in ("can_research", "can_score"):
-            found = asyncio.run(proposals.proposal_models(database, model_uuid("01"), capability, proposals.PROPOSAL_TRIES))
-            self.assertEqual([model["model_id"] for model in found], ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3"], capability)
+        sonnet, gpt, glm = "claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3"
+        llama, haiku, deepseek = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
+        for capability, expected in (
+            ("can_research", [sonnet, gpt, glm, llama, haiku, deepseek]),
+            ("can_score", ["jev-1.14.0", sonnet, gpt, glm, haiku, deepseek]),  # Jev before the default, which also researches
+        ):
+            found = asyncio.run(proposals.proposal_models(database, model_uuid("01"), capability))
+            self.assertEqual([model["model_id"] for model in found], expected, capability)
+        self.assertEqual(self.rows(database, "SELECT * FROM setting WHERE key = 'proposal.max_tries'"), [])
+
+    def test_research_leaves_time_for_scoring(self):
+        self.assertGreaterEqual(proposals.SCORING_SECONDS, proposals.SHORTEST_TRY)
+        self.assertGreater(proposals.JOB_SECONDS - proposals.SCORING_SECONDS, proposals.SHORTEST_TRY)
 
     def test_the_models_that_are_left_can_run_and_have_a_list_price(self):
         rows = self.rows(Database(), "SELECT * FROM ai_model ORDER BY sort_order")
