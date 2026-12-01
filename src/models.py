@@ -84,6 +84,8 @@ class AiModel(Row):
     active: int = Field(description="0 or 1")
     sort_order: int
     notes: str | None
+    input_usd_per_mtok: float | None
+    output_usd_per_mtok: float | None
 
 
 class AiRun(Row):
@@ -124,6 +126,11 @@ class AiRunAnswer(Row):
     points: float
     probability: float | None
     rationale: str | None
+    basis: str | None = Field(description="A code of the SRT domain ANSWER_BASIS")
+    evidence: float | None
+    evidence_needed: float | None
+    question: str | None
+    research_value: str | None
 
 
 class AiRunFact(Row):
@@ -144,6 +151,20 @@ class AiRunService(Row):
     service_id: str
     need_score: int | None
     confidence: int | None
+
+
+class AiRunUnknown(Row):
+    """One row of the table ai_run_unknown."""
+
+    ai_run_id: str
+    criterion_id: str
+    note: str
+    reason: str | None = Field(description="A code of the SRT domain UNKNOWN_REASON")
+    leaning: str | None
+    leaning_probability: float | None
+    evidence: float | None
+    evidence_needed: float | None
+    question: str | None
 
 
 class AppUser(Row):
@@ -533,6 +554,8 @@ class ModelBody(BaseModel):
     web_search: bool | None = None
     active: bool | None = None
     sort_order: int | None = None
+    input_usd_per_mtok: float | None = None
+    output_usd_per_mtok: float | None = None
 
 
 class RunBody(BaseModel):

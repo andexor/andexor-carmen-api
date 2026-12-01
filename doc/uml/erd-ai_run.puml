@@ -57,6 +57,11 @@ entity ai_run_service {
   * service_id : TEXT <<PK>> <<FK>>
 }
 
+entity ai_run_unknown {
+  * ai_run_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<PK>> <<FK>>
+}
+
 entity app_user {
   * id : TEXT <<PK>>
 }
@@ -85,6 +90,7 @@ ai_run }o--|| company : company_id
 ai_run_answer }o--|| ai_run : ai_run_id
 ai_run_fact }o--|| ai_run : ai_run_id
 ai_run_service }o--|| ai_run : ai_run_id
+ai_run_unknown }o--|| ai_run : ai_run_id
 enrichment_fact }o--o| ai_run : ai_run_id
 rubric_answer }o--o| ai_run : ai_run_id
 @enduml

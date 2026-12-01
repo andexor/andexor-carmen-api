@@ -32,7 +32,7 @@ New migration: `./tools/new_migration.sh short_name`, write the changes, then `.
 - Migrations are the only path that runs Data Definition Language (DDL). They run through `tools/migrate.py`. Runtime code never issues `CREATE`, `ALTER`, or `DROP`.
 - Identifiers the system generates are lowercase Universally Unique Identifiers (UUIDs). Service ids are lowercase slugs that match the page names on andexor.net.
 - Timestamps are ISO-8601 UTC text. Dates are `YYYY-MM-DD`.
-- Money is an integer number of cents plus a currency code (default `USD`).
+- Money is an integer number of cents plus a currency code (default `USD`). A model's list price (`ai_model.input_usd_per_mtok` and `output_usd_per_mtok`) is not money that is counted: it is a note for a person, in US dollars for one million tokens as prices are published, such as 2 or 0.042. NULL is not known, and 0 is free.
 - Durations are whole numbers set by triggers, never by code: `ai_run.duration_ms` (milliseconds, start to finish) and `deal.total_deal_time` (seconds, `created_at` to `closed_at`, set when the stage becomes `WON` or `LOST`).
 - A field is required only when a row is meaningless without it. See master PRD section 7.
 
@@ -56,7 +56,9 @@ A rejected value fails the statement with a message that names the table, column
 | `ANSWER_TYPE` | YES_NO, RATING, NUMBER, CHOICE |
 | `ANSWER_SOURCE` | MANUAL, AI |
 | `PROPOSAL_STATUS` | PROPOSED, ACCEPTED, REJECTED |
-| `AI_PROVIDER` | CLAUDE, WORKERS_AI, TYPESAFE, STUB |
+| `UNKNOWN_REASON` | WEAK_EVIDENCE, NOT_SURE |
+| `ANSWER_BASIS` | STRONG, WEAK, FACT, NOT_RATED |
+| `AI_PROVIDER` | CLAUDE, WORKERS_AI, TYPESAFE, STUB (WORKERS_AI_DECISION is inactive) |
 | `AI_RUN_KIND` | RESEARCH, SCORING |
 | `RUN_STATUS` | QUEUED, RUNNING, SUCCEEDED, FAILED |
 | `DEAL_STAGE` | QUALIFYING, MEETING, PROPOSAL, NEGOTIATION, WON, LOST |
@@ -86,6 +88,7 @@ company ─┬─ contact
          ├─ company_service ── service (Need score per service)
          ├─ ai_run ─┬─ ai_run_fact     (RESEARCH: proposed facts)
          │          ├─ ai_run_answer   (SCORING: the run's answers)
+         │          ├─ ai_run_unknown  (SCORING: questions left unknown, with a note)
          │          └─ ai_run_service  (SCORING: the run's Need per service)
          ├─ deal ── deal_service ── service
          ├─ agreement ─┬─ agreement (parent: SOW under MSA)
@@ -123,8 +126,8 @@ An unanswered criterion has no row. The scoring formulas are in master PRD secti
 ## Research and scoring runs
 
 - `ai_run.kind = 'RESEARCH'` writes `dossier` and rows in `ai_run_fact` with `decision = 'PROPOSED'`. Accepting a fact copies it, including its `notes`, into `enrichment_fact` with `source = 'AI'` and the run's id, and sets `decision = 'ACCEPTED'`.
-- `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read the company's accepted facts.
-- Applying a scoring run replaces the company's `rubric_answer` rows with the run's answers (`source = 'AI'`, `ai_run_id` set), recomputes `company_service` and the scores on `company`, and stamps `ai_run.applied_at`.
+- `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read the company's accepted facts. A question that the run left unknown (Jev's evidence was weak, or it was not sure either way) is a row of `ai_run_unknown`: a note, and the reason, the leaning and its probability, the evidence score and the threshold, and the question as asked. It has no value, counts in no score, and is not applied. A question that is tied to a fact (`enrichment_key`) is answered by code, with the basis `FACT`, when a fact of a suiting type states an answer; then no model is asked it. A fact that a person entered (`source = 'MANUAL'`, which a fact also gets when a person changes its key or value) beats the research run's; when the two differ, the answer keeps the research's value in `research_value`.
+- Applying a scoring run makes the run's answers the company's `rubric_answer` rows (`source = 'AI'`, `ai_run_id` set). It replaces only the answers to the questions that the run answers; every other current answer stays, with its own source, run, and time. It recomputes `company_service` and the scores on `company`, and stamps `ai_run.applied_at`.
 - Runs are never updated after they finish, except for `user_rating`, `user_note`, `applied_at`, and fact decisions. That is what makes them comparable.
 - `ai_run.model_id_used` copies `ai_model.model_id` at run time, so changing a model row later does not rewrite history.
 - Timings: `duration_ms` is end to end, `started_at` to `finished_at`, and a trigger sets it when both are present; code never writes it. `model_ms` is the time spent waiting on the model, written by code. Queue wait is `created_at` to `started_at`. Code writes `started_at` and `finished_at` as UTC with milliseconds, for example `2026-11-21T14:03:05.123Z`.

@@ -7,7 +7,8 @@
 One adapter per AI_PROVIDER code. An adapter has two methods, research and score, and makes plain
 HTTP requests: no provider's Software Development Kit (SDK) is used, because one may not load in a
 Python Worker. The stub is in specs/009-ai-runs/spec.md, Claude in specs/010-ai-adapter-claude/spec.md,
-Workers AI in specs/011-ai-adapter-workers-ai/spec.md, and TypeSafe in specs/012-ai-adapter-typesafe/spec.md.
+Workers AI in specs/011-ai-adapter-workers-ai/spec.md, TypeSafe in specs/012-ai-adapter-typesafe/spec.md, and
+What makes a model's run fail in specs/072-add-ai-models/spec.md.
 
 Everything a model returns is untrusted. It is cleaned here, by pure functions, before it is stored:
 nothing a model says is taken as an instruction, and nothing is applied to a company by a run.
@@ -236,7 +237,9 @@ def claude_search_body(model_id: str, prompt: str, max_searches: int) -> Row:
         "model": model_id,
         "max_tokens": CLAUDE_MAX_TOKENS,
         "messages": [{"role": "user", "content": prompt}],
-        "tools": [{"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": max_searches}],
+        # "direct": Claude calls the search itself, with no code of its own in between (dynamic filtering). In real runs
+        # that code met the search limit and lost every result, and no error block said so (specs/072-add-ai-models/spec.md).
+        "tools": [{"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": max_searches, "allowed_callers": ["direct"]}],
     }
 
 
@@ -275,6 +278,25 @@ def claude_text(reply: Row) -> str:
         elif block.get("type") != "thinking":
             parts = []
     return "".join(parts).strip()
+
+
+def claude_searches(replies: list[Row]) -> tuple[int, list[str]]:
+    """How many web searches gave results, and the error codes of those that failed. The API answers
+    200 also when a search fails: the error is a block inside the reply."""
+    worked = 0
+    errors: list[str] = []
+    for reply in replies:
+        content: Any = reply.get("content")
+        for item in cast(list[Any], content) if isinstance(content, list) else []:
+            block: Row = cast(Row, item) if isinstance(item, dict) else {}
+            if block.get("type") != "web_search_tool_result":
+                continue
+            found: Any = block.get("content")
+            if isinstance(found, list) and found:
+                worked += 1
+            elif isinstance(found, dict):
+                errors.append(str(cast(Row, found).get("error_code") or "no error code")[:60])
+    return worked, errors
 
 
 def claude_usage(replies: list[Row]) -> Row:
@@ -379,8 +401,16 @@ class Claude:
         return [], replies
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_searches: int) -> Row:
-        prompt = render("research", services=services, company=company_text(company))
+        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches))
         replies = await self.ask(env, claude_search_body(model_id, prompt, max_searches))
+        worked, errors = claude_searches(replies)
+        if not worked:
+            # Without one search that gave results the dossier rests on the model's memory.
+            logger.error(json.dumps({"event": "carmen_claude_error", "model": model_id, "step": "web_search", "errors": errors, **claude_usage(replies)}))
+            why = f" ({', '.join(sorted(set(errors)))})" if errors else ""
+            raise RunError(f"Claude's web search gave no results{why}, so nothing was researched")
+        if errors:
+            logger.info(json.dumps({"event": "carmen_claude_search_errors", "model": model_id, "worked": worked, "errors": errors}))
         dossier = claude_text(replies[-1])
         if not dossier:
             raise RunError("Claude returned no dossier")
@@ -407,6 +437,7 @@ WORKERS_AI_CONTEXT = {
     "@cf/openai/gpt-oss-120b": 128_000,
     "@cf/zai-org/glm-5.3": 1_048_576,
     "@cf/meta/llama-3.3-70b-instruct-fp8-fast": 24_000,
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1017": 1_048_576,
 }
 SMALLEST_CONTEXT = 24_000
 PROMPT_TOKENS = 1_500  # room for the prompt around the pages
@@ -448,6 +479,13 @@ def workers_ai_text(reply: Row) -> str:
     return content.strip() if isinstance(content, str) else ""
 
 
+def cut_off(reply: Row) -> bool:
+    """Whether the answer ran into the token limit."""
+    found: Any = reply.get("choices")
+    choices = cast(list[Any], found) if isinstance(found, list) else []
+    return bool(choices) and isinstance(choices[0], dict) and cast(Row, choices[0]).get("finish_reason") == "length"
+
+
 def workers_ai_usage(replies: list[Row]) -> Row:
     tokens_in = tokens_out = 0
     for reply in replies:
@@ -465,6 +503,8 @@ async def workers_ai_run(env: Any, model_id: str, body: Row) -> Row:
     except Exception as e:
         # The provider's own message stays in the log.
         logger.error(json.dumps({"event": "carmen_workers_ai_error", "model": model_id, "detail": str(e)[:500]}))
+        if "3046" in str(e):  # Workers AI's code for a request that took too long
+            raise RunError("Workers AI gave up on the model: it did not answer in time") from e
         raise RunError(f"Workers AI could not run the model ({type(e).__name__})") from e
     return cast(Row, reply) if isinstance(reply, dict) else {}
 
@@ -474,6 +514,20 @@ class WorkersAI:
         self.run = run
         self.fetch = fetch
 
+    async def ask(self, env: Any, model_id: str, body: Row, replies: list[Row]) -> Row:
+        """Send a request and add every reply to replies, so that all its tokens are counted. An answer
+        that was cut off is asked for once more with twice the room: a model that thinks long can
+        use up the first limit before it answers."""
+        replies.append(await self.run(env, model_id, body))
+        if cut_off(replies[-1]):
+            # The prompt and the answer share the context window, so a small model may have no more room.
+            prompt = sum(len(str(message["content"])) for message in body["messages"]) // CHARS_PER_TOKEN
+            more = min(body["max_tokens"] * 2, WORKERS_AI_CONTEXT.get(model_id, SMALLEST_CONTEXT) - prompt)
+            logger.info(json.dumps({"event": "carmen_workers_ai_cut_off", "model": model_id, "max_tokens": body["max_tokens"], "next": more}))
+            if more > body["max_tokens"]:
+                replies.append(await self.run(env, model_id, {**body, "max_tokens": more}))
+        return replies[-1]
+
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_pages: int) -> Row:
         read, skipped = await site.read_site(company.get("website"), max_pages, self.fetch)
         if not read:
@@ -481,16 +535,16 @@ class WorkersAI:
             raise RunError(f"No page of the company's website could be read ({'; '.join(skipped[:3])}). This model cannot search the web")
         text = site.as_text(site.trim(read, workers_ai_limits(model_id)[1]))
         prompt = render("research-pages", services=services, company=company_text(company), pages=text)
-        replies = [await self.run(env, model_id, workers_ai_body(model_id, prompt))]
-        dossier = workers_ai_text(replies[0])
+        replies: list[Row] = []
+        dossier = workers_ai_text(await self.ask(env, model_id, workers_ai_body(model_id, prompt), replies))
         if not dossier:
             raise RunError("The model returned no dossier")
         # Unreadable facts are asked for once more. The pages are not fetched again for this.
         body = workers_ai_body(model_id, render("facts", dossier=dossier, keys=keys_text(keys)), "facts", FACTS_SCHEMA)
         for attempt in (1, 2):
-            replies.append(await self.run(env, model_id, body))
+            reply = await self.ask(env, model_id, body, replies)
             try:
-                facts = json_list(workers_ai_text(replies[-1]), "facts")
+                facts = json_list(workers_ai_text(reply), "facts")
                 return {"dossier": dossier, "facts": facts, "skipped_pages": skipped, **workers_ai_usage(replies)}
             except BadOutput:
                 if attempt == 2:
@@ -503,8 +557,9 @@ class WorkersAI:
 
     async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
         prompt = render("scoring", criteria=criteria_text(criteria), material=material)
-        reply = await self.run(env, model["model_id"], workers_ai_body(model["model_id"], prompt, "answers", ANSWERS_SCHEMA))
-        return {"answers": json_list(workers_ai_text(reply), "answers"), **workers_ai_usage([reply])}
+        replies: list[Row] = []
+        reply = await self.ask(env, model["model_id"], workers_ai_body(model["model_id"], prompt, "answers", ANSWERS_SCHEMA), replies)
+        return {"answers": json_list(workers_ai_text(reply), "answers"), **workers_ai_usage(replies)}
 
 
 # ---- The TypeSafe adapter ------------------------------------------------------------------------
@@ -525,13 +580,17 @@ NO_AT = 0.3  # and NO at or below this
 # kept only when the companion says yes strongly enough. Otherwise the criterion is left unknown,
 # which lowers confidence and never lowers a score.
 #
-# A YES_NO question has a companion too, for another reason. Its own probability says how sure Jev
-# is of yes or no, and that already decides whether it is kept. But Jev can be sure on thin
-# material. The companion says whether the material held the evidence, so it is written into the
-# answer's rationale, and an answer whose companion is low is marked "weak evidence" there. It does
-# not remove a YES_NO answer.
-ANSWERABLE_AT = 0.7  # a rating or a choice is kept when its companion question reaches this
+# A YES_NO question has a companion too. Its own probability says how sure Jev is of yes or no, but
+# Jev can be sure on thin material, and the companion says whether the material held the evidence.
+# A NO counts as a need, and missing evidence shows none: a NO is kept only when the companion says
+# yes strongly enough, and is otherwise left unknown with a note. A YES is kept either way, and is
+# marked "weak evidence" in its rationale when the companion is low.
+ANSWERABLE_AT = 0.7  # a rating, a choice, or a NO is kept when its companion question reaches this
 ANSWERABLE = "Is there enough information here to answer this question: {prompt}"
+# Wherever an answer or a note says "weak evidence", it says this too: Jev does not call anything weak.
+WEAK_MEANS = (
+    f"Weak is Carmen's rule, not Jev's word: it means that Jev's score, when asked whether there was enough information to answer this question, was below {ANSWERABLE_AT:.2f}, or was missing."
+)
 # A rating is 0 to 5. Each level is worded so that it makes sense read by itself.
 RATING_LEVELS = [
     "Not at all, or the lowest possible",
@@ -568,12 +627,17 @@ def _choices(criterion: Row) -> dict[str, str]:
         return {}
 
 
+def question_text(criterion: Row) -> str:
+    """The wording a decision model is asked about a criterion."""
+    return str(criterion["prompt"]) + (f" ({criterion['help']})" if criterion.get("help") else "")
+
+
 def typesafe_questions(criteria: list[Row]) -> Row:
     """One typed question per criterion, named by the criterion's id, and a companion question for
-    each (see ANSWERABLE_AT). A NUMBER criterion is not asked: it is answered from the facts."""
+    each (see ANSWERABLE_AT). A NUMBER criterion is not asked: Jev gives no number, and code takes one from its fact."""
     questions: Row = {}
     for criterion in criteria:
-        prompt = str(criterion["prompt"]) + (f" ({criterion['help']})" if criterion.get("help") else "")
+        prompt = question_text(criterion)
         kind = criterion.get("answer_type")
         if kind == "YES_NO":
             questions[criterion["id"]] = {"type": "noul", "instructions": prompt}
@@ -595,51 +659,99 @@ def _chance(value: object) -> float | None:
     return float(value)
 
 
-def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> list[Row]:
-    """The answers to store, from the model's judgments and, for a NUMBER criterion, from the facts.
-    A criterion that is not settled is left out and counts as unknown."""
-    facts: dict[str, str] = {**parts.get("company", {}), **parts.get("facts", {})}
+def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[list[Row], list[Row]]:
+    """(the answers to store, from the model's judgments; the criteria left unknown for a reason that is noted). A criterion that is not settled is left out
+    and counts as unknown. A NO on weak evidence counts as unknown too, and is noted."""
     answers: list[Row] = []
+    unknown: list[Row] = []
 
-    def keep(criterion: Row, value: str, probability: float | None, rationale: str | None = None) -> None:
-        answers.append({"criterion_id": criterion["id"], "value": value, "probability": probability, "rationale": rationale})
+    def keep(criterion: Row, value: str, probability: float | None, rationale: str, basis: str, evidence: float | None) -> None:
+        answer: Row = {"criterion_id": criterion["id"], "value": value, "probability": probability, "rationale": rationale, "basis": basis, "evidence": evidence}
+        answers.append(answer)
+
+    # What Jev had to read: with the numbers, this shows a reader whether the research or the question fell short.
+    count, length = len(parts.get("facts", {})), len(str(parts.get("dossier") or parts.get("material") or ""))
+    had = f"Jev had {count} {'fact' if count == 1 else 'facts'} and {f'a research report of {length:,} characters' if length else 'no research report'}."
+
+    def leave(criterion: Row, reason: str, leaning: str | None, probability: float, answerable: float | None) -> None:
+        """Leave a criterion unknown, with why: in parts for a screen, and in words."""
+        if answerable is None:
+            scored = f"Jev did not score whether there was enough information; {ANSWERABLE_AT:.2f} is needed."
+        else:
+            scored = f'Asked "is there enough information to answer this?", Jev scored {answerable:.2f}; {ANSWERABLE_AT:.2f} is needed.'
+        if reason == "WEAK_EVIDENCE":
+            what = f"level {leaning}" if criterion.get("answer_type") == "RATING" else str(leaning)
+            said = f"Jev scored {what} ({probability:.2f}) on weak evidence, so this is left unknown. {WEAK_MEANS}"
+        else:
+            said = f"Jev was not sure either way (yes {probability:.2f}), so this is left unknown. YES needs {YES_AT:.2f} or more, and NO {NO_AT:.2f} or less."
+        unknown.append(
+            {
+                "criterion_id": criterion["id"],
+                "note": f"{said} {scored} {had}",
+                "reason": reason,
+                "leaning": leaning,
+                "leaning_probability": probability,
+                "evidence": answerable,
+                "evidence_needed": ANSWERABLE_AT,
+                "question": question_text(criterion),
+            }
+        )
 
     for criterion in criteria:
         kind = criterion.get("answer_type")
         found: Any = replies.get(criterion["id"])
         reply: Row = cast(Row, found) if isinstance(found, dict) else {}
         if kind == "NUMBER":
-            key = criterion.get("enrichment_key")
-            if key and key in facts:
-                keep(criterion, facts[key], None, f"Taken from the fact {key}.")
-            continue
+            continue  # Jev is not asked a number; code takes it from its fact before any model is asked
         other: Any = replies.get(f"{criterion['id']}.answerable")
         companion: Row = cast(Row, other) if isinstance(other, dict) else {}
         answerable = _chance(companion.get("noul"))
         # What the companion said, for the rationale: Jev writes no reason, so this is the one place
         # where a reader sees that an answer rests on little.
+        basis = "STRONG" if answerable is not None and answerable >= ANSWERABLE_AT else "WEAK"
         if answerable is None:
-            evidence = ""
+            evidence = f" Weak evidence: {WEAK_MEANS} Jev gave no score."
+        elif basis == "WEAK":
+            evidence = f" Enough information to answer: {answerable:.2f} (weak evidence). {WEAK_MEANS}"
         else:
-            evidence = f" Enough information to answer: {answerable:.2f}{' (weak evidence)' if answerable < ANSWERABLE_AT else ''}."
+            evidence = f" Enough information to answer: {answerable:.2f}."
         if kind == "YES_NO":
-            # Kept or not by its own probability. The companion only marks the evidence.
+            # Settled or not by its own probability. The companion marks a YES, and decides whether a NO is kept.
             yes = _chance(reply.get("noul"))
             if yes is not None and yes >= YES_AT:
-                keep(criterion, "YES", yes, f"Jev: yes {yes:.2f}.{evidence}")
+                keep(criterion, "YES", yes, f"Jev: yes {yes:.2f}.{evidence}", basis, answerable)
             elif yes is not None and yes <= NO_AT:
-                keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}")
+                if answerable is not None and answerable >= ANSWERABLE_AT:
+                    keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}", basis, answerable)
+                else:
+                    leave(criterion, "WEAK_EVIDENCE", "NO", 1 - yes, answerable)
+            elif yes is not None:
+                leave(criterion, "NOT_SURE", None, yes, answerable)
             continue
         # A rating or a choice. Its companion question decides whether the pick is kept: below
         # ANSWERABLE_AT the material does not settle it, and the criterion is left unknown.
         chances: Any = reply.get("probabilities")
-        if answerable is None or answerable < ANSWERABLE_AT or not isinstance(chances, dict) or not chances:
-            continue
+        if not isinstance(chances, dict) or not chances:
+            continue  # no judgment came back, so there is nothing to note; every judgment that did is in the log
         # The most likely level or option. A rating's average is not used: it is pulled to the middle.
         ranked = {str(name): _chance(chance) or 0.0 for name, chance in cast(dict[Any, Any], chances).items()}
         top = max(ranked, key=lambda name: ranked[name])
-        keep(criterion, top, ranked[top], f"Jev: {'level ' if kind == 'RATING' else ''}{top} at {ranked[top]:.2f}.{evidence}")
-    return answers
+        if answerable is None or answerable < ANSWERABLE_AT:
+            leave(criterion, "WEAK_EVIDENCE", top, ranked[top], answerable)
+            continue
+        keep(criterion, top, ranked[top], f"Jev: {'level ' if kind == 'RATING' else ''}{top} at {ranked[top]:.2f}.{evidence}", basis, answerable)
+    return answers, unknown
+
+
+JUDGMENTS_PER_LINE = 16  # a log line is cut at 8,000 characters, so a long reply takes several lines
+
+
+def log_judgments(model: object, judged: Row) -> None:
+    """Every judgment is logged, the unsettled ones included, so that a threshold can be checked later."""
+    items = list(judged.items())
+    for start in range(0, len(items), JUDGMENTS_PER_LINE):
+        part = dict(items[start : start + JUDGMENTS_PER_LINE])
+        logger.info(json.dumps({"event": "carmen_typesafe_judgments", "model": model, "answers": part})[:8000])
 
 
 async def typesafe_post(env: Any, body: Row) -> tuple[int, Row]:
@@ -685,17 +797,29 @@ class TypeSafe:
             if not isinstance(found, dict):
                 raise BadOutput("the reply has no answers")
             judged = cast(Row, found)
-            # Every judgment is logged, the unsettled ones included, so that a threshold can be checked later.
-            logger.info(json.dumps({"event": "carmen_typesafe_judgments", "model": reply.get("model"), "answers": judged})[:8000])
+            log_judgments(reply.get("model"), judged)
             usage: Any = reply.get("usage") if isinstance(reply.get("usage"), dict) else {}
             tokens = {"input_tokens": _count(usage.get("input_tokens")) or 0, "output_tokens": _count(usage.get("output_tokens")) or 0}
             # The reply names the version that answered. It is the pinned one: see specs/027-pin-jev-version/spec.md.
             tokens["model_id_used"] = _text(reply.get("model"), 200)
-        return {"answers": typesafe_answers(criteria, judged, parts), **tokens}
+        answers, unknown = typesafe_answers(criteria, judged, parts)
+        # Kept apart from the answers: a model's own output can never say what an answer rests on.
+        marks = {answer["criterion_id"]: {"basis": answer["basis"], "evidence": answer["evidence"], "evidence_needed": ANSWERABLE_AT} for answer in answers}
+        return {"answers": answers, "marks": marks, "unknown": unknown, **tokens}
 
 
 # The providers that can run. A model of any other provider cannot start a run.
 ADAPTERS: dict[str, Adapter] = {"STUB": Stub(), "CLAUDE": Claude(), "WORKERS_AI": WorkersAI(), "TYPESAFE": TypeSafe()}
+
+
+def model_problem(model: Row) -> str | None:
+    """Why this code cannot run a model, in words that are safe to show, or None. A Workers AI model
+    needs its context window here: without it the pages are cut for the smallest model."""
+    if model.get("provider") not in ADAPTERS:
+        return "the provider has no adapter"
+    if model.get("provider") == "WORKERS_AI" and model.get("model_id") not in WORKERS_AI_CONTEXT:
+        return "this Workers AI model has no context size in the code"
+    return None
 
 
 # ---- Cleaning what a model returns ---------------------------------------------------------------

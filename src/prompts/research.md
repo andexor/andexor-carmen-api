@@ -1,5 +1,7 @@
 You are researching a company for a small firm that sells web and business services. The firm is deciding whether to contact this company.
 
+You may search the web at most {{max_searches}} times in all. Plan for that: search for one thing at a time, ask first about what matters most, and when you have used them, write from what they gave you.
+
 Use web search to find out:
 
 - what the company does and who its customers are

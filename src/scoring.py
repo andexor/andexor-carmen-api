@@ -148,6 +148,34 @@ def from_fact(criterion: Row, facts: dict[str, Any]) -> Row | None:
     }
 
 
+# The types of fact that can answer a question of each answer type. A link to any other type names a
+# fact that is related to the question and does not answer it.
+ANSWERING_FACTS: dict[str, tuple[str, ...]] = {"YES_NO": ("YES_NO", "CODE"), "RATING": ("RATING",), "NUMBER": ("NUMBER",), "CHOICE": ("CODE",)}
+
+
+def fact_answer(criterion: Row, facts: dict[str, Any], key_types: dict[str, str]) -> Row | None:
+    """The answer that the fact a judged question is tied to states outright, so that no model is asked
+    it. None when there is no such fact, its type cannot answer the question, or its value is not an
+    answer of the question's type. A measured criterion has its own rule: from_fact."""
+    key, answer_type = str(criterion.get("enrichment_key") or ""), str(criterion.get("answer_type"))
+    if measured(criterion) or key not in facts or key_types.get(key) not in ANSWERING_FACTS.get(answer_type, ()):
+        return None
+    value = str(facts[key]).strip()
+    if answer_type in ("YES_NO", "CHOICE"):
+        value = value.upper() if answer_type == "YES_NO" else next(
+            (str(row.get("code")) for row in _rows(_config(criterion), "choices") if str(row.get("code")).upper() == value.upper()), value
+        )
+        value = {"PASS": "YES", "FAIL": "NO"}.get(value, value) if answer_type == "YES_NO" else value
+    if points(criterion, value) is None:
+        return None
+    return {
+        "criterion_id": criterion["id"],
+        "value": value,
+        "probability": None,
+        "rationale": f"Taken from a fact, not judged: the fact {key} is {value}.",
+    }
+
+
 def _percent(part: float, whole: float) -> int:
     # Halves round up. Rounded first, because 3 x 0.3 is 0.8999999999999999 and 22.5 would become 22.
     return int(round(100 * part / whole, 6) + 0.5)

@@ -6,6 +6,7 @@
 See specs/009-ai-runs/spec.md.
 """
 
+import asyncio
 import json
 import time
 import uuid
@@ -21,7 +22,7 @@ import contract
 import models
 from contract import Items, Page, takes
 from core import (
-    LATEST_FACTS,
+    LATEST_FACTS, OWN_FACTS,
     MOVED,
     NOW,
     RUBRIC_FROM,
@@ -44,7 +45,7 @@ from core import (
 from records import BadBody, RUN_FIELDS, clean, id_list, whole_setting
 from roles import READ, WRITE, action
 from scores import SCORED_COMPANY, SCORE_TRIES, load_rubric, read_for_scoring, score_writes, scores_body, scores_moved
-from scoring import Row, from_fact, measured, points, score, in_use as scoring_in_use
+from scoring import Row, fact_answer, from_fact, measured, points, score, in_use as scoring_in_use
 
 # ---- AI runs: starting them ----------------------------------------------------------------------
 
@@ -52,8 +53,33 @@ from scoring import Row, from_fact, measured, points, score, in_use as scoring_i
 # called from the queue handler in worker.py: work started after a response is cut off at about
 # 30 seconds, and research can take longer (discovery D2).
 
+# What a run said about each question, for a person to read: its answers, and the questions it left unknown with a
+# note, which have no value. Applying a run and the statistics read ai_run_answer alone.
+RUN_ANSWERS = (
+    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale, basis, research_value, NULL AS reason, NULL AS leaning,"
+    " NULL AS leaning_probability, evidence, evidence_needed, question FROM ai_run_answer"
+    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note, NULL, NULL, reason, leaning, leaning_probability, evidence,"
+    " evidence_needed, question FROM ai_run_unknown)"
+)
+DETAIL_COLUMNS = ("basis", "research_value", "reason", "leaning", "leaning_probability", "evidence", "evidence_needed", "question")
+
+
+BASIS_WORDS = (("STRONG", "on strong evidence"), ("WEAK", "on weak evidence"), ("FACT", "from facts"), ("NOT_RATED", "with evidence not rated"))
+# The numbers of a scoring run, by what became of each question. They are counted from the stored rows, so they cannot
+# disagree with them. (name, table, column, code)
+RUN_COUNTS = (
+    ("answers_strong", "ai_run_answer", "basis", "STRONG"),
+    ("answers_weak", "ai_run_answer", "basis", "WEAK"),
+    ("answers_fact", "ai_run_answer", "basis", "FACT"),
+    ("answers_not_rated", "ai_run_answer", "basis", "NOT_RATED"),
+    ("unknown_weak", "ai_run_unknown", "reason", "WEAK_EVIDENCE"),
+    ("unknown_not_sure", "ai_run_unknown", "reason", "NOT_SURE"),
+)
+RUN_COUNT_COLUMNS = "".join(f" (SELECT COUNT(*) FROM {table} n WHERE n.ai_run_id = r.id AND n.{column} = '{code}') AS {name}," for name, table, column, code in RUN_COUNTS)
+
+
 RUN_SELECT = (
-    "SELECT r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
+    f"SELECT{RUN_COUNT_COLUMNS} r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
     " r.input_run_id, r.status, r.fit_score, r.need_score, r.confidence, r.recommendation, r.input_tokens,"
     " r.output_tokens, r.search_count, r.duration_ms, r.model_ms, r.user_rating, r.user_note, r.applied_at,"
     " r.requested_by, r.error, r.created_at, r.started_at, r.finished_at"
@@ -79,7 +105,7 @@ async def usable_models(database: Any, model_ids: list[str], capability: str) ->
     by_id = {row["id"]: row for row in found["results"]}
     models = [by_id.get(model_id) for model_id in model_ids]
     for model in models:
-        if model is None or not model["active"] or not model[capability] or model["provider"] not in ai.ADAPTERS:
+        if model is None or not model["active"] or not model[capability] or ai.model_problem(model):
             return None
     return cast(list[Row], models)
 
@@ -228,6 +254,9 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
     # the measured question in place of the measurement.
     facts = [fact for fact in facts if fact["key"] not in CHECKER_FACTS]
     dossier = str(output.get("dossier") or "").strip()[:200000] or None
+    if not facts:
+        # A research run with no fact is a failure, so that a job tries the next model.
+        raise ai.RunError("The research found no facts about the company")
     statements = [
         insert(database, "ai_run_fact", {"id": str(uuid.uuid4()), "ai_run_id": run["id"], **fact}) for fact in facts
     ]
@@ -237,51 +266,148 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
 CHECKER_FACTS = frozenset({"uptime_percent"})  # written by the uptime checker; a model's word for them is not used
 
 
-def facts_for_measuring(stored: list[Row], of_run: list[Row]) -> dict[str, str]:
-    """The facts a measured question is answered from: the company's stored facts, with the facts of
-    the research run that is being scored laid over them. A fact that only the checker measures is
-    taken from the stored facts alone, whatever a research run proposes for it."""
-    found = [fact for fact in of_run if fact["key"] not in CHECKER_FACTS]
-    return {fact["key"]: fact["value"] for fact in [*stored, *found]}
+def facts_for_measuring(stored: list[Row], of_run: list[Row], own: list[Row] | None = None) -> dict[str, str]:
+    """The facts that code answers a question from: the company's stored facts, with the facts of
+    the research run that is being scored laid over them, and over those the facts that a person
+    entered (own). A fact that only the checker measures is taken from the stored facts alone,
+    whatever a research run proposes for it."""
+    over = [fact for fact in [*of_run, *(own or [])] if fact["key"] not in CHECKER_FACTS]
+    return {fact["key"]: fact["value"] for fact in [*stored, *over]}
+
+
+def research_words(source: Row | None) -> str:
+    """Who wrote the research that is being scored, and how it looked."""
+    if not source:
+        return "The research that was to be scored could not be found."
+    if not source["web_search"]:
+        how = "which cannot search the web and reads pages of the company's website"
+    else:
+        count = source["search_count"]
+        how = "with web search; the number of searches was not recorded" if count is None else f"with {count} web {'search' if count == 1 else 'searches'}"
+    return f"The research was by {source['label']}, {how}."
+
+
+def what_carmen_knows(criterion: Row, research: str, facts: list[Row]) -> str:
+    """What Carmen knows about one finding, for its note: the research, and the fact that the
+    question is tied to, when it is tied to one. facts are those that the model was given."""
+    key = criterion.get("enrichment_key")
+    if not key:
+        return research
+    found = [str(fact["value"]) for fact in facts if fact["key"] == key]
+    tied = f'This question is tied to the fact {key}, which was given as "{found[-1][:200]}".' if found else f"This question is tied to the fact {key}, which was not among the facts."
+    return f"{research} {tied}"
 
 
 async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
     database = env.DB
     company = await database.prepare("SELECT * FROM company WHERE id = ?").bind(run["company_id"]).first()
+    own_facts: list[Row] = []
     if run["input_run_id"]:
         # The dossier of one research run and all of its facts, accepted or not.
-        source = await database.prepare("SELECT dossier FROM ai_run WHERE id = ?").bind(run["input_run_id"]).first()
+        sql = (
+            "SELECT r.dossier, r.search_count, m.label, m.web_search FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id WHERE r.id = ?"
+        )
+        source = await database.prepare(sql).bind(run["input_run_id"]).first()
         sql = "SELECT key, value FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
         facts = await database.prepare(sql).bind(run["input_run_id"]).all()
         text = ai.material(company, facts["results"], source["dossier"] if source else None)
+        research, given = research_words(source), facts["results"]
         # A measured question is answered from a stored fact that no research run holds (uptime_percent
         # is written by the checker), so the company's own facts are read as well.
         stored = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
-        known = facts_for_measuring(stored["results"], facts["results"])
+        entered = await database.prepare(OWN_FACTS).bind(run["company_id"]).all()
+        own_facts = entered["results"]
+        known = facts_for_measuring(stored["results"], facts["results"], own_facts)
+        of_run = [fact for fact in facts["results"] if fact["key"] not in CHECKER_FACTS]
     else:
         # The company's latest fact for each key.
         facts = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
         text = ai.material(company, facts["results"])
+        research, given = "No research report was scored, only the company's own facts.", facts["results"]
         known = facts_for_measuring(facts["results"], [])
+        of_run = []
+    keys = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
+    key_types = {row["key"]: row["value_type"] for row in keys["results"]}
     criteria, services, thresholds = await load_rubric(database)
     in_use = scoring_in_use(criteria, services)
     # A measured criterion is answered by code from its fact, and no model is asked it: a model that
     # reads text cannot measure. With no such fact it stays unknown.
-    asked = [criterion for criterion in in_use if not measured(criterion)]
-    output = await call_twice(run, lambda: ai.ADAPTERS[model["provider"]].score(env, model, asked, text))
+    # So is a judged question whose fact states the answer. A key that the research gives two values for states none.
+    disputed = {fact["key"] for fact in of_run if len({other["value"] for other in of_run if other["key"] == fact["key"]}) > 1}
+    owned = {fact["key"] for fact in own_facts if fact["key"] not in CHECKER_FACTS}
+    usable = {key: value for key, value in known.items() if key not in disputed - owned}
+    told = [answer for answer in (fact_answer(criterion, usable, key_types) for criterion in in_use) if answer]
+    found = {answer["criterion_id"] for answer in told}
+    from_run = {fact["key"] for fact in of_run}
+    keyed = {criterion["id"]: criterion.get("enrichment_key") for criterion in in_use}
+    for answer in told:
+        key = keyed[answer["criterion_id"]]
+        if key in owned:
+            origin = "It is a fact that a person entered."
+        else:
+            origin = f"It is from the research that was scored. {research}" if key in from_run else "It is from the company's stored facts."
+        answer["rationale"] = f"{answer['rationale']} {origin}"
+    asked = [criterion for criterion in in_use if not measured(criterion) and criterion["id"] not in found]
+    output: Row = {"answers": []}
+    if asked:
+        output = await call_twice(run, lambda: ai.ADAPTERS[model["provider"]].score(env, model, asked, text))
     answers, dropped = ai.clean_answers(output.get("answers"), asked)
     if dropped:
         run_log(run["id"], "answers_dropped", str(dropped))
-    answers += ai.clean_answers([from_fact(criterion, known) for criterion in in_use], in_use)[0]
+    # Answers that are all unusable are a failure. No answer at all is not one: a model is told to leave
+    # out what the material does not support, and failing it would favor a model that guesses.
+    if dropped and not answers:
+        raise ai.RunError("None of the model's answers could be used")
+    answers += ai.clean_answers([*told, *(from_fact(criterion, known) for criterion in in_use)], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)
+    # What each answer rests on. Code that took it from a fact says FACT; a decision model's adapter says how strong its
+    # evidence was; any other model rates none.
+    by_id = {criterion["id"]: criterion for criterion in in_use}
+    marks: dict[str, Row] = output.get("marks") or {}
+    for answer in answers:
+        own = {"basis": "FACT"} if measured(by_id[answer["criterion_id"]]) or answer["criterion_id"] in found else marks.get(answer["criterion_id"], {"basis": "NOT_RATED"})
+        answer.update(own, question=ai.question_text(by_id[answer["criterion_id"]]))
+    # Where a person's fact answered and the research says otherwise, the answer keeps what the research said.
+    differ: list[str] = []
+    for answer in answers:
+        key = str(by_id[answer["criterion_id"]].get("enrichment_key") or "")
+        if answer["basis"] != "FACT" or key not in owned:
+            continue
+        mine = str(known[key])
+        other = ", ".join(sorted({str(fact["value"]) for fact in of_run if fact["key"] == key and str(fact["value"]).upper() != mine.upper()}))
+        if other:
+            answer["research_value"] = other[:2000]
+            answer["rationale"] = f'{answer["rationale"]} The research that was scored says "{other[:200]}", which differs.'
+            differ.append(f"{by_id[answer['criterion_id']]['prompt']} (the entered fact {mine[:100]}, the research {other[:100]})")
+    # A finding that rests on little carries what Carmen knows about it, which the model that judged it does not.
+    for answer in answers:
+        if answer.get("basis") == "WEAK":
+            answer["rationale"] = f"{answer.get('rationale') or ''} {what_carmen_knows(by_id[answer['criterion_id']], research, given)}".strip()
     statements = [insert(database, "ai_run_answer", {"ai_run_id": run["id"], **answer}) for answer in answers]
     statements += [
         insert(database, "ai_run_service", {"ai_run_id": run["id"], "service_id": service_id, **own})
         for service_id, own in scores["services"].items()
     ]
+    # What the adapter left unknown with a note. A measured question that code answered is not unknown.
+    answered = {answer["criterion_id"] for answer in answers}
+    open_asked = {criterion["id"] for criterion in asked} - answered
+    left: list[Row] = output.get("unknown") or []
+    unknown = [item for item in left if item["criterion_id"] in open_asked]
+    for item in unknown:
+        about = what_carmen_knows(by_id[item["criterion_id"]], research, given)
+        statements.append(insert(database, "ai_run_unknown", {"ai_run_id": run["id"], **item, "note": f"{item['note']} {about}"}))
+    counted = [answer["basis"] for answer in answers]
+    reasons = [item.get("reason") for item in unknown]
+    parts = [(counted.count(code), words) for code, words in BASIS_WORDS]
+    used = ", ".join(f"{count} {words}" for count, words in parts if count)
+    noted = f" ({used})" if used else ""
+    if unknown:
+        noted += f"; {len(unknown)} left unknown, each with a note on the run ({reasons.count('WEAK_EVIDENCE')} weak evidence, {reasons.count('NOT_SURE')} not sure)"
+    if differ:
+        noted += f"; the research differs from a fact that a person entered for {len(differ)}: {'; '.join(differ)}"
     said = (
-        f"{len(answers)} answers; Fit {scores['fit_score']}, Need {scores['need_score']},"
+        f"{len(answers)} answers{noted}; Fit {scores['fit_score']}, Need {scores['need_score']},"
         f" recommendation {scores['recommendation']}. Nothing was applied"
     )
     return statements, {**output, **scores}, said
@@ -392,7 +518,23 @@ async def start_waiting(env: Any, run_id: str) -> None:
             await database.prepare(fail + "id = ?").bind(now_ms(), row["id"]).run()
 
 
-async def process_run(env: Any, run_id: str) -> bool:
+# The longest one run may take: the fallback for the setting ai.run.timeout_seconds. A queue delivery
+# ends after 15 minutes, and a run that is cut off with it records nothing.
+TIMEOUT_SETTING = "ai.run.timeout_seconds"
+RUN_SECONDS = 300
+
+
+async def run_seconds(database: Any, run_id: str) -> int:
+    """How long a run may take. Never raises: a setting that cannot be read gives the fallback."""
+    try:
+        found = await database.prepare("SELECT value FROM setting WHERE key = ?").bind(TIMEOUT_SETTING).first()
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "read_timeout", "error": type(e).__name__}))
+        return RUN_SECONDS
+    return min(600, whole_setting(found["value"] if found else None, RUN_SECONDS, 30))
+
+
+async def process_run(env: Any, run_id: str, most_seconds: int | None = None) -> bool:
     """Carry out one queued run. Never raises: a failure is recorded on the run. False when the failure
     could not be recorded, so that the queue delivers the message again and the run is then marked
     as interrupted, not left RUNNING."""
@@ -423,11 +565,17 @@ async def process_run(env: Any, run_id: str) -> bool:
             run_log(run_id, "skipped", "another delivery has the run")
             return True
         model = await database.prepare("SELECT * FROM ai_model WHERE id = ?").bind(run["ai_model_id"]).first()
+        if problem := ai.model_problem(model):
+            raise ai.RunError(f"The model cannot run: {problem}")
+        seconds = await run_seconds(database, run_id)
+        if most_seconds is not None:
+            seconds = min(seconds, most_seconds)
+        work = research_statements if run["kind"] == "RESEARCH" else scoring_statements
         clock = time.monotonic()
-        if run["kind"] == "RESEARCH":
-            statements, output, said = await research_statements(env, run, model)
-        else:
-            statements, output, said = await scoring_statements(env, run, model)
+        try:
+            statements, output, said = await asyncio.wait_for(work(env, run, model), seconds)
+        except TimeoutError as e:
+            raise ai.RunError(f"The model did not finish within {seconds} seconds") from e
         model_ms = int((time.monotonic() - clock) * 1000)
 
         tokens_in, tokens_out = ai.token_counts(output)
@@ -504,7 +652,7 @@ async def compare_runs(request: Request, company_id: str, run_ids: str) -> JSONR
     try:
         sql = f"{RUN_SELECT} WHERE r.company_id = ? AND r.kind = 'SCORING' AND r.id IN ({marks})"
         runs = await database.prepare(sql).bind(company_id, *wanted).all()
-        sql = f"SELECT ai_run_id, criterion_id, value, points, probability, rationale FROM ai_run_answer WHERE ai_run_id IN ({marks})"
+        sql = f"SELECT * FROM {RUN_ANSWERS} WHERE ai_run_id IN ({marks})"
         answers = await database.prepare(sql).bind(*wanted).all()
         sql = "SELECT criterion_id, value, points, source, ai_run_id FROM rubric_answer WHERE company_id = ?"
         effect = await database.prepare(sql).bind(company_id).all()
@@ -517,7 +665,7 @@ async def compare_runs(request: Request, company_id: str, run_ids: str) -> JSONR
 
     by_run: dict[str, dict[str, Row]] = {run_id: {} for run_id in wanted}
     for answer in answers["results"]:
-        own = {column: answer[column] for column in ("value", "points", "probability", "rationale")}
+        own = {column: answer[column] for column in ("value", "points", "probability", "rationale", *DETAIL_COLUMNS)}
         by_run[answer["ai_run_id"]][answer["criterion_id"]] = own
     in_effect = {row["criterion_id"]: row for row in effect["results"]}
     return JSONResponse({"runs": found, "items": ai.compare(criteria["results"], in_effect, by_run)})
@@ -538,7 +686,7 @@ async def get_run(request: Request, run_id: str) -> JSONResponse:
             return JSONResponse({**run, "dossier": dossier["dossier"], "facts": facts["results"]})
         sql = (
             "SELECT a.criterion_id, c.section, c.service_id, c.prompt, c.answer_type, a.value, a.points, a.probability,"
-            f" a.rationale FROM ai_run_answer a JOIN rubric_criterion c ON c.id = a.criterion_id"
+            f" a.rationale, {', '.join(f'a.{column}' for column in DETAIL_COLUMNS)} FROM {RUN_ANSWERS} a JOIN rubric_criterion c ON c.id = a.criterion_id"
             " LEFT JOIN service s ON s.id = c.service_id WHERE a.ai_run_id = ?"
             " ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"
         )
@@ -694,13 +842,17 @@ async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
                 if earned is not None:
                     new[row["criterion_id"]] = row["value"]
                     inserts.append(database.prepare(sql).bind(company_id, row["criterion_id"], row["value"], earned, run_id, caller))
-            # An answer that changes or goes away is an edit, and is recorded first. A first answer is not.
-            before = {key: value for key, value in old.items() if new.get(key) != value}
-            after = {key: new.get(key) for key in before}
-            scores = score(criteria, new, services, thresholds)
+            # The current answer stays when the run has none for its question, whoever or whatever gave it.
+            final = {**old, **new}
+            # An answer that changes is an edit, and is recorded first. A first answer is not.
+            before = {key: value for key, value in old.items() if final[key] != value}
+            after = {key: final[key] for key in before}
+            scores = score(criteria, final, services, thresholds)
             prompts = {key: by_id[key]["prompt"] for key in before}
             statements = await audit(request, "the answers", company_id, before, after, answer_subject(prompts, run["model_label"])) if after else []
-            statements.append(database.prepare("DELETE FROM rubric_answer WHERE company_id = ?").bind(company_id))
+            # The write holds the rule itself: it removes only the answers that this run replaces.
+            removed = "DELETE FROM rubric_answer WHERE company_id = ? AND criterion_id IN (SELECT value FROM json_each(?))"
+            statements.append(database.prepare(removed).bind(company_id, json.dumps(list(new))))
             statements += inserts
             statements += score_writes(request, company, scores)
             statements.append(database.prepare(f"UPDATE ai_run SET applied_at = {NOW} WHERE id = ?").bind(run_id))

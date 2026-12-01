@@ -25,6 +25,7 @@ import app as api  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
 import outbox  # noqa: E402
+import proposals  # noqa: E402
 import runs  # noqa: E402
 import scheduler  # noqa: E402
 import scores  # noqa: E402
@@ -83,6 +84,74 @@ class Database:
         except sqlite3.Error as e:
             self.link.rollback()
             raise RuntimeError(f"D1_ERROR: {e}") from e
+
+
+RETIRED = ("05", "10", "11", "12", "13", "14")  # the ends of the ids that migration 0036 retires
+
+
+def model_uuid(end: str) -> str:
+    return f"00000000-0000-4000-8000-0000000000{end}"
+
+
+class ModelCatalog(unittest.TestCase):
+    """The models as the migrations leave them (specs/072-add-ai-models/spec.md)."""
+
+    def rows(self, database: Database, sql: str) -> list[Any]:
+        return asyncio.run(database.prepare(sql).all())["results"]
+
+    def test_a_job_may_try_every_model_and_scoring_prefers_the_models_that_only_score(self):
+        database = Database()
+        sonnet, gpt, glm = "claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3"
+        llama, haiku, deepseek = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
+        for capability, expected in (
+            ("can_research", [sonnet, gpt, glm, llama, haiku, deepseek]),
+            ("can_score", ["jev-1.14.0", sonnet, gpt, glm, haiku, deepseek]),  # Jev before the default, which also researches
+        ):
+            found = asyncio.run(proposals.proposal_models(database, model_uuid("01"), capability))
+            self.assertEqual([model["model_id"] for model in found], expected, capability)
+        self.assertEqual(self.rows(database, "SELECT * FROM setting WHERE key = 'proposal.max_tries'"), [])
+
+    def test_research_leaves_time_for_scoring(self):
+        self.assertGreaterEqual(proposals.SCORING_SECONDS, proposals.SHORTEST_TRY)
+        self.assertGreater(proposals.JOB_SECONDS - proposals.SCORING_SECONDS, proposals.SHORTEST_TRY)
+
+    def test_the_models_that_are_left_can_run_and_have_a_list_price(self):
+        rows = self.rows(Database(), "SELECT * FROM ai_model ORDER BY sort_order")
+        self.assertEqual(
+            [row["model_id"] for row in rows],
+            ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.14.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
+        )
+        for row in rows:
+            self.assertIsNone(proposals.ai.model_problem(row), row["model_id"])
+            if row["provider"] != "STUB":
+                self.assertIsNotNone(row["input_usd_per_mtok"], row["model_id"])
+                self.assertIsNotNone(row["output_usd_per_mtok"], row["model_id"])
+        self.assertEqual([row["model_id"] for row in rows if row["can_research"] and not row["can_score"]], ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"])
+        self.assertEqual(set(proposals.ai.WORKERS_AI_CONTEXT), {row["model_id"] for row in rows if row["provider"] == "WORKERS_AI"})
+
+    def test_the_list_prices_are_plain_dollars_for_one_million_tokens(self):
+        prices = {row["label"]: (row["input_usd_per_mtok"], row["output_usd_per_mtok"]) for row in self.rows(Database(), "SELECT * FROM ai_model WHERE provider != 'STUB'")}
+        self.assertEqual(
+            prices,
+            {"Claude": (2, 10), "gpt-oss-120b": (0.35, 0.75), "GLM-5.3": (1.4, 4.4), "Llama 3.3 70B": (0.293, 2.253),
+             "Jev": (0.042, 0), "Claude Haiku 5.5": (0.1, 0.5), "DeepSeek V4.1 Flash": (0.3, 1.2)},
+        )
+
+    def test_a_retired_model_with_a_run_is_kept_disabled_and_its_run_is_kept(self):
+        every = gen_models.migrations()
+        at = next(index for index, path in enumerate(every) if "0036_" in str(path))
+        link = gen_models.database(every[:at])
+        link.execute("PRAGMA foreign_keys = ON")
+        link.execute("INSERT INTO app_user (id, email, display_name, role) VALUES ('u1', 'a@example.com', 'A', 'ADMIN')")
+        link.execute("INSERT INTO company (id, name) VALUES ('c1', 'Acme')")
+        link.execute("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) VALUES ('r1', 'c1', 'SCORING', ?, 'SUCCEEDED')", (model_uuid("13"),))
+        link.execute("UPDATE setting SET value = ? WHERE key = 'ai.default_scoring_model'", (model_uuid("14"),))
+        link.executescript(pathlib.Path(every[at]).read_text())
+        marks = ", ".join("?" * len(RETIRED))
+        left = link.execute(f"SELECT id, active FROM ai_model WHERE id IN ({marks})", [model_uuid(end) for end in RETIRED]).fetchall()
+        self.assertEqual([tuple(row) for row in left], [(model_uuid("13"), 0)])
+        self.assertEqual(link.execute("SELECT COUNT(*) FROM ai_run").fetchone()[0], 1)
+        self.assertEqual(link.execute("SELECT value FROM setting WHERE key = 'ai.default_scoring_model'").fetchone()[0], model_uuid("01"))
 
 
 class Handlers(unittest.TestCase):
@@ -580,6 +649,211 @@ class Handlers(unittest.TestCase):
         ids = [f"id{number}" for number in range(runs.MAX_IDS + 1)]
         self.assertIsNone(asyncio.run(runs.usable_models(self.database, ids, "can_score")))
         self.assertEqual(self.call(runs.compare_runs, company_id="c1", run_ids=",".join(ids))[0], 400)
+
+    def queued(self, run: str, kind: str = "RESEARCH", provider: str = "STUB") -> Any:
+        column = "can_research" if kind == "RESEARCH" else "can_score"
+        sql = f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT ?, 'c1', ?, id, 'QUEUED' FROM ai_model WHERE provider = ? AND {column} = 1 ORDER BY sort_order LIMIT 1"
+        self.put(sql, run, kind, provider)
+        return type("Env", (), {"DB": self.database})()
+
+    def said(self, run: str) -> str:
+        return str(self.get("SELECT status || ': ' || COALESCE(error, '') FROM ai_run WHERE id = ?", run)[0])
+
+    def test_a_research_run_with_no_facts_fails(self):
+        env = self.queued("r1")
+        with unittest.mock.patch.object(api.ai, "clean_facts", return_value=[]):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.said("r1"), "FAILED: The research found no facts about the company")
+
+    def test_a_scoring_run_fails_when_no_answer_can_be_used_and_not_when_there_is_none(self):
+        class Says:
+            def __init__(self, answers: list[Any]) -> None:
+                self.answers = answers
+
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                return {"answers": self.answers}
+
+        wrong = [{"criterion_id": "no-such-question", "value": "YES"}]
+        for run, answers, said in (("r1", wrong, "FAILED: None of the model's answers could be used"), ("r2", [], "SUCCEEDED: ")):
+            env = self.queued(run, "SCORING", "CLAUDE")
+            with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Says(answers)}):
+                self.assertTrue(asyncio.run(runs.process_run(env, run)))
+            self.assertEqual(self.said(run), said)
+
+    def test_a_question_left_unknown_is_shown_with_its_note_and_is_no_answer(self):
+        asked: list[str] = []
+
+        class WeakNo:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                asked.extend(row["id"] for row in criteria if row["answer_type"] == "YES_NO")
+                return {"answers": [{"criterion_id": asked[0], "value": "YES"}], "unknown": [{"criterion_id": asked[1], "note": "weak", "reason": "WEAK_EVIDENCE", "leaning": "NO", "leaning_probability": 0.9, "evidence": 0.1, "evidence_needed": 0.7, "question": "As asked?"}]}
+
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": WeakNo()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.get("SELECT criterion_id FROM ai_run_answer WHERE ai_run_id = 'r1'"), [asked[0]])
+        self.assertIn("1 left unknown, each with a note on the run (1 weak evidence, 0 not sure)", self.entries()[-1])
+        status, shown = self.call(runs.get_run, run_id="r1")
+        self.assertEqual(status, 200)
+        self.assertEqual({row["criterion_id"]: row["value"] for row in shown["answers"]}, {asked[0]: "YES", asked[1]: None})
+        left = next(row for row in shown["answers"] if row["value"] is None)
+        self.assertEqual(left["rationale"], "weak No research report was scored, only the company's own facts.")
+        self.assertEqual([left[column] for column in runs.DETAIL_COLUMNS], [None, None, "WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
+        self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [0, 0, 0, 1, 1, 0])
+        status, compared = self.call(runs.compare_runs, company_id="c1", run_ids="r1")
+        own = {row["criterion_id"]: row["runs"]["r1"] for row in compared["items"]}
+        self.assertEqual((status, own[asked[1]]["value"], own[asked[1]]["rationale"]), (200, None, left["rationale"]))
+        # Applying the run makes no answer of it.
+        self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
+        self.assertEqual(self.get("SELECT criterion_id FROM rubric_answer WHERE company_id = 'c1'"), [asked[0]])
+
+    def test_a_run_records_what_each_answer_rests_on_and_the_numbers_of_each_kind(self):
+        class Judge:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                one, two = [row["id"] for row in criteria if row["answer_type"] == "YES_NO"][:2]
+                marks = {one: {"basis": "STRONG", "evidence": 0.9, "evidence_needed": 0.7}, two: {"basis": "WEAK", "evidence": 0.2, "evidence_needed": 0.7}}
+                # What an answer says of itself is never believed.
+                return {"answers": [{"criterion_id": one, "value": "YES", "basis": "FACT"}, {"criterion_id": two, "value": "YES"}], "marks": marks}
+
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'uptime_percent', '100', 'UPTIME_CHECK')")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Judge()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.get("SELECT basis FROM ai_run_answer WHERE ai_run_id = 'r1' ORDER BY basis"), ["FACT", "STRONG", "WEAK"])
+        self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run_answer WHERE ai_run_id = 'r1' AND question IS NULL"), [0])
+        self.assertIn("3 answers (1 on strong evidence, 1 on weak evidence, 1 from facts);", self.entries()[-1])
+        shown = self.call(runs.get_run, run_id="r1")[1]
+        self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
+        stats = self.call(api.model_stats)[1]["items"][0]
+        self.assertEqual([stats[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
+
+    def test_code_takes_a_judged_answer_from_its_fact_and_asks_no_model_for_it(self):
+        asked: list[str] = []
+
+        class Notes:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                asked.extend(str(row["enrichment_key"]) for row in criteria)
+                return {"answers": []}
+
+        env = self.queued("r0")
+        self.put("UPDATE ai_run SET status = 'SUCCEEDED' WHERE id = 'r0'")
+        for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("current_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"))):
+            self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES (?, 'r0', ?, ?)", f"fact{number}", key, value)
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'mobile_friendly', 'NO', 'MANUAL')")
+        # What a person entered beats what the research says.
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f2', 'c1', 'has_website', 'NO', 'MANUAL')")
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        self.put("UPDATE ai_run SET input_run_id = 'r0' WHERE id = 'r1'")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Notes()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        rows = self.database.link.execute(
+            "SELECT c.enrichment_key, a.value, a.basis, a.rationale FROM ai_run_answer a JOIN rubric_criterion c ON c.id = a.criterion_id WHERE a.ai_run_id = 'r1'"
+        ).fetchall()
+        got = {row[0]: (row[1], row[2]) for row in rows}
+        self.assertEqual(got, {"has_website": ("NO", "FACT"), "core_web_vitals_mobile": ("NO", "FACT"), "current_provider": ("AGENCY", "FACT"), "mobile_friendly": ("NO", "FACT")})
+        said = {row[0]: row[3] for row in rows}
+        self.assertTrue(said["has_website"].endswith('It is a fact that a person entered. The research that was scored says "YES", which differs.'))
+        # Where the two differ is stored, shown on the run, and said in the timeline; nowhere else.
+        shown = self.call(runs.get_run, run_id="r1")[1]["answers"]
+        self.assertEqual([row["research_value"] for row in shown if row["research_value"]], ["YES"])
+        self.assertIn("the research differs from a fact that a person entered for 1:", self.entries()[-1])
+        self.assertIn("(the entered fact NO, the research YES)", self.entries()[-1])
+        self.assertIn("from the research that was scored. The research was by", said["core_web_vitals_mobile"])
+        self.assertTrue(said["mobile_friendly"].endswith("It is a fact that a person entered."))
+        # A fact that is no answer, and a key the research gives two values for, are left to the model.
+        self.assertEqual({"employee_count", "https"} - set(asked), set())
+        self.assertEqual(set(got) & set(asked), set())
+
+    def test_a_fact_whose_value_a_person_changes_becomes_theirs(self):
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f9', 'c1', 'https', 'YES', 'AI')")
+        source = "SELECT source FROM enrichment_fact WHERE id = 'f9'"
+        self.assertEqual(self.call(api.update_fact, fact_id="f9", body={"notes": "seen"})[0], 200)
+        self.assertEqual(self.get(source), ["AI"])
+        self.assertEqual(self.call(api.update_fact, fact_id="f9", body={"value": "no"})[0], 200)
+        self.assertEqual(self.get(source), ["MANUAL"])
+
+    def test_what_carmen_knows_names_the_research_and_a_tied_fact(self):
+        searched = runs.research_words({"label": "Claude", "web_search": 1, "search_count": 1})
+        self.assertEqual(searched, "The research was by Claude, with 1 web search.")
+        self.assertIn("cannot search the web", runs.research_words({"label": "DeepSeek", "web_search": 0, "search_count": None}))
+        tied = {"enrichment_key": "pagespeed_mobile"}
+        self.assertEqual(runs.what_carmen_knows({}, searched, []), searched)
+        self.assertIn("pagespeed_mobile, which was not among the facts", runs.what_carmen_knows(tied, searched, []))
+        self.assertIn('which was given as "95"', runs.what_carmen_knows(tied, searched, [{"key": "pagespeed_mobile", "value": 95}]))
+
+    def test_applying_a_run_keeps_every_current_answer_that_the_run_does_not_replace(self):
+        one, two, three = self.get("SELECT id FROM rubric_criterion WHERE answer_type = 'YES_NO' AND active = 1 ORDER BY id LIMIT 3")
+        mine = "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, answered_by) VALUES ('c1', ?, 'NO', 0, 'MANUAL', 'u1')"
+        self.put(mine, one)
+        self.put(mine, two)
+        self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points, source) VALUES ('c1', ?, 'YES', 1, 'AI')", three)
+
+        class OnlyTwo:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                return {"answers": [{"criterion_id": two, "value": "YES"}]}
+
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": OnlyTwo()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
+        left = self.database.link.execute("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = 'c1'").fetchall()
+        # Replaced where the run has an answer. Where it has none, a person's and an earlier run's both stay.
+        self.assertEqual({row[0]: (row[1], row[2]) for row in left}, {one: ("NO", "MANUAL"), two: ("YES", "AI"), three: ("YES", "AI")})
+        self.assertEqual(self.call(api.model_stats)[0], 200)
+
+    def test_only_a_model_of_the_adapter_that_searches_directly_has_web_search(self):
+        self.assertEqual(self.get("SELECT DISTINCT provider FROM ai_model WHERE web_search = 1"), ["CLAUDE"])
+        self.assertEqual(api.ai.claude_search_body("any-claude-model", "p", 5)["tools"][0]["allowed_callers"], ["direct"])
+
+    def test_a_model_that_does_not_finish_in_time_fails_the_run(self):
+        class Slow:
+            async def research(self, env: Any, model: Any, company: Any) -> Any:
+                await asyncio.sleep(30)
+                return {}
+
+        env = self.queued("r1")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"STUB": Slow()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1", 0)))
+        self.assertEqual(self.said("r1"), "FAILED: The model did not finish within 0 seconds")
+
+    def test_the_time_a_run_may_take_is_a_setting_with_a_fallback(self):
+        for stored, seconds in (("300", 300), ("45", 45), ("5000", 600), ("nonsense", runs.RUN_SECONDS)):
+            self.put("UPDATE setting SET value = ? WHERE key = 'ai.run.timeout_seconds'", stored)
+            self.assertEqual(asyncio.run(runs.run_seconds(self.database, "r1")), seconds, stored)
+
+    def test_a_job_with_no_time_left_tries_no_model(self):
+        models = [{"id": "x", "label": "X"}]
+        with unittest.mock.patch.object(proposals, "proposal_log") as log:
+            found = asyncio.run(proposals.first_success(None, "a1", "c1", "RESEARCH", models, [], proposals.time.monotonic() + 10))
+        self.assertIsNone(found)
+        self.assertEqual(log.call_args.args[1], "out_of_time")
+
+    def test_a_model_the_code_cannot_run_is_not_enabled_and_a_bad_price_is_refused(self):
+        gpt = model_uuid("02")
+        for body in ({"model_id": "@cf/unknown/model"}, {"provider": "WORKERS_AI_DECISION"}, {"input_usd_per_mtok": -1}, {"output_usd_per_mtok": records.MOST_PRICE + 1}, {"input_usd_per_mtok": float("nan")}, {"input_usd_per_mtok": 10**400}, {"input_usd_per_mtok": "2"}):
+            self.assertEqual(self.call(api.update_model, model_id=gpt, body=body)[0], 400, body)
+        new = {"provider": "WORKERS_AI", "model_id": "@cf/unknown/model", "label": "New", "can_score": True}
+        self.assertEqual(self.call(api.create_model, body=new)[0], 400)
+
+    def test_a_model_that_becomes_another_model_loses_the_old_price(self):
+        status, row = self.call(api.update_model, model_id=model_uuid("01"), body={"model_id": "claude-next"})
+        self.assertEqual((status, row["input_usd_per_mtok"], row["output_usd_per_mtok"]), (200, None, None))
+        status, row = self.call(api.update_model, model_id=model_uuid("01"), body={"model_id": "claude-third", "input_usd_per_mtok": 5})
+        self.assertEqual((row["input_usd_per_mtok"], row["output_usd_per_mtok"]), (5.0, None))
+
+    def test_a_price_set_while_a_model_is_renamed_does_not_stay_on_the_new_one(self):
+        sonnet = model_uuid("01")
+        self.put("UPDATE ai_model SET input_usd_per_mtok = NULL, output_usd_per_mtok = NULL WHERE id = ?", sonnet)
+        self.later(f"UPDATE ai_model SET input_usd_per_mtok = 7 WHERE id = '{sonnet}'")
+        status, row = self.call(api.update_model, model_id=sonnet, body={"model_id": "claude-next"})
+        self.assertEqual((status, row["input_usd_per_mtok"]), (200, None))
+
+    def test_a_model_is_not_enabled_when_it_became_another_model_in_between(self):
+        gpt = model_uuid("02")
+        self.put("UPDATE ai_model SET active = 0 WHERE id = ?", gpt)
+        self.later(f"UPDATE ai_model SET model_id = '@cf/unknown/model' WHERE id = '{gpt}'")
+        self.assertEqual(self.call(api.update_model, model_id=gpt, body={"active": True})[0], 400)
+        self.assertEqual(self.get("SELECT active FROM ai_model WHERE id = ?", gpt), [0])
 
 
 if __name__ == "__main__":

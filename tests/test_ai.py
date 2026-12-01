@@ -15,6 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
 
 import ai  # noqa: E402
 import pages  # noqa: E402
+import scoring  # noqa: E402
 
 Row = dict[str, Any]
 CHOICES = json.dumps({"choices": [{"code": "A", "points": 1}, {"code": "B", "points": 0.5}]})
@@ -208,6 +209,16 @@ def reply(text: str | None = None, stop: str = "end_turn", content: list[Row] | 
     return {"content": blocks, "stop_reason": stop, "usage": usage}
 
 
+def searched(text: str, searches: int = 0) -> Row:
+    """A reply of a research request in which a web search gave results."""
+    blocks: list[Row] = [{"type": "web_search_tool_result", "content": [{"url": "https://acme.com"}]}, {"type": "text", "text": text}]
+    return reply(content=blocks, searches=searches)
+
+
+def search_failed(code: str) -> Row:
+    return {"type": "web_search_tool_result", "content": {"type": "web_search_tool_result_error", "error_code": code}}
+
+
 class FakeClaude:
     """Stands in for the Messages API: returns canned replies in order and records each request."""
 
@@ -228,7 +239,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_the_search_request_caps_searches_and_asks_for_no_fixed_shape(self):
         body = ai.claude_search_body("claude-sonnet-5-5", "prompt", 5)
         self.assertEqual(body["model"], "claude-sonnet-5-5")
-        self.assertEqual(body["tools"], [{"type": ai.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 5}])
+        self.assertEqual(body["tools"], [{"type": ai.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 5, "allowed_callers": ["direct"]}])
         self.assertNotIn("output_config", body)  # web search returns citations, which a fixed JSON shape refuses
 
     def test_the_json_request_has_a_schema_and_no_tools(self):
@@ -253,7 +264,7 @@ class ClaudeRequests(unittest.TestCase):
         check(ai.ANSWERS_SCHEMA)
 
     def test_prompts_are_files_with_named_placeholders(self):
-        research = ai.render("research", services="Web Hosting", company=ai.company_text(COMPANY))
+        research = ai.render("research", services="Web Hosting", company=ai.company_text(COMPANY), max_searches="5")
         self.assertIn("Web Hosting", research)
         self.assertIn("<company_data>\nname: Acme\nwebsite: https://acme.com\n</company_data>", research)
         self.assertNotIn("555", research)
@@ -331,18 +342,19 @@ class ClaudeReplies(unittest.TestCase):
 class ClaudeAdapter(unittest.TestCase):
     def test_research_is_a_search_request_then_a_facts_request(self):
         facts = {"facts": [{"key": "has_website", "value": "YES", "source_url": "https://acme.com", "notes": None}]}
-        fake = FakeClaude((200, reply("The dossier.", searches=3)), (200, reply(json.dumps(facts))))
+        fake = FakeClaude((200, searched("The dossier.", searches=3)), (200, reply(json.dumps(facts))))
         result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "Web Hosting", KEYS, 5))
         self.assertEqual(result["dossier"], "The dossier.")
         self.assertEqual(result["facts"], facts["facts"])
         self.assertEqual((result["search_count"], result["input_tokens"], result["output_tokens"]), (3, 240, 60))
         self.assertEqual(fake.bodies[0]["tools"][0]["max_uses"], 5)
+        self.assertIn("at most 5 times", fake.bodies[0]["messages"][0]["content"])  # Claude is told the cap, not only held to it
         self.assertIn("The dossier.", fake.bodies[1]["messages"][0]["content"])
         self.assertNotIn("tools", fake.bodies[1])
 
     def test_a_paused_search_is_sent_back_unchanged(self):
         paused = reply(content=[{"type": "server_tool_use", "name": "web_search", "input": {}}], stop="pause_turn", searches=2)
-        fake = FakeClaude((200, paused), (200, reply("Done.", searches=1)), (200, reply('{"facts": []}')))
+        fake = FakeClaude((200, paused), (200, searched("Done.", searches=1)), (200, reply('{"facts": []}')))
         result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
         self.assertEqual((result["dossier"], result["search_count"]), ("Done.", 3))
         self.assertEqual(fake.bodies[1]["messages"][1], {"role": "assistant", "content": paused["content"]})
@@ -351,7 +363,7 @@ class ClaudeAdapter(unittest.TestCase):
     def test_a_search_paused_twice_keeps_both_parts(self):
         first = reply(content=[{"type": "server_tool_use", "name": "web_search", "input": {}}], stop="pause_turn")
         second = reply(content=[{"type": "web_search_tool_result", "content": []}], stop="pause_turn")
-        fake = FakeClaude((200, first), (200, second), (200, reply("Done.")), (200, reply('{"facts": []}')))
+        fake = FakeClaude((200, first), (200, second), (200, searched("Done.")), (200, reply('{"facts": []}')))
         asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
         sent = fake.bodies[2]["messages"]
         self.assertEqual(sent[-2:], [{"role": "assistant", "content": first["content"]}, {"role": "assistant", "content": second["content"]}])
@@ -363,17 +375,31 @@ class ClaudeAdapter(unittest.TestCase):
             asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
 
     def test_unreadable_facts_are_asked_for_once_more_without_searching_again(self):
-        fake = FakeClaude((200, reply("Dossier.", searches=2)), (200, reply("oops")), (200, reply('{"facts": []}')))
+        fake = FakeClaude((200, searched("Dossier.", searches=2)), (200, reply("oops")), (200, reply('{"facts": []}')))
         result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
         self.assertEqual((result["facts"], result["search_count"]), ([], 2))
         self.assertEqual([("tools" in body) for body in fake.bodies], [True, False, False])
-        twice = FakeClaude((200, reply("Dossier.")), (200, reply("oops")), (200, reply("oops again")))
+        twice = FakeClaude((200, searched("Dossier.")), (200, reply("oops")), (200, reply("oops again")))
         with self.assertRaisesRegex(ai.RunError, "twice"):
             asyncio.run(ai.Claude(twice).run_research(None, "m", COMPANY, "s", KEYS, 5))
 
+    def test_research_with_no_search_that_gave_results_fails_before_the_facts_request(self):
+        for blocks, said in (([search_failed("max_uses_exceeded"), search_failed("invalid_tool_input")], r"\(invalid_tool_input, max_uses_exceeded\)"), ([], "gave no results, so")):
+            fake = FakeClaude((200, reply(content=[*blocks, {"type": "text", "text": "From memory."}])))
+            with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, said):
+                asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
+            self.assertEqual(len(fake.bodies), 1)
+
+    def test_one_search_that_failed_beside_one_that_worked_is_logged_and_the_run_goes_on(self):
+        mixed: list[Row] = [{"type": "web_search_tool_result", "content": [{"url": "u"}]}, search_failed("max_uses_exceeded"), {"type": "text", "text": "Dossier."}]
+        fake = FakeClaude((200, reply(content=mixed)), (200, reply('{"facts": []}')))
+        with self.assertLogs("carmen", level="INFO") as logs:
+            self.assertEqual(asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))["dossier"], "Dossier.")
+        self.assertIn("max_uses_exceeded", logs.output[0])
+
     def test_an_empty_dossier_and_an_api_error_fail_the_run(self):
         with self.assertRaisesRegex(ai.RunError, "no dossier"):
-            asyncio.run(ai.Claude(FakeClaude((200, reply("")))).run_research(None, "m", COMPANY, "s", KEYS, 5))
+            asyncio.run(ai.Claude(FakeClaude((200, searched("")))).run_research(None, "m", COMPANY, "s", KEYS, 5))
         error = {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}
         with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "529"):
             asyncio.run(ai.Claude(FakeClaude((529, error))).run_research(None, "m", COMPANY, "s", KEYS, 5))
@@ -547,12 +573,13 @@ class Pages(unittest.TestCase):
 
 
 class WorkersAIAdapter(unittest.TestCase):
-    LLAMA = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    LLAMA = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"  # the smallest context
     WEB = {"https://acme.com": ("https://acme.com/", HOME), "https://acme.com/about": "<p>" + "About Acme. " * 20000 + "</p>"}
 
     def test_the_pages_are_sized_to_the_model(self):
         self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 16500 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/unknown/model"), ai.workers_ai_limits(self.LLAMA))
+        self.assertEqual(ai.workers_ai_limits("@cf/deepseek-ai/deepseek-v4.1-flash-1017"), (16000, 40000 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/zai-org/glm-5.3"), (16000, 40000 * 3))
 
     def test_research_reads_the_site_then_asks_for_a_dossier_and_its_facts(self):
@@ -598,7 +625,31 @@ class WorkersAIAdapter(unittest.TestCase):
     def test_a_refusal_a_cut_off_and_an_empty_dossier_fail_the_run(self):
         for canned, message in ((chat("x", refusal="No."), "declined"), (chat("x", finish="length"), "cut off"), (chat(None), "no dossier"), ({}, "no dossier")):
             with self.assertRaisesRegex(ai.RunError, message):
-                asyncio.run(ai.WorkersAI(FakeModel(canned), FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
+                asyncio.run(ai.WorkersAI(FakeModel(canned, canned), FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
+
+    def test_a_cut_off_answer_is_asked_for_once_more_with_twice_the_room_and_both_are_counted(self):
+        model = FakeModel(chat("Dos", finish="length"), chat("Dossier"), chat('{"facts": []}'))
+        with self.assertLogs("carmen", level="INFO"):
+            result = asyncio.run(ai.WorkersAI(model, FakeSite(self.WEB)).run_research(None, "@cf/openai/gpt-oss-120b", COMPANY, "s", KEYS, 8))
+        first, second = model.calls[0][1]["max_tokens"], model.calls[1][1]["max_tokens"]
+        self.assertEqual((result["dossier"], second, result["input_tokens"]), ("Dossier", first * 2, 300))
+
+    def test_a_second_try_never_asks_for_more_than_the_window_holds(self):
+        for prompt, asked in (("x" * 3 * 14_000, [6000, 10_000]), ("x" * 3 * 19_000, [6000])):
+            body = {"messages": [{"role": "user", "content": prompt}], "max_tokens": 6000}
+            model = FakeModel(chat("a", finish="length"), chat("b"))
+            with self.assertLogs("carmen", level="INFO"):
+                asyncio.run(ai.WorkersAI(model).ask(None, self.LLAMA, body, []))
+            self.assertEqual([sent["max_tokens"] for _, sent in model.calls], asked)
+
+    def test_a_time_out_of_workers_ai_is_named(self):
+        class Gone:
+            async def run(self, model_id: str, body: Any) -> Any:
+                raise RuntimeError("AiError: 3046: Request timeout")
+
+        env = type("Env", (), {"AI": Gone()})()
+        with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "did not answer in time"):
+            asyncio.run(ai.workers_ai_run(env, "m", {}))
 
     def test_scoring_is_one_request_with_a_fixed_shape(self):
         answers = {"answers": [{"criterion_id": "c1", "value": "YES", "probability": 0.8, "rationale": "It says so."}]}
@@ -655,26 +706,61 @@ class TypeSafeAdapter(unittest.TestCase):
         parts = ai.material_parts(self.MATERIAL)
         choice = {"type": "choice", "choice": "B", "confidence": 0.7, "probabilities": {"A": 0.2, "B": 0.8}}
         _, reply = judged(c1=0.9, c1_answerable=0.35, c2=levels(4), c2_answerable=0.8, c4=choice, c4_answerable=0.95)
-        got = {answer["criterion_id"]: answer for answer in ai.typesafe_answers(self.ASKED, reply["answers"], parts)}
+        got = {answer["criterion_id"]: answer for answer in ai.typesafe_answers(self.ASKED, reply["answers"], parts)[0]}
         self.assertEqual((got["c1"]["value"], got["c1"]["probability"]), ("YES", 0.9))
         self.assertEqual((got["c2"]["value"], got["c2"]["probability"]), ("4", 0.6))
         self.assertEqual((got["c4"]["value"], got["c4"]["probability"]), ("B", 0.8))
-        # A number is taken from the facts, not from the model.
-        self.assertEqual((got["c3"]["value"], got["c3"]["probability"], got["c3"]["rationale"]), ("12", None, "Taken from the fact employee_count."))
+        # Jev gives no number; code takes one from its fact before any model is asked.
+        self.assertNotIn("c3", got)
         # Jev writes no reason, so the rationale holds its numbers. A sure answer on thin material is marked.
-        self.assertEqual(got["c1"]["rationale"], "Jev: yes 0.90. Enough information to answer: 0.35 (weak evidence).")
+        self.assertEqual(got["c1"]["rationale"], f"Jev: yes 0.90. Enough information to answer: 0.35 (weak evidence). {ai.WEAK_MEANS}")
+        # Each answer says what it rests on, and every "weak evidence" says what that means.
+        self.assertEqual({key: (answer["basis"], answer["evidence"]) for key, answer in got.items()}, {"c1": ("WEAK", 0.35), "c2": ("STRONG", 0.8), "c4": ("STRONG", 0.95)})
+        self.assertIn("below 0.70, or was missing", ai.WEAK_MEANS)
         self.assertEqual(got["c2"]["rationale"], "Jev: level 4 at 0.60. Enough information to answer: 0.80.")
         self.assertEqual(got["c4"]["rationale"], "Jev: B at 0.80. Enough information to answer: 0.95.")
         kept, dropped = ai.clean_answers(list(got.values()), CRITERIA)
-        self.assertEqual((len(kept), dropped), (4, 0))
+        self.assertEqual((len(kept), dropped), (3, 0))
 
-        _, no = judged(c1=0.1)
-        self.assertEqual([(a["value"], a["probability"], a["rationale"]) for a in ai.typesafe_answers(self.ASKED[:1], no["answers"], {})], [("NO", 0.9, "Jev: no 0.90.")])
+        # A NO is kept only on enough evidence. Otherwise it is unknown, with a note that says why.
+        _, no = judged(c1=0.1, c1_answerable=0.7)
+        kept, unknown = ai.typesafe_answers(self.ASKED[:1], no["answers"], {})
+        self.assertEqual(([(a["value"], a["probability"], a["rationale"]) for a in kept], unknown), ([("NO", 0.9, "Jev: no 0.90. Enough information to answer: 0.70.")], []))
+        for companion, evidence, scored in (
+            ({"c1_answerable": 0.07}, 0.07, 'Asked "is there enough information to answer this?", Jev scored 0.07; 0.70 is needed.'),
+            ({}, None, "Jev did not score whether there was enough information; 0.70 is needed."),
+        ):
+            _, thin = judged(c1=0.1, **companion)
+            kept, [left] = ai.typesafe_answers(self.ASKED[:1], thin["answers"], {"dossier": "x" * 2129})
+            note = f"Jev scored NO (0.90) on weak evidence, so this is left unknown. {ai.WEAK_MEANS} {scored} Jev had 0 facts and a research report of 2,129 characters."
+            self.assertEqual((kept, left["note"], left["reason"], left["leaning"], left["evidence"], left["evidence_needed"]), ([], note, "WEAK_EVIDENCE", "NO", evidence, 0.7))
+            self.assertEqual((round(left["leaning_probability"], 2), left["question"]), (0.9, ai.question_text(self.ASKED[0])))
+        # A yes or no that Jev is not sure of, and a rating on weak evidence, are noted too.
+        _, torn = judged(c1=0.55, c1_answerable=0.9, c2=levels(4), c2_answerable=0.4)
+        kept, [first, second] = ai.typesafe_answers(self.ASKED[:2], torn["answers"], {"facts": {"a": "b"}})
+        self.assertEqual(kept, [])
+        self.assertEqual((first["reason"], first["leaning"], first["leaning_probability"]), ("NOT_SURE", None, 0.55))
+        self.assertIn("not sure either way (yes 0.55)", first["note"])
+        self.assertIn("Jev had 1 fact and no research report.", first["note"])
+        self.assertEqual((second["reason"], second["leaning"], second["evidence"]), ("WEAK_EVIDENCE", "4", 0.4))
+        self.assertIn("Jev scored level 4 (0.60) on weak evidence", second["note"])
         # Between the thresholds, a companion that is not sure, a missing answer, a damaged one, and a number with no fact.
         _, unsure = judged(c1=0.5, c2=levels(4), c2_answerable=0.4, c4=choice)
-        self.assertEqual(ai.typesafe_answers(self.ASKED, unsure["answers"], {}), [])
+        kept, left = ai.typesafe_answers(self.ASKED, unsure["answers"], {})
+        self.assertEqual((kept, [(item["criterion_id"], item["reason"]) for item in left]), ([], [("c1", "NOT_SURE"), ("c2", "WEAK_EVIDENCE"), ("c4", "WEAK_EVIDENCE")]))
         _, damaged = judged(c1={"type": "noul", "noul": "high"}, c2={"type": "score", "probabilities": {}}, c2_answerable=0.9, c4="B", c4_answerable=0.9)
-        self.assertEqual(ai.typesafe_answers(self.ASKED, damaged["answers"], {}), [])
+        self.assertEqual(ai.typesafe_answers(self.ASKED, damaged["answers"], {}), ([], []))
+
+    def test_a_fact_answers_a_question_only_when_its_type_and_value_suit_it(self):
+        def answered(answer_type: str, kind: str, value: str, config: str | None = None) -> Any:
+            question = {**criterion("c1", answer_type, config), "enrichment_key": "k"}
+            found = scoring.fact_answer(question, {"k": value}, {"k": kind})
+            return found["value"] if found else None
+
+        self.assertEqual([answered("YES_NO", "YES_NO", "yes"), answered("YES_NO", "CODE", "PASS"), answered("RATING", "RATING", "4"), answered("NUMBER", "NUMBER", "12")], ["YES", "YES", "4", "12"])
+        # A fact of another type, a value that is no answer, and a measured question, which has its own rule.
+        self.assertEqual([answered("RATING", "NUMBER", "4"), answered("YES_NO", "NUMBER", "YES"), answered("RATING", "RATING", "9"), answered("NUMBER", "NUMBER", "about 10")], [None] * 4)
+        self.assertIsNone(answered("YES_NO", "YES_NO", "YES", '{"measured": true}'))
 
     def test_scoring_is_one_request_with_the_material_and_every_question(self):
         fake = FakeClaude(judged(c1=0.9))
@@ -682,13 +768,13 @@ class TypeSafeAdapter(unittest.TestCase):
         body = fake.bodies[0]
         self.assertEqual((body["model"], body["state"]), ("jev-1.14.0", ai.material_parts(self.MATERIAL)))
         self.assertEqual(body["questions"], ai.typesafe_questions(self.ASKED))
-        self.assertEqual({answer["criterion_id"] for answer in result["answers"]}, {"c1", "c3"})
+        self.assertEqual({answer["criterion_id"] for answer in result["answers"]}, {"c1"})
         self.assertEqual((result["input_tokens"], result["output_tokens"], result["model_id_used"]), (900, 12, "jev-1.14.0"))
 
     def test_only_number_criteria_need_no_request(self):
         fake = FakeClaude()
         result = asyncio.run(ai.TypeSafe(fake).score(None, self.JEV, self.ASKED[2:3], self.MATERIAL))
-        self.assertEqual((fake.bodies, len(result["answers"]), result["input_tokens"]), ([], 1, 0))
+        self.assertEqual((fake.bodies, len(result["answers"]), result["input_tokens"]), ([], 0, 0))
 
     def test_a_failed_call_is_an_error_and_never_an_answer(self):
         failure = {"detail": "state is too long: " + "x" * 50}
