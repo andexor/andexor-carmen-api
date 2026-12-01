@@ -165,7 +165,7 @@ With dynamic filtering Claude runs its searches from code of its own. On the pre
 | Haiku, `apache.org` | 2 | 10 | 6 |
 | Haiku, `mozilla.org` (nothing earlier that day) | 5 | 7 | 3 |
 
-These three were made before the prompt named the limit. On the same day DeepSeek (12 facts, 4 answers) and gpt-oss-120b (9 facts, 4 answers) succeeded with the changed Workers AI adapter. With `ai.run.timeout_seconds` at 30, a DeepSeek research run failed after 30 seconds with "The model did not finish within 30 seconds", and the scoring run that waited for it failed with it. The setting was put back to 300.
+These three were made before the prompt named the limit. With it named, a fourth run (Sonnet, `cloudflare.com`) used 5 searches, reported no failure, and gave 6 facts and 5 answers. Direct calls put every search result into the prompt, so research can read more tokens: this run read 116,984, the earlier Sonnet run 39,663, and the run of feature 010 54,134. Haiku's higher price starts above 100,000 prompt tokens. On the same day DeepSeek (12 facts, 4 answers) and gpt-oss-120b (9 facts, 4 answers) succeeded with the changed Workers AI adapter. With `ai.run.timeout_seconds` at 30, a DeepSeek research run failed after 30 seconds with "The model did not finish within 30 seconds", and the scoring run that waited for it failed with it. The setting was put back to 300.
 
 ### Jev beside Clef and Clef-flash (2026-12-01)
 
