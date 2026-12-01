@@ -91,3 +91,11 @@ Decided on 2026-11-30 (`specs/070-merge-main-repo/spec.md`): this repo now holds
 - [ ] Archive `andexor-carmen-main` on GitHub (Settings, Danger Zone, Archive this repository), so it stays readable for its history and its pull requests and nobody commits to it by mistake. Do it after the pull request of this merge is merged and its pipeline has passed.
 - [ ] Remove the local clone of `andexor-carmen-main`, or keep it only for reading: no script here uses it any more.
 - [ ] When `andexor-carmen-ui` is started, copy `.specify/memory/constitution.md` from this repo into it, unchanged.
+
+## Launch Plan
+
+- [ ] Build the UI and do initial testing.
+- [ ] Remove all test data from both databases.
+- [ ] Run a soft launch, check a sample of real results and make any adjustments.
+- [ ] Decide which data to remove and which to keep.
+- [ ] Launch for real.
