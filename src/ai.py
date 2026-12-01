@@ -401,7 +401,7 @@ class Claude:
         return [], replies
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_searches: int) -> Row:
-        prompt = render("research", services=services, company=company_text(company))
+        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches))
         replies = await self.ask(env, claude_search_body(model_id, prompt, max_searches))
         worked, errors = claude_searches(replies)
         if not worked:

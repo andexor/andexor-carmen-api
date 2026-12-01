@@ -61,7 +61,7 @@ Author: Ed Jenkins
 
 The stub has no price. The prices are the list prices of 2026-11-30.
 
-Claude Haiku 5.5 is kept, although its web search is not reliable. It gave nothing in the three runs of 2026-11-30 (`cloudflare.com`) and in one of 2026-12-01 (`mozilla.org`: 1 search, 0 facts), and the old code ended each `SUCCEEDED`. In a second run of 2026-12-01 (`apache.org`) it worked: 3 searches, 10 facts with sources, 3 answers. Ed asked to remove it only if it kept failing. With FR-007, a run whose search gives nothing fails, and a job tries the next model.
+Claude Haiku 5.5 is kept. Its web search gave nothing in four real runs, and the old code ended each `SUCCEEDED`. The cause was not the website: see "Claude's web search" below.
 
 ### Models tried and not kept
 
@@ -86,6 +86,7 @@ Claude Opus 5.5 was not tried, because of its price. Llama 3.3 70B is kept for r
 ### Failures
 
 - **FR-007**: Claude research with no web search that gave results fails before the facts request. The API answers 200 for a failed search; the error is a block in the reply. When some searches worked, the failed ones are logged.
+- **FR-015**: Claude calls web search directly (`allowed_callers` `["direct"]`), without dynamic filtering, and the research prompt says how many searches it may make (`ai.research.max_searches`). The API's `max_uses` stays as the limit that holds.
 - **FR-008**: A research run with no usable fact fails. A scoring run fails when the model gave answers and none of them can be used. A scoring run with no answer at all does not fail: the prompt tells a model to leave out what the material does not support, and Jev may leave every question unsettled (feature 012).
 - **FR-009**: One run takes at most `ai.run.timeout_seconds` (300; from 30 to 600). All runs of one proposals job share 720 seconds, of the 900 that a queue delivery has, and no model is tried with less than 60 left. The job then sends its email with the failure, as before.
 - **FR-010**: A Workers AI answer that was cut off at the token limit is asked for once more with twice the limit; the tokens of both are counted. The second limit never passes what the context window leaves beside the prompt, and there is no second try when that is no more than the first. A run that is still cut off fails. A Workers AI time-out (code 3046) says so in the run's error.
@@ -153,6 +154,18 @@ Cutting was never seen, but it is documented. The decision adapter that guarded 
 | Clef-flash | Succeeded: 9 answers in 1 s | - | 5,532 / 0 | $0.0002 |
 
 - When these runs were made, a server tool's error did not fail a Claude run: the API answers 200 with an error block, and the adapter did not look for one. FR-007 closes this.
+
+### Claude's web search (2026-12-01)
+
+With dynamic filtering Claude runs its searches from code of its own. On the preview, with FR-007 in place, a Sonnet run on `cloudflare.com` still ended `SUCCEEDED`: its dossier said that every search had failed with "Server tool use limit exceeded", it proposed 1 fact, and no search error was logged. The likely cause, not proven from the reply's blocks, is that the code asked for more searches than `max_uses` and lost the results of all of them. With direct calls (FR-015), each of three runs searched and none reported a failure:
+
+| Run | Searches | Facts | Scoring answers |
+| --- | --- | --- | --- |
+| Sonnet, `cloudflare.com` | 4 | 6 | 8 |
+| Haiku, `apache.org` | 2 | 10 | 6 |
+| Haiku, `mozilla.org` (nothing earlier that day) | 5 | 7 | 3 |
+
+These three were made before the prompt named the limit. On the same day DeepSeek (12 facts, 4 answers) and gpt-oss-120b (9 facts, 4 answers) succeeded with the changed Workers AI adapter. With `ai.run.timeout_seconds` at 30, a DeepSeek research run failed after 30 seconds with "The model did not finish within 30 seconds", and the scoring run that waited for it failed with it. The setting was put back to 300.
 
 ### Jev beside Clef and Clef-flash (2026-12-01)
 

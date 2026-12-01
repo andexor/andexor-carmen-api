@@ -263,7 +263,7 @@ class ClaudeRequests(unittest.TestCase):
         check(ai.ANSWERS_SCHEMA)
 
     def test_prompts_are_files_with_named_placeholders(self):
-        research = ai.render("research", services="Web Hosting", company=ai.company_text(COMPANY))
+        research = ai.render("research", services="Web Hosting", company=ai.company_text(COMPANY), max_searches="5")
         self.assertIn("Web Hosting", research)
         self.assertIn("<company_data>\nname: Acme\nwebsite: https://acme.com\n</company_data>", research)
         self.assertNotIn("555", research)
@@ -347,6 +347,7 @@ class ClaudeAdapter(unittest.TestCase):
         self.assertEqual(result["facts"], facts["facts"])
         self.assertEqual((result["search_count"], result["input_tokens"], result["output_tokens"]), (3, 240, 60))
         self.assertEqual(fake.bodies[0]["tools"][0]["max_uses"], 5)
+        self.assertIn("at most 5 times", fake.bodies[0]["messages"][0]["content"])  # Claude is told the cap, not only held to it
         self.assertIn("The dossier.", fake.bodies[1]["messages"][0]["content"])
         self.assertNotIn("tools", fake.bodies[1])
 
