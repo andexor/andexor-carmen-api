@@ -313,7 +313,10 @@ class Applying(unittest.TestCase):
         return research, scoring
 
     def job(self, chosen: dict[str, Any]) -> None:
-        asyncio.run(proposals.process_proposals(self.env, "g1", False, {"at": runs.now_ms(), **chosen}))
+        # A delivery is the message as it was queued, with the moment of its start: delivered again, it is the
+        # same message. A moment made here would make each delivery a new start (specs/076-smoke-scheduler-race/spec.md).
+        self.assertIn("at", chosen)
+        asyncio.run(proposals.process_proposals(self.env, "g1", False, chosen))
 
     def subjects(self) -> list[str]:
         return self.get("SELECT subject FROM notification WHERE kind = 'CHOSEN_PROPOSALS' ORDER BY rowid")
@@ -325,13 +328,14 @@ class Applying(unittest.TestCase):
         status, _ = self.call(proposals.start_proposals, agreement_id="g1", fresh=False, run_id=scoring, test=True)
         self.assertEqual(status, 202)
         message = self.queue.messages.pop()
-        self.job({"run_id": message["chosen_run_id"], "test": message["test"], "by": message["by"], "at": message["at"]})
+        delivered = {"run_id": message["chosen_run_id"], "test": message["test"], "by": message["by"], "at": message["at"]}
+        self.job(delivered)
         self.assertEqual((self.answers(), self.current(), self.get("SELECT scored_at FROM company WHERE id = 'c1'")), before)
         self.assertEqual(self.get("SELECT applied_at FROM ai_run WHERE id = ?", scoring), [None])
         [subject] = self.subjects()
         self.assertTrue(subject.startswith("TEST: Proposals for"), subject)
         self.assertIn("This is a test, not a proposal to send.", self.get("SELECT body FROM notification")[0])
-        self.job({"run_id": scoring, "test": True, "by": "u1"})  # delivered again
+        self.job(delivered)  # delivered again
         self.assertEqual(len(self.subjects()), 1)
 
     def test_a_chosen_result_is_applied_as_the_persons_own_and_pays_no_model(self):
@@ -339,7 +343,7 @@ class Applying(unittest.TestCase):
         research, scoring = self.compared()
         made = self.get("SELECT COUNT(*) FROM ai_run")
         self.assertEqual(self.call(proposals.start_proposals, agreement_id="g1", fresh=False, run_id=scoring, test=False)[0], 202)
-        self.job({"run_id": scoring, "test": False, "by": "u1"})
+        self.job({"run_id": scoring, "test": False, "by": "u1", "at": runs.now_ms()})
         self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run"), made)
         self.assertEqual(self.answers()[self.one], ("NO", "AI"))
         self.assertEqual(self.current()["cms"], ("Found", "AI"))
