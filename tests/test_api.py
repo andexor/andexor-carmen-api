@@ -2,7 +2,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins
 
-"""Unit tests for identity, roles, and record rules. Run with ./unit-test.sh. No Worker and no second user is needed."""
+"""Unit tests for identity, roles, and record rules. Run with ./test-unit.sh. No Worker and no second user is needed."""
 
 import asyncio
 import base64

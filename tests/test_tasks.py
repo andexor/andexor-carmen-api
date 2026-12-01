@@ -3,7 +3,7 @@
 # Author: Ed Jenkins
 
 """Unit tests for the links of a task: its deal and its agreement are under its own company.
-Run with ./unit-test.sh."""
+Run with ./test-unit.sh."""
 
 import asyncio
 import pathlib

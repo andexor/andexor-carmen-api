@@ -49,11 +49,11 @@ tools/               the schema: new_migration.sh, build_schema.sh, check_schema
 src/notify.py        notifications: when the digest is due, what a message says, the email providers
 src/templates/email/ the text of each email: the first line is the subject
 src/roles.py         who may do what
-tests/               unit tests, run by unit-test.sh
+tests/               unit tests, run by test-unit.sh
 .github/workflows/   the pipeline: preview and smoke test, then production
 wrangler.jsonc       the production Worker, and the preview Worker under env.preview
 pyproject.toml       dependencies, managed with uv
-pyrightconfig.json   strict type checking, for Pylance and for unit-test.sh
+pyrightconfig.json   strict type checking, for Pylance and for test-unit.sh
 reports/             license and vulnerability reports, written by setup.sh
 .specify/            Spec Kit; memory/constitution.md is written here and copied to andexor-carmen-ui
 CICD.md              how the pipeline is built
@@ -80,13 +80,16 @@ Nothing is served from `workers.dev`.
 | Script | Does |
 | --- | --- |
 | `setup.sh` | Installs the dependencies and writes the license and vulnerability reports |
-| `unit-test.sh` | The schema checks, the strict type check (Pyright, as Pylance uses), then the unit tests: roles, token claims, record rules, the scoring engine, allowed origins, every route declares an action |
+| `test-unit.sh` | The schema checks, the strict type check (Pyright, as Pylance uses), then the unit tests: roles, token claims, record rules, the scoring engine, allowed origins, every route declares an action |
 | `run.sh` | Local run at `http://localhost:8787`, with a local database built from the migrations. Acts as the user named by `DEV_USER_EMAIL` in `.dev.vars` |
 | `preview-create.sh` | Finds or creates the preview database, bucket, and queue, and applies the migrations. Safe to run again |
-| `deploy-prev.sh` | Runs `unit-test.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
-| `email-test.sh` | Runs the scheduler on the preview now and sends today's digest at once, without waiting for its hour. The preview sends email by itself, as production does. Not part of the pipeline |
+| `deploy-prev.sh` | Runs `test-unit.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
+| `test-digest.sh` | Runs the scheduler on the preview now and sends today's digest at once, without waiting for its hour. The preview sends email by itself, as production does. Not part of the pipeline |
 | `test-ai.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or a scoring-only model such as Jev with `--research`). `run` costs money. Not part of the pipeline |
 | `preview-delete.sh` | Deletes the preview Worker, the preview database, and the preview bucket if it is empty. Never touches production |
+| `test-email.sh` | Sends one real test message straight through Cloudflare Email Sending, without Carmen. Needs the `EMAIL_TEST_*` values in `.env` |
+| `test-carmen.sh` | Prints the HTTP status that production answers to the Access service token in `.env`, which is allowed on the preview only |
+| `test-carmen-preview.sh` | Prints the HTTP status that the preview answers to the same token |
 | `health.sh` | Health check through Cloudflare Access: `./health.sh [preview\|production] [tries]` |
 | `deploy.sh` | Production deploy by hand: runs `deploy-prev.sh` first, then migrates and deploys production |
 

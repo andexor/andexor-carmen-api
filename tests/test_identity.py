@@ -3,7 +3,7 @@
 # Author: Ed Jenkins
 
 """Unit tests for how a caller's identity is worked out (specs/045-identity-tests/spec.md):
-a person, a service token, the local shortcut, and every refusal. Run with ./unit-test.sh."""
+a person, a service token, the local shortcut, and every refusal. Run with ./test-unit.sh."""
 
 import asyncio
 import pathlib

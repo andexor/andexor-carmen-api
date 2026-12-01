@@ -10,7 +10,7 @@
 # and the proposals job of a one-time one then pays for real models.
 #
 # Usage:
-#   ./email-test.sh
+#   ./test-digest.sh
 #
 # Requires: curl, jq, and the Cloudflare Access service token in .env (see .env.example).
 set -euo pipefail

@@ -3,7 +3,7 @@
 # Author: Ed Jenkins
 
 """Unit tests for the signing keys of Cloudflare Access: what a request finds while they are fetched.
-Run with ./unit-test.sh."""
+Run with ./test-unit.sh."""
 
 import asyncio
 import base64

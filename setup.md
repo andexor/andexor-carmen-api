@@ -63,7 +63,7 @@ The migrations are in `db/carmen/`, and their tools are in `tools/`. Nothing els
 > Run `./tools/build_schema.sh`<br/>
 > Run `python3 tools/check_schemas.py`
 
-Both need SQLite 3.47 or later. When the SQLite in your `python3` is older, they re-run themselves on a Python that `uv` manages, so install `uv` first. `./unit-test.sh` runs the schema checks too.
+Both need SQLite 3.47 or later. When the SQLite in your `python3` is older, they re-run themselves on a Python that `uv` manages, so install `uv` first. `./test-unit.sh` runs the schema checks too.
 
 ## PlantUML
 

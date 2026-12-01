@@ -95,6 +95,7 @@ Decided on 2026-11-30 (`specs/070-merge-main-repo/spec.md`): this repo now holds
 ## Launch Plan
 
 - [ ] Build the UI and do initial testing.
+- [ ] Rotate the Cloudflare secrets that are in .env
 - [ ] Remove all test data from both databases.
 - [ ] Run a soft launch, check a sample of real results and make any adjustments.
 - [ ] Decide which data to remove and which to keep.
