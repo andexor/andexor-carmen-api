@@ -40,6 +40,10 @@ entity ai_run {
     started_at : TEXT
     finished_at : TEXT
   * by_proposals : INTEGER
+  * auto_apply : INTEGER
+  * applied_manually : INTEGER
+    applied_by : TEXT <<FK>>
+    apply_skipped : TEXT <<SRT APPLY_SKIP>>
 }
 
 entity ai_run_answer {
@@ -84,6 +88,7 @@ entity rubric_answer {
     ai_run_id : TEXT <<FK>>
 }
 
+ai_run }o--o| app_user : applied_by
 ai_run }o--o| app_user : requested_by
 ai_run }o--o| ai_run : input_run_id
 ai_run }o--|| ai_model : ai_model_id

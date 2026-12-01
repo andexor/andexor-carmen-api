@@ -557,17 +557,44 @@ RUBRIC_ORDER = "ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c
 FACT_COLUMNS = "id, company_id, key, value, source, source_detail, notes, ai_run_id, observed_at, created_at"
 
 
-NEWEST_FACT = "observed_at DESC, created_at DESC, id"
+NEWEST_FACT = "julianday(observed_at) DESC, julianday(created_at) DESC, id"  # as moments: some are stored with milliseconds
 
 
-# The company's latest fact for each key.
-LATEST_FACTS = (
-    "SELECT key, value FROM (SELECT key, value, ROW_NUMBER() OVER (PARTITION BY key ORDER BY"
-    f" {NEWEST_FACT}) AS place FROM enrichment_fact WHERE company_id = ?) WHERE place = 1 ORDER BY key"
+# What only the uptime checker measures. A model's word for it is not used, and a person's does not outrank it.
+CHECKER_FACTS = frozenset({"uptime_percent"})
+_CHECKER_SQL = ", ".join(f"'{key}'" for key in sorted(CHECKER_FACTS))
+
+
+# Which fact of a key is current (specs/073-no-approval/spec.md). A person's fact comes before any other, however
+# new, and while a person's delete of the key is remembered no fact of another source is current. Every reader of
+# current facts uses both, in a statement that reads FROM enrichment_fact under that name.
+CURRENT_FACT_ORDER = f"(source = 'MANUAL' AND key NOT IN ({_CHECKER_SQL})) DESC, {NEWEST_FACT}"
+CURRENT_FACT_FILTER = (
+    f"(source = 'MANUAL' OR key IN ({_CHECKER_SQL}) OR NOT EXISTS (SELECT 1 FROM fact_cleared x"
+    " WHERE x.company_id = enrichment_fact.company_id AND x.key = enrichment_fact.key))"
 )
 
-# The latest fact for each key among those a person entered, or changed by hand.
-OWN_FACTS = LATEST_FACTS.replace("company_id = ?", "company_id = ? AND source = 'MANUAL'")
+
+def current_facts(columns: str, where: str = "company_id = ?") -> str:
+    """The current fact of each key among the rows that match, one row a key, in no order."""
+    return (
+        f"SELECT {columns} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY key ORDER BY {CURRENT_FACT_ORDER}) AS place"
+        f" FROM enrichment_fact WHERE {where} AND {CURRENT_FACT_FILTER}) WHERE place = 1"
+    )
+
+
+# The company's current fact for each key.
+LATEST_FACTS = current_facts("key, value") + " ORDER BY key"
+
+
+# The same among the facts that a person entered or changed.
+OWN_FACTS = current_facts("key, value", "company_id = ? AND source = 'MANUAL'") + " ORDER BY key"
+
+
+def move_score_mark(database: Any, company_id: str) -> Any:
+    """A statement that gives the company a new score mark, so that a writer of scores that read before
+    this batch fails and reads again. For a person's write of facts, which an apply must see."""
+    return database.prepare("UPDATE company SET score_token = ? WHERE id = ?").bind(str(uuid.uuid4()), company_id)
 
 def pipeline_allowed(env: Any) -> bool:
     """True where a call may say that it is the pipeline's own, which skips paid models and real email

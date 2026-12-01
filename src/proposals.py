@@ -8,20 +8,33 @@
 import json
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any, cast
 
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
-import ai
 import contract
 import notify
-from core import LATEST_FACTS, NOW, StepFailed, app, db, error, failed, insert, job_request, log_error, logger
+from core import LATEST_FACTS, NOW, StepFailed, app, db, error, failed, insert, job_request, log_error, logger, move_score_mark
 from outbox import notification
 from records import whole_setting
 from roles import MANAGE, READ, action
-from runs import RUN_SELECT, apply_scoring, process_run
-from scoring import Row
+from runs import (
+    RUN_SELECT,
+    SKIPS,
+    accept_statements,
+    apply_scoring,
+    fact_differences_entry,
+    now_ms,
+    plan_apply,
+    process_run,
+    read_to_apply,
+    record_skip,
+    scoring_order,
+    undisputed,
+)
+from scoring import Row, score
 
 # ---- Service proposals ---------------------------------------------------------------------------
 
@@ -71,10 +84,16 @@ async def proposals_of(database: Any, company_id: str, agreement_id: str | None 
     )
     if not company["results"]:
         return None
-    known = {fact["key"]: fact["value"] for fact in facts["results"]}
+    items = proposal_items(services["results"], answers["results"], facts["results"])
+    return {"scored_at": company["results"][0]["scored_at"], "items": items}
+
+
+def proposal_items(services: list[Row], answers: list[Row], facts: list[Row]) -> list[Row]:
+    """Each service with the answers and the facts behind its score. Pure."""
+    known = {fact["key"]: fact["value"] for fact in facts}
     items: list[Row] = []
-    for service in services["results"]:
-        own = [answer for answer in answers["results"] if answer["service_id"] == service["service_id"]]
+    for service in services:
+        own = [answer for answer in answers if answer["service_id"] == service["service_id"]]
         keys = dict.fromkeys(answer["enrichment_key"] for answer in own if answer["enrichment_key"] in known)
         shown = ("criterion_id", "prompt", "value", "points", "source", "rationale")
         items.append(
@@ -84,7 +103,48 @@ async def proposals_of(database: Any, company_id: str, agreement_id: str | None 
                 "facts": [{"key": key, "value": known[key]} for key in keys],  # the research behind the answers
             }
         )
-    return {"scored_at": company["results"][0]["scored_at"], "items": items}
+    return items
+
+
+async def proposals_if_applied(database: Any, company_id: str, agreement_id: str, run: Row) -> list[Row]:
+    """The list of services as it would be if the run were applied, worked out in code. Nothing is written: this is
+    an A/B test (specs/073-no-approval/spec.md). The same planning as an apply decides what a person's choices keep."""
+    criteria, services, thresholds, rows = await read_to_apply(database, run)
+    stored, new, final, _ = plan_apply(criteria, rows)
+    scores = score(criteria, final, services, thresholds)
+    held, floor, shown, why, facts = await database.batch(
+        [
+            database.prepare(
+                "SELECT x.service_id FROM agreement_service x JOIN agreement a ON a.id = x.agreement_id"
+                " WHERE a.company_id = ?1 AND (a.status = 'ACTIVE' OR a.id = ?2)"
+            ).bind(company_id, agreement_id),
+            database.prepare(f"SELECT {PROPOSAL_MIN_NEED} AS floor"),
+            database.prepare(PROPOSAL_ANSWERS).bind(company_id),
+            database.prepare("SELECT criterion_id, rationale FROM ai_run_answer WHERE ai_run_id = ?").bind(run["id"]),
+            database.prepare(LATEST_FACTS).bind(company_id),
+        ]
+    )
+    taken = {row["service_id"] for row in held["results"]}
+    minimum = floor["results"][0]["floor"]
+    wanted: list[Row] = [
+        {"service_id": service["id"], "name": service["name"], "category": service.get("category"), **scores["services"][service["id"]]}
+        for service in sorted(services, key=lambda row: (row.get("sort_order") or 0, row["id"]))
+        if service["id"] in scores["services"] and service["offered"] and service.get("active", 1) and service["id"] not in taken
+    ]
+    wanted = sorted((row for row in wanted if row["need_score"] >= minimum), key=lambda row: (-row["need_score"], -(row["confidence"] or 0)))
+    reasons = {row["criterion_id"]: row["rationale"] for row in why["results"]}
+    now: dict[str, Row] = {row["criterion_id"]: row for row in shown["results"]}
+    answers: list[Row] = []
+    for criterion in sorted(criteria, key=lambda row: (row.get("sort_order") or 0, row["id"])):
+        key = criterion["id"]
+        if criterion["section"] != "NEED" or not criterion.get("active", 1) or key not in final:
+            continue
+        if key in new and (key not in stored or stored[key] != new[key][0] or key not in now):
+            own: Row = {"value": new[key][0], "points": new[key][1], "source": "AI", "rationale": reasons.get(key)}
+        else:
+            own = now[key]
+        answers.append({**own, "criterion_id": key, "service_id": criterion["service_id"], "prompt": criterion["prompt"], "enrichment_key": criterion.get("enrichment_key")})
+    return proposal_items(wanted, answers, facts["results"])
 
 
 @app.get("/api/v1/companies/{company_id}/proposals", response_model=contract.Proposals)
@@ -100,7 +160,7 @@ async def list_proposals(request: Request, company_id: str) -> JSONResponse:
 PROPOSAL_REUSE = 60  # minutes; the fallback for a missing setting proposal.reuse_minutes
 
 
-async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False) -> str:
+async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False, chosen: Row | None = None) -> str:
     """Put the proposals job of an agreement on the queue. Never raises. Answers QUEUED; RECENT when a
     job of the agreement was started within proposal.reuse_minutes and no fresh job is asked for; or FAILED.
 
@@ -111,24 +171,40 @@ async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False) -> s
         database = env.DB
         found = await database.prepare("SELECT value FROM setting WHERE key = 'proposal.reuse_minutes'").first()
         minutes = whole_setting(found and found["value"], PROPOSAL_REUSE)
+        window = f"-{minutes} minutes"
+        # A start that names a run has a record of its own: it is held only against a start of the same run and
+        # test value, and never holds back the job of a completed agreement (specs/073-no-approval/spec.md).
+        key = f"{chosen['run_id']}:{int(bool(chosen['test']))}" if chosen else None
+        chosen_sql = (
+            "UPDATE agreement SET proposals_chosen = ?, proposals_chosen_at = ? WHERE id = ? AND (? = 1 OR proposals_chosen IS NOT ?"
+            " OR proposals_chosen_at IS NULL OR julianday(proposals_chosen_at) <= julianday('now', ?)) RETURNING id"
+        )
         # One statement, so of two starts at the same moment only one gets the agreement.
         sql = (
             f"UPDATE agreement SET proposals_started_at = {NOW} WHERE id = ? AND (? = 1 OR proposals_started_at IS NULL"
             " OR proposals_started_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)) RETURNING id"
         )
-        if not await database.prepare(sql).bind(agreement_id, 1 if fresh else 0, f"-{minutes} minutes").first():
+        if chosen:
+            statement = database.prepare(chosen_sql).bind(key, now_ms(), agreement_id, 1 if fresh else 0, key, window)
+        else:
+            statement = database.prepare(sql).bind(agreement_id, 1 if fresh else 0, window)
+        if not await statement.first():
             proposal_log(agreement_id, "recent", f"a job was started in the last {minutes} minutes, so none is started")
             return "RECENT"
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "record_start", "error": type(e).__name__}))
         return "FAILED"
     try:
-        await env.RUNS.send({"proposal_agreement_id": agreement_id, "fresh": fresh})
+        message: Row = {"proposal_agreement_id": agreement_id, "fresh": fresh}
+        if chosen:
+            message.update(chosen_run_id=chosen["run_id"], test=bool(chosen["test"]), by=chosen["by"])
+        await env.RUNS.send(message)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "queue", "error": type(e).__name__}))
         try:
             # No job was started, so the next start must not be refused.
-            await database.prepare("UPDATE agreement SET proposals_started_at = NULL WHERE id = ?").bind(agreement_id).run()
+            cleared = "proposals_chosen = NULL, proposals_chosen_at = NULL" if chosen else "proposals_started_at = NULL"
+            await database.prepare(f"UPDATE agreement SET {cleared} WHERE id = ?").bind(agreement_id).run()
         except Exception as e:
             logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "clear_start", "error": type(e).__name__}))
         return "FAILED"
@@ -137,34 +213,61 @@ async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False) -> s
 
 FRESH_OPTION = (
     "A testing option. A second start within the setting proposal.reuse_minutes of the last one is otherwise refused with 409 (the answer"
-    " has started_at and finished_at). With true the job starts all the same, uses no earlier run again, and sends its email. It pays for"
-    " new research and scoring and sends a real email, except for an agreement that carries pipeline_test. Default false."
-    " With or without it, a job never uses a comparison or any other run that was asked for: it uses again only a run that a proposals"
-    " job made."
+    " has started_at and finished_at). With true the job starts all the same and sends its email. Without run_id it also uses no earlier run"
+    " again, so it pays for new research and scoring. With run_id it uses that run and pays nothing. It sends a real email, except for an"
+    " agreement that carries pipeline_test. Default false. With or without it, a job by itself never uses a comparison or any other run that"
+    " was asked for: it uses again only a run that a proposals job made."
+)
+RUN_ID_OPTION = (
+    "Use this finished scoring run of the agreement's company, and the research it scored, whatever their age and also from a comparison. No new"
+    " run is made, so no model is paid. Naming it selects it: it is applied to the company, its research facts are accepted, and the email is"
+    " built from what is then stored; what a person decided stays. It does not wait after other starts, only after one that named the same run"
+    " with the same test value. It sends a real email, except for an agreement that carries pipeline_test. 400 for a run of another company,"
+    " 409 for a run that is not a finished scoring run."
+)
+TEST_OPTION = (
+    "An A/B test of the run named by run_id, which it needs (400 without it). Nothing on the company is changed and no fact is accepted. The email"
+    " is real, except for an agreement that carries pipeline_test: its subject has TEST: and its first line says it is not a proposal to send."
+    " It costs nothing. Default false."
 )
 
 
 # The same job a completed one-time agreement starts, for an administrator and for the smoke test.
 @app.post("/api/v1/agreements/{agreement_id}/proposals", response_model=contract.Queued, status_code=202)
 @action(MANAGE)
-async def start_proposals(request: Request, agreement_id: str, fresh: bool = Query(False, description=FRESH_OPTION)) -> JSONResponse:
-    """Start the proposals job of an agreement: research, scoring, and one email with the services worth proposing. It uses real models,
-    which cost money, and sends a real email, in the preview as in production. Only an agreement that carries pipeline_test uses the stub
-    and sends nothing."""
+async def start_proposals(
+    request: Request,
+    agreement_id: str,
+    fresh: bool = Query(False, description=FRESH_OPTION),
+    run_id: str | None = Query(None, description=RUN_ID_OPTION),
+    test: bool = Query(False, description=TEST_OPTION),
+) -> JSONResponse:
+    """Start the proposals job of an agreement: research, scoring, and one email with the services worth proposing. Without run_id it uses
+    real models, which cost money. It sends a real email, in the preview as in production. Only an agreement that carries pipeline_test
+    uses the stub and sends nothing."""
+    if test and not run_id:
+        return error(request, 400)
     try:
-        found = await db(request).prepare("SELECT id FROM agreement WHERE id = ?").bind(agreement_id).first()
+        found = await db(request).prepare("SELECT company_id FROM agreement WHERE id = ?").bind(agreement_id).first()
+        run = await db(request).prepare("SELECT company_id, kind, status FROM ai_run WHERE id = ?").bind(run_id).first() if run_id else None
     except Exception as e:
         return failed(request, "load_agreement", e)
     if not found:
         return error(request, 404)
-    outcome = await queue_proposals(request.scope["env"], agreement_id, fresh)
+    if run_id and (not run or run["company_id"] != found["company_id"]):
+        return error(request, 400)
+    if run and (run["kind"] != "SCORING" or run["status"] != "SUCCEEDED"):
+        return error(request, 409)
+    chosen: Row | None = {"run_id": run_id, "test": test, "by": request.state.identity["id"]} if run_id else None
+    outcome = await queue_proposals(request.scope["env"], agreement_id, fresh, chosen)
     if outcome == "RECENT":
         # When the job was started, and when its email was stored: none yet means it is still working.
         started: Row | None = None
         try:
+            column, kind = ("proposals_chosen_at", "CHOSEN_PROPOSALS") if chosen else ("proposals_started_at", "SERVICE_PROPOSALS")
             sql = (
-                "SELECT a.proposals_started_at AS started_at, (SELECT max(n.created_at) FROM notification n"
-                " WHERE n.agreement_id = a.id AND n.kind = 'SERVICE_PROPOSALS' AND n.created_at >= a.proposals_started_at) AS finished_at"
+                f"SELECT a.{column} AS started_at, (SELECT max(n.created_at) FROM notification n"
+                f" WHERE n.agreement_id = a.id AND n.kind = '{kind}' AND julianday(n.created_at) >= julianday(a.{column}) - 1.0 / 86400) AS finished_at"
                 " FROM agreement a WHERE a.id = ?"
             )
             started = await db(request).prepare(sql).bind(agreement_id).first()
@@ -187,6 +290,7 @@ async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_r
         "model_id_used": model["model_id"],
         "input_run_id": input_run_id,
         "by_proposals": 1,  # the mark that lets a later job use this run again (recent_run)
+        "created_at": now_ms(),  # a run's moment orders the results (apply_scoring)
     }
     await insert(env.DB, "ai_run", run).run()
     await process_run(env, run["id"], most_seconds)  # never raises: a failure is on the run
@@ -198,16 +302,6 @@ async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_r
 JOB_SECONDS = 720
 SCORING_SECONDS = 180  # of that time, what research leaves for scoring
 SHORTEST_TRY = 60  # with less time than this left, no further model is tried
-
-
-async def proposal_models(database: Any, default_id: str, capability: str) -> list[Row]:
-    """Every enabled model that can do a part (can_research or can_score): the default first, then the
-    others in catalog order. For scoring, the models that only score come before all that also
-    research, the default among them. The stub is never one of them."""
-    first = "can_research, " if capability == "can_score" else ""
-    sql = f"SELECT * FROM ai_model WHERE active = 1 AND {capability} = 1 ORDER BY {first}id = ? DESC, sort_order, id"
-    found = await database.prepare(sql).bind(default_id).all()
-    return [model for model in found["results"] if not ai.model_problem(model) and model["provider"] != "STUB"]
 
 
 async def first_success(
@@ -250,9 +344,9 @@ async def recent_run(database: Any, company_id: str, kind: str, models: list[Row
 
 async def fresh_scores(
     env: Any, agreement_id: str, company_id: str, settings: dict[str, str], stub: bool, fresh: bool = False
-) -> tuple[str | None, list[Row]]:
-    """Research the company, score it, and apply the scores. Returns why it failed, in words that are
-    safe to show, or None; and every run that was made or used again. When a run fails, the next model
+) -> tuple[str | None, list[Row], bool]:
+    """Research the company, score it, accept the research facts, and apply the scores. Returns why it failed, in words
+    that are safe to show, or None; every run that was made or used again; and whether newer results were kept instead. When a run fails, the next model
     that can do the part is tried, and the failure stays on its own run.
 
     A run that one of the job's models finished within proposal.reuse_minutes is used again, unless
@@ -265,8 +359,8 @@ async def fresh_scores(
     runs: list[Row] = []
     ends = time.monotonic() + JOB_SECONDS
     if not stub:
-        researchers = await proposal_models(database, settings.get("ai.default_research_model", ""), "can_research")
-        scorers = await proposal_models(database, settings.get("ai.default_scoring_model", ""), "can_score")
+        researchers = await scoring_order(database, settings.get("ai.default_research_model", ""), "can_research")
+        scorers = await scoring_order(database, settings.get("ai.default_scoring_model", ""), "can_score")
     else:
         found = await database.prepare("SELECT * FROM ai_model WHERE provider = 'STUB' ORDER BY sort_order LIMIT 1").all()
         researchers = scorers = cast(list[Row], found["results"])
@@ -279,21 +373,94 @@ async def fresh_scores(
             proposal_log(agreement_id, "reused", f"{run['kind']} with {run['model_label']}, finished {run['finished_at']}")
     research = research or await first_success(env, agreement_id, company_id, "RESEARCH", researchers, runs, ends - SCORING_SECONDS)
     if not research:
-        return "No model could do the research", runs
+        return "No model could do the research", runs, False
     scoring = scoring or await first_success(env, agreement_id, company_id, "SCORING", scorers, runs, ends, research["id"])
     if not scoring:
-        return "No model could do the scoring", runs
+        return "No model could do the scoring", runs, False
     if scoring.get("reused") and scoring["applied_at"]:
-        return None, runs  # its answers are the company's answers already
+        return None, runs, False  # its answers are the company's answers already
     try:
-        await apply_scoring(job_request(env, "proposals"), scoring)
-    except StepFailed as e:
-        logger.error(json.dumps({"event": "carmen_error", "step": e.step, "error": type(e.cause).__name__, "description": str(e.cause)}))
-        return "The new scores could not be stored", runs
-    return None, runs
+        accept = await research_acceptance(database, research)
+        # The job's apply is automatic: an older result never replaces a newer one, or a person's later decision.
+        _, _, skipped = await apply_scoring(job_request(env, "proposals"), scoring, also=accept)
+        if skipped in SKIPS:
+            await record_skip(env, scoring, skipped)
+            # The facts are accepted all the same: their time keeps them behind newer ones.
+            await database.batch([*accept(), move_score_mark(database, company_id)])
+            return None, runs, True
+    except Exception as e:
+        cause = e.cause if isinstance(e, StepFailed) else e
+        step = e.step if isinstance(e, StepFailed) else "accept_facts"
+        logger.error(json.dumps({"event": "carmen_error", "step": step, "error": type(cause).__name__, "description": str(cause), "agreement_id": agreement_id}))
+        return "The new scores could not be stored", runs, False
+    return None, runs, False
 
 
-async def process_proposals(env: Any, agreement_id: str, fresh: bool = False) -> None:
+async def research_acceptance(database: Any, research: Row) -> Callable[[], list[Any]]:
+    """The statements, made when asked for, that accept the facts of a research run."""
+    sql = "SELECT id, key, value FROM ai_run_fact WHERE ai_run_id = ? AND decision = 'PROPOSED'"
+    found = await database.prepare(sql).bind(research["id"]).all()
+    ids = undisputed(found["results"])
+    return lambda: [*accept_statements(database, research["company_id"], ids), fact_differences_entry(database, research)]
+
+
+async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test: bool, by: str | None) -> None:
+    """The proposals email of a scoring run that a person chose. With test it changes nothing. Pays no model."""
+    database, agreement_id, company_id = env.DB, agreement["id"], agreement["company_id"]
+    run = await database.prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run_id).first()
+    if not run or run["company_id"] != company_id or run["kind"] != "SCORING" or run["status"] != "SUCCEEDED":
+        return proposal_log(agreement_id, "skipped", f"the chosen run {run_id} is not a finished scoring run of the company")
+    tag = f"(from {run['model_label']}, {run['finished_at']})"
+    # A message delivered again finds its own email, and does nothing twice.
+    since = agreement["proposals_chosen_at"]
+    since = f"{since[:19]}Z" if since else None
+    sql = (
+        "SELECT 1 AS found FROM notification WHERE agreement_id = ? AND kind = 'CHOSEN_PROPOSALS' AND created_at >= ?"
+        " AND instr(subject, ?) > 0 AND (instr(subject, 'TEST: ') > 0) = ?"
+    )
+    if since and await database.prepare(sql).bind(agreement_id, since, tag, int(test)).first():
+        return proposal_log(agreement_id, "skipped", "the email of this start is stored")
+    research = await database.prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run["input_run_id"]).first() if run["input_run_id"] else None
+    runs = [{**used, "reused": True} for used in (research, run) if used]
+    note = ""
+    planned: list[Row] | None = None
+    if test:
+        planned = await proposals_if_applied(database, company_id, agreement_id, run)
+        note = "This is a test, not a proposal to send. Nothing on the company was changed.\n\n"
+    else:
+        request = job_request(env, "proposals")
+        request.state.identity["id"] = by  # the person who chose it applies it
+        try:
+            await apply_scoring(request, run, manual=True, also=await research_acceptance(database, research) if research else None)
+        except StepFailed as e:
+            logger.error(json.dumps({"event": "carmen_error", "step": e.step, "error": type(e.cause).__name__, "description": str(e.cause), "agreement_id": agreement_id, "run_id": run_id}))
+            note = "The chosen result could not be applied, so this list comes from the scores that are stored.\n\n"
+    if planned is None:
+        stored_list = await proposals_of(database, company_id, agreement_id)
+        if stored_list is None:
+            return proposal_log(agreement_id, "skipped", "the company is gone")
+        planned = cast(list[Row], stored_list["items"])
+    items = planned
+    await send_proposals(env, agreement, recipient, runs, items, note, since, "CHOSEN_PROPOSALS", f"{'TEST: ' if test else ''}", f" {tag}")
+
+
+async def send_proposals(
+    env: Any, agreement: Row, recipient: str, runs: list[Row], items: list[Row], note: str, since: str | None, kind: str, before: str = "", after: str = ""
+) -> None:
+    subject, body = notify.render(
+        "proposals",
+        company=str(agreement["company_name"]),
+        title=str(agreement["title"] or agreement["type"]),
+        note=note,
+        runs=notify.run_lines(runs),
+        sections=notify.proposal_sections(items) or notify.NO_PROPOSALS,
+    )
+    provider = notify.PROVIDERS["STUB"] if agreement["pipeline_test"] else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
+    stored = await notification(env, provider, kind, recipient, f"{before}{subject}{after}", body, agreement["id"], since)
+    proposal_log(agreement["id"], "finished", f"{len(runs)} runs, {len(items)} services, email {stored['status'] if stored else 'already recorded'}")
+
+
+async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, chosen: Row | None = None) -> None:
     """The proposals job of one agreement: fresh research and scoring, then one email with the other
     services worth proposing. Never raises. With real, a person asked for the default models and real
     email, whatever the environment says. With fresh, a person asked for a job that uses no earlier
@@ -301,7 +468,7 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False) ->
     try:
         database = env.DB
         sql = (
-            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, a.pipeline_test, c.name AS company_name FROM agreement a"
+            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, a.proposals_chosen_at, a.pipeline_test, c.name AS company_name FROM agreement a"
             " JOIN company c ON c.id = a.company_id WHERE a.id = ?"
         )
         agreement = await database.prepare(sql).bind(agreement_id).first()
@@ -313,6 +480,9 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False) ->
         if not recipient:
             return proposal_log(agreement_id, "skipped", "the setting digest.recipient is missing, so nothing is sent")
 
+        if chosen:
+            return await chosen_job(env, agreement, recipient, chosen["run_id"], bool(chosen["test"]), chosen.get("by"))
+
         if not fresh and agreement["proposals_started_at"]:
             sql = "SELECT created_at FROM notification WHERE agreement_id = ? AND kind = 'SERVICE_PROPOSALS' AND created_at >= ? LIMIT 1"
             sent = await database.prepare(sql).bind(agreement_id, agreement["proposals_started_at"]).first()
@@ -320,7 +490,7 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False) ->
                 return proposal_log(agreement_id, "skipped", f"the email of this start was stored at {sent['created_at']}")
 
         pipeline = bool(agreement["pipeline_test"])
-        problem, runs = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh)
+        problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh)
         proposals = await proposals_of(database, agreement["company_id"], agreement_id)
         if proposals is None:
             return proposal_log(agreement_id, "skipped", "the company is gone")
@@ -329,18 +499,10 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False) ->
             proposal_log(agreement_id, "not_fresh", problem)
             age = f"This list comes from the scores of {proposals['scored_at']}." if proposals["scored_at"] else "No earlier scores are stored."
             note = f"Fresh research and scoring failed. {problem}. {age}\n\n"
-        subject, body = notify.render(
-            "proposals",
-            company=str(agreement["company_name"]),
-            title=str(agreement["title"] or agreement["type"]),
-            note=note,
-            runs=notify.run_lines(runs),
-            sections=notify.proposal_sections(proposals["items"]) or notify.NO_PROPOSALS,
-        )
-        provider = notify.PROVIDERS["STUB"] if pipeline else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
+        elif kept_newer:
+            note = "Newer results were applied while this job worked, and are kept. This list comes from them.\n\n"
         # A second delivery of this start that got this far at the same moment sends no second email.
         since = None if fresh else agreement["proposals_started_at"]
-        stored = await notification(env, provider, "SERVICE_PROPOSALS", recipient, subject, body, agreement_id, since)
-        proposal_log(agreement_id, "finished", f"{len(runs)} runs, {len(proposals['items'])} services, email {stored['status'] if stored else 'already recorded'}")
+        await send_proposals(env, agreement, recipient, runs, proposals["items"], note, since, "SERVICE_PROPOSALS")
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "error", "error": type(e).__name__, "detail": str(e)[:300]}))

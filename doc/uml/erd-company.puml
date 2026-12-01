@@ -94,11 +94,21 @@ entity enrichment_fact {
   * company_id : TEXT <<FK>>
 }
 
+entity fact_cleared {
+  * company_id : TEXT <<PK>> <<FK>>
+  * key : TEXT <<PK>>
+}
+
 entity import_batch {
   * id : TEXT <<PK>>
 }
 
 entity rubric_answer {
+  * company_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<PK>> <<FK>>
+}
+
+entity rubric_cleared {
   * company_id : TEXT <<PK>> <<FK>>
   * criterion_id : TEXT <<PK>> <<FK>>
 }
@@ -125,7 +135,9 @@ contact }o--|| company : company_id
 deal }o--|| company : company_id
 document }o--|| company : company_id
 enrichment_fact }o--|| company : company_id
+fact_cleared }o--|| company : company_id
 rubric_answer }o--|| company : company_id
+rubric_cleared }o--|| company : company_id
 task }o--o| company : company_id
 uptime_check }o--|| company : company_id
 @enduml

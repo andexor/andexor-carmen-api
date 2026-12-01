@@ -27,9 +27,11 @@ entity deal_service
 entity document
 entity enrichment_fact
 entity enrichment_key
+entity fact_cleared
 entity import_batch
 entity notification
 entity rubric_answer
+entity rubric_cleared
 entity rubric_criterion
 entity schema_migration
 entity service
@@ -48,6 +50,7 @@ agreement }o--o| deal
 agreement }o--|| company
 agreement_service }o--|| service
 agreement_service }o--|| agreement
+ai_run }o--o| app_user
 ai_run }o--o| app_user
 ai_run }o--o| ai_run
 ai_run }o--|| ai_model
@@ -74,12 +77,17 @@ document }o--o| agreement
 document }o--|| company
 enrichment_fact }o--o| ai_run
 enrichment_fact }o--|| company
+fact_cleared }o--o| app_user
+fact_cleared }o--|| company
 import_batch }o--o| app_user
 notification }o--o| agreement
 rubric_answer }o--o| app_user
 rubric_answer }o--o| ai_run
 rubric_answer }o--|| rubric_criterion
 rubric_answer }o--|| company
+rubric_cleared }o--o| app_user
+rubric_cleared }o--|| rubric_criterion
+rubric_cleared }o--|| company
 rubric_criterion }o--o| service
 task }o--o| app_user
 task }o--o| agreement

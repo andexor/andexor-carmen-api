@@ -25,6 +25,8 @@ entity ai_run_answer {
     evidence_needed : REAL
     question : TEXT
     research_value : TEXT
+    kept_reason : TEXT <<SRT KEPT_REASON>>
+    kept_value : TEXT
 }
 
 entity rubric_criterion {

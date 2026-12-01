@@ -22,9 +22,10 @@ import contract
 import models
 from contract import Items, Page, takes
 from core import (
-    LATEST_FACTS, OWN_FACTS,
+    CHECKER_FACTS,
+    LATEST_FACTS,
+    OWN_FACTS,
     MOVED,
-    NOW,
     RUBRIC_FROM,
     RUBRIC_ORDER,
     StepFailed,
@@ -35,8 +36,10 @@ from core import (
     error,
     failed,
     insert,
+    job_request,
     log_error,
     logger,
+    move_score_mark,
     page,
     reread,
     still_proposed,
@@ -56,12 +59,12 @@ from scoring import Row, fact_answer, from_fact, measured, points, score, in_use
 # What a run said about each question, for a person to read: its answers, and the questions it left unknown with a
 # note, which have no value. Applying a run and the statistics read ai_run_answer alone.
 RUN_ANSWERS = (
-    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale, basis, research_value, NULL AS reason, NULL AS leaning,"
-    " NULL AS leaning_probability, evidence, evidence_needed, question FROM ai_run_answer"
-    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note, NULL, NULL, reason, leaning, leaning_probability, evidence,"
-    " evidence_needed, question FROM ai_run_unknown)"
+    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale, basis, research_value, kept_reason, kept_value,"
+    " NULL AS reason, NULL AS leaning, NULL AS leaning_probability, evidence, evidence_needed, question FROM ai_run_answer"
+    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note, NULL, NULL, NULL, NULL, reason, leaning, leaning_probability,"
+    " evidence, evidence_needed, question FROM ai_run_unknown)"
 )
-DETAIL_COLUMNS = ("basis", "research_value", "reason", "leaning", "leaning_probability", "evidence", "evidence_needed", "question")
+DETAIL_COLUMNS = ("basis", "research_value", "kept_reason", "kept_value", "reason", "leaning", "leaning_probability", "evidence", "evidence_needed", "question")
 
 
 BASIS_WORDS = (("STRONG", "on strong evidence"), ("WEAK", "on weak evidence"), ("FACT", "from facts"), ("NOT_RATED", "with evidence not rated"))
@@ -82,9 +85,12 @@ RUN_SELECT = (
     f"SELECT{RUN_COUNT_COLUMNS} r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
     " r.input_run_id, r.status, r.fit_score, r.need_score, r.confidence, r.recommendation, r.input_tokens,"
     " r.output_tokens, r.search_count, r.duration_ms, r.model_ms, r.user_rating, r.user_note, r.applied_at,"
-    " r.requested_by, r.by_proposals, r.error, r.created_at, r.started_at, r.finished_at"
+    " r.requested_by, r.by_proposals, r.auto_apply, r.applied_manually, r.applied_by, r.apply_skipped, r.error, r.created_at, r.started_at, r.finished_at"
     " FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
 )
+
+
+RUN_FACT_COLUMNS = "id, key, value, source_url, notes, decision, kept_reason, kept_value"
 
 
 def now_ms() -> str:
@@ -110,7 +116,34 @@ async def usable_models(database: Any, model_ids: list[str], capability: str) ->
     return cast(list[Row], models)
 
 
-def new_run(request: Request, company_id: str, kind: str, model: Row, input_run_id: str | None) -> Row:
+async def scoring_order(database: Any, default_id: str, capability: str) -> list[Row]:
+    """Every enabled model that can do a part (can_research or can_score): the default first, then the
+    others in catalog order. For scoring, the models that only score come before all that also
+    research, the default among them. The stub is never one of them."""
+    first = "can_research, " if capability == "can_score" else ""
+    sql = f"SELECT * FROM ai_model WHERE active = 1 AND {capability} = 1 ORDER BY {first}id = ? DESC, sort_order, id"
+    found = await database.prepare(sql).bind(default_id).all()
+    return [model for model in found["results"] if not ai.model_problem(model) and model["provider"] != "STUB"]
+
+
+async def automatic_scorers(database: Any) -> tuple[Row | None, Row | None]:
+    """(the model that scores real research by itself, the stub that scores the stub's research). The stub
+    is never mixed with a real model, so a test that uses it pays nothing (specs/073-no-approval/spec.md)."""
+    found = await database.prepare("SELECT value FROM setting WHERE key = 'ai.default_scoring_model'").first()
+    real = await scoring_order(database, found["value"] if found else "", "can_score")
+    sql = "SELECT * FROM ai_model WHERE provider = 'STUB' AND active = 1 AND can_score = 1 ORDER BY sort_order, id LIMIT 1"
+    stub = await database.prepare(sql).first()
+    return (real[0] if real else None), (stub or None)
+
+
+def wants_apply(body: dict[str, Any]) -> bool:
+    given = body.get("apply", True)
+    if given is not None and not isinstance(given, bool):
+        raise BadBody("apply is true or false")
+    return given is not False
+
+
+def new_run(request: Request, company_id: str, kind: str, model: Row, input_run_id: str | None, auto_apply: bool = False) -> Row:
     return {
         "id": str(uuid.uuid4()),
         "company_id": company_id,
@@ -119,14 +152,16 @@ def new_run(request: Request, company_id: str, kind: str, model: Row, input_run_
         "model_id_used": model["model_id"],  # kept, so a later change to the model does not rewrite history
         "input_run_id": input_run_id,
         "requested_by": request.state.identity["id"],
+        "auto_apply": 1 if auto_apply else 0,
+        "created_at": now_ms(),  # with milliseconds: a run's moment orders the results (apply_scoring)
     }
 
 
-async def store_and_queue(request: Request, runs: list[Row], queue_now: list[Row]) -> JSONResponse:
+async def store_and_queue(request: Request, runs: list[Row], queue_now: list[Row], notes: list[Row] | None = None) -> JSONResponse:
     """Store the runs as QUEUED, put queue_now on the queue, and answer 202 with every run id."""
     database = db(request)
     try:
-        await database.batch([insert(database, "ai_run", run) for run in runs])
+        await database.batch([insert(database, "ai_run", run) for run in runs] + [insert(database, "activity", note) for note in notes or []])
     except Exception as e:
         return failed(request, "insert_runs", e)
     try:
@@ -152,8 +187,11 @@ async def store_and_queue(request: Request, runs: list[Row], queue_now: list[Row
 @action(WRITE)
 @takes(contract.StartRunsBody)
 async def start_runs(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
+    """Start research or scoring runs. Research with one model is scored by itself, and its facts and scores are applied to the company
+    with no approval. Several models are a comparison, which changes nothing. Real models cost money; the stub costs nothing."""
     kind, input_run_id = body.get("kind"), body.get("input_run_id")
     try:
+        apply = wants_apply(body)
         model_ids = id_list(body, "ai_model_ids")
         if kind not in ("RESEARCH", "SCORING") or not model_ids:
             raise BadBody("kind and ai_model_ids are required")
@@ -169,8 +207,14 @@ async def start_runs(request: Request, company_id: str, body: dict[str, Any]) ->
         input_ok = True
         if input_run_id is not None:
             # Only a finished research run of the same company can be scored.
-            sql = "SELECT 1 AS found FROM ai_run WHERE id = ? AND company_id = ? AND kind = 'RESEARCH' AND status = 'SUCCEEDED'"
-            input_ok = bool(await database.prepare(sql).bind(input_run_id, company_id).first())
+            sql = (
+                "SELECT m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
+                " WHERE r.id = ? AND r.company_id = ? AND r.kind = 'RESEARCH' AND r.status = 'SUCCEEDED'"
+            )
+            source = await database.prepare(sql).bind(input_run_id, company_id).first()
+            # The stub's research is scored by the stub alone.
+            input_ok = bool(source) and not (source["provider"] == "STUB" and any(model["provider"] != "STUB" for model in models or []))
+        real_scorer, stub_scorer = await automatic_scorers(database) if kind == "RESEARCH" else (None, None)
     except Exception as e:
         return failed(request, "check_runs", e)
     if not company:
@@ -178,16 +222,32 @@ async def start_runs(request: Request, company_id: str, body: dict[str, Any]) ->
     if models is None or not input_ok:
         return error(request, 400)
 
-    runs = [new_run(request, company_id, kind, model, input_run_id) for model in models]
-    return await store_and_queue(request, runs, runs)
+    # One model is a result to apply; several are a comparison, which applies nothing.
+    auto = apply and len(models) == 1
+    runs = [new_run(request, company_id, kind, model, input_run_id, auto) for model in models]
+    if kind == "SCORING":
+        return await store_and_queue(request, runs, runs)
+    # Every research run gets its scoring run now, which waits for it. Only the research is queued.
+    scoring: list[Row] = []
+    notes: list[Row] = []
+    for research, model in zip(runs, models):
+        scorer = stub_scorer if model["provider"] == "STUB" else real_scorer
+        if scorer:
+            scoring.append(new_run(request, company_id, "SCORING", scorer, research["id"], auto))
+        else:
+            notes.append(run_entry(research, f"Research by {model['label']} was started. No enabled model can score it, so it will not be scored."))
+    return await store_and_queue(request, [*runs, *scoring], runs, notes)
 
 
 @app.post("/api/v1/companies/{company_id}/runs/research-and-score", response_model=contract.RunIds, status_code=202)
 @action(WRITE)
 @takes(contract.ResearchAndScoreBody)
 async def research_and_score(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
+    """Research with one model, then score the research with each model named. With one scoring model, the facts and scores are applied to
+    the company with no approval. Several are a comparison, which changes nothing. Real models cost money; the stub costs nothing."""
     research_id = body.get("research_model_id")
     try:
+        apply = wants_apply(body)
         scoring_ids = id_list(body, "scoring_model_ids")
         if not isinstance(research_id, str) or not scoring_ids:
             raise BadBody("research_model_id and scoring_model_ids are required")
@@ -205,17 +265,21 @@ async def research_and_score(request: Request, company_id: str, body: dict[str, 
         return error(request, 404)
     if researchers is None or scorers is None:
         return error(request, 400)
+    if len({model["provider"] == "STUB" for model in [*researchers, *scorers]}) > 1:
+        return error(request, 400)  # the stub is never mixed with a real model
 
     # Only the research run is queued now. When it succeeds, process_run queues the scoring runs that wait for it.
-    research = new_run(request, company_id, "RESEARCH", researchers[0], None)
-    scoring = [new_run(request, company_id, "SCORING", model, research["id"]) for model in scorers]
+    auto = apply and len(scorers) == 1
+    research = new_run(request, company_id, "RESEARCH", researchers[0], None, auto)
+    scoring = [new_run(request, company_id, "SCORING", model, research["id"], auto) for model in scorers]
     return await store_and_queue(request, [research, *scoring], [research])
 
 
 # ---- AI runs: doing the work ---------------------------------------------------------------------
 
-# Called from the queue, with no request. Nothing here changes the company: a run only records what
-# the model proposed, and a timeline entry that it finished.
+# Called from the queue, with no request. A run records what the model proposed, and a timeline entry that it
+# finished. A run with auto_apply then changes the company: research has its facts accepted in the same batch,
+# and scoring is applied after its result is stored (specs/073-no-approval/spec.md).
 
 
 def run_log(run_id: str, step: str, detail: str) -> None:
@@ -230,6 +294,55 @@ def run_entry(run: Row, body: str) -> Row:
         "body": body,
         "created_by": run["requested_by"],
     }
+
+
+# A fact a run proposed becomes the company's fact only while it is still PROPOSED, and by automation not for a key
+# whose delete a person made. It is as old as its run, so research that finishes late does not become current. Each
+# rule is in the statements themselves, which one batch holds.
+_CLEARED = "EXISTS (SELECT 1 FROM fact_cleared x WHERE x.company_id = ? AND x.key = ai_run_fact.key)"
+_MINE = (
+    "(SELECT e.value FROM enrichment_fact e WHERE e.company_id = ? AND e.key = ai_run_fact.key AND e.source = 'MANUAL'"
+    " ORDER BY julianday(e.observed_at) DESC, julianday(e.created_at) DESC, e.id LIMIT 1)"
+)
+
+
+def accept_statements(database: Any, company_id: str, fact_ids: list[str]) -> list[Any]:
+    """The statements that accept these proposed facts of one run, and record where each differs from what a person decided."""
+    statements: list[Any] = []
+    for fact_id in fact_ids:
+        copy = (
+            "INSERT INTO enrichment_fact (id, company_id, key, value, source, source_detail, notes, ai_run_id, observed_at)"
+            " SELECT ?, r.company_id, ai_run_fact.key, ai_run_fact.value, 'AI', ai_run_fact.source_url, ai_run_fact.notes, r.id, r.created_at"
+            " FROM ai_run_fact JOIN ai_run r ON r.id = ai_run_fact.ai_run_id"
+            f" WHERE ai_run_fact.id = ? AND ai_run_fact.decision = 'PROPOSED' AND NOT {_CLEARED}"
+        )
+        mark = (
+            f"UPDATE ai_run_fact SET kept_reason = CASE WHEN {_CLEARED} THEN 'CLEARED' WHEN upper({_MINE}) <> upper(value) THEN 'ENTERED' END,"
+            f" kept_value = CASE WHEN NOT {_CLEARED} AND upper({_MINE}) <> upper(value) THEN {_MINE} END,"
+            f" decision = CASE WHEN {_CLEARED} THEN 'PROPOSED' ELSE 'ACCEPTED' END WHERE id = ? AND decision = 'PROPOSED'"
+        )
+        statements.append(database.prepare(copy).bind(str(uuid.uuid4()), fact_id, company_id))
+        statements.append(database.prepare(mark).bind(*[company_id] * 6, fact_id))
+    return statements
+
+
+def fact_differences_entry(database: Any, run: Row) -> Any:
+    """A timeline entry that names each fact of the run that differs from what a person decided. None is written when none does."""
+    sql = (
+        "INSERT INTO activity (id, company_id, kind, body, created_by) SELECT ?, ?, 'SYSTEM', 'Research facts that differ from what a person decided: '"
+        " || group_concat(CASE kept_reason WHEN 'CLEARED' THEN key || ' (deleted by a person, so not accepted; the research says ' || value || ')'"
+        " ELSE key || ' (the entered fact ' || kept_value || ', the research ' || value || ')' END, '; ') || '.', ?"
+        " FROM ai_run_fact WHERE ai_run_id = ? AND kept_reason IS NOT NULL HAVING COUNT(*) > 0"
+    )
+    return database.prepare(sql).bind(str(uuid.uuid4()), run["company_id"], run.get("requested_by"), run["id"])
+
+
+def undisputed(facts: list[Row]) -> list[str]:
+    """The ids of the facts whose key the run gives one value for. A key with two is left for a person."""
+    values: dict[str, set[str]] = {}
+    for fact in facts:
+        values.setdefault(fact["key"], set()).add(str(fact["value"]))
+    return [fact["id"] for fact in facts if len(values[fact["key"]]) == 1]
 
 
 async def call_twice(run: Row, call: Callable[[], Awaitable[Row]]) -> Row:
@@ -257,13 +370,16 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
     if not facts:
         # A research run with no fact is a failure, so that a job tries the next model.
         raise ai.RunError("The research found no facts about the company")
-    statements = [
-        insert(database, "ai_run_fact", {"id": str(uuid.uuid4()), "ai_run_id": run["id"], **fact}) for fact in facts
-    ]
-    return statements, {**output, "dossier": dossier}, f"{len(facts)} facts proposed{ai.skipped_note(output)}"
-
-
-CHECKER_FACTS = frozenset({"uptime_percent"})  # written by the uptime checker; a model's word for them is not used
+    rows = [{"id": str(uuid.uuid4()), "ai_run_id": run["id"], **fact} for fact in facts]
+    statements = [insert(database, "ai_run_fact", row) for row in rows]
+    said = f"{len(facts)} facts proposed"
+    if run.get("auto_apply"):
+        accepted = undisputed(rows)
+        statements += accept_statements(database, run["company_id"], accepted)
+        statements.append(fact_differences_entry(database, run))
+        left = len(rows) - len(accepted)
+        said = f"{len(facts)} facts, accepted by themselves" + (f" but {left} whose keys have two values" if left else "")
+    return statements, {**output, "dossier": dossier}, said + ai.skipped_note(output)
 
 
 def facts_for_measuring(stored: list[Row], of_run: list[Row], own: list[Row] | None = None) -> dict[str, str]:
@@ -335,6 +451,10 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     # So is a judged question whose fact states the answer. A key that the research gives two values for states none.
     disputed = {fact["key"] for fact in of_run if len({other["value"] for other in of_run if other["key"] == fact["key"]}) > 1}
     owned = {fact["key"] for fact in own_facts if fact["key"] not in CHECKER_FACTS}
+    # A key whose delete a person made states nothing either, unless a person has entered it again.
+    gone = await database.prepare("SELECT key FROM fact_cleared WHERE company_id = ?").bind(run["company_id"]).all()
+    deleted = {row["key"] for row in gone["results"]} - owned
+    known = {key: value for key, value in known.items() if key not in deleted}
     usable = {key: value for key, value in known.items() if key not in disputed - owned}
     told = [answer for answer in (fact_answer(criterion, usable, key_types) for criterion in in_use) if answer]
     found = {answer["criterion_id"] for answer in told}
@@ -408,7 +528,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         noted += f"; the research differs from a fact that a person entered for {len(differ)}: {'; '.join(differ)}"
     said = (
         f"{len(answers)} answers{noted}; Fit {scores['fit_score']}, Need {scores['need_score']},"
-        f" recommendation {scores['recommendation']}. Nothing was applied"
+        f" recommendation {scores['recommendation']}"
     )
     return statements, {**output, **scores}, said
 
@@ -621,6 +741,9 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None) ->
         except Exception as inner:
             logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "fail_run", "error": type(inner).__name__}))
             return False
+    # Outside the handling above: the result is stored, and nothing that happens to applying it fails the run.
+    if stored and run and run["kind"] == "SCORING" and run["auto_apply"]:
+        await apply_automatically(env, run_id)  # never raises
     return True
 
 
@@ -681,7 +804,7 @@ async def get_run(request: Request, run_id: str) -> JSONResponse:
             return error(request, 404)
         if run["kind"] == "RESEARCH":
             dossier = await database.prepare("SELECT dossier FROM ai_run WHERE id = ?").bind(run_id).first()
-            sql = "SELECT id, key, value, source_url, notes, decision FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
+            sql = f"SELECT {RUN_FACT_COLUMNS} FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
             facts = await database.prepare(sql).bind(run_id).all()
             return JSONResponse({**run, "dossier": dossier["dossier"], "facts": facts["results"]})
         sql = (
@@ -783,93 +906,263 @@ async def decide_facts(request: Request, run_id: str, body: dict[str, Any]) -> J
             # By id: two proposals may have one key, and each decision gets its own sentence.
             before = dict.fromkeys(decisions, "PROPOSED")
             statements += await audit(request, "the proposed facts", run["company_id"], before, decisions, proposal_subject(open_facts, run["model_label"]))
+        accepted = [fact_id for fact_id, decision in decisions.items() if decision == "ACCEPTED"]
+        # A person who accepts a fact of a key they had deleted wants the key filled again.
+        for fact_id in accepted:
+            sql = "DELETE FROM fact_cleared WHERE company_id = ? AND key = ?"
+            statements.append(database.prepare(sql).bind(run["company_id"], open_facts[fact_id]["key"]))
+        statements += accept_statements(database, run["company_id"], accepted)
+        if accepted:
+            statements.append(move_score_mark(database, run["company_id"]))
         for fact_id, decision in decisions.items():
-            fact = open_facts[fact_id]
-            statements.append(database.prepare("UPDATE ai_run_fact SET decision = ? WHERE id = ?").bind(decision, fact_id))
             if decision == "ACCEPTED":
-                # An accepted fact becomes one of the company's facts, and keeps where it came from.
-                accepted = {
-                    "id": str(uuid.uuid4()),
-                    "company_id": run["company_id"],
-                    "key": fact["key"],
-                    "value": fact["value"],
-                    "source": "AI",
-                    "source_detail": fact["source_url"],
-                    "notes": fact["notes"],
-                    "ai_run_id": run_id,
-                }
-                statements.append(insert(database, "enrichment_fact", accepted))
+                continue
+            statements.append(database.prepare("UPDATE ai_run_fact SET decision = ? WHERE id = ?").bind(decision, fact_id))
         if statements:
             await database.batch(statements)
-        sql = "SELECT id, key, value, source_url, notes, decision FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
+        sql = f"SELECT {RUN_FACT_COLUMNS} FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
         facts = await database.prepare(sql).bind(run_id).all()
     except Exception as e:
         return failed(request, "decide_facts", e)
     return JSONResponse({"items": facts["results"]})
 
 
-async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
+# ---- Applying ------------------------------------------------------------------------------------
+
+# A run's moment: when the research it scored was asked for (its own time when it scored stored facts), then its own
+# time, then its id. {0} is the alias of the run. Compared as moments, because other times are in whole seconds.
+MOMENT = (
+    "julianday(COALESCE((SELECT i.created_at FROM ai_run i WHERE i.id = {0}.input_run_id), {0}.created_at)),"
+    " julianday({0}.created_at), {0}.id"
+)
+# Why an automatic apply of the run ?1 is skipped, as conditions on the database as it is. Each is part of the write.
+NEWER_APPLIED = (
+    "EXISTS (SELECT 1 FROM ai_run me JOIN ai_run o ON o.company_id = me.company_id AND o.id <> me.id AND o.applied_at IS NOT NULL"
+    f" WHERE me.id = ?1 AND ({MOMENT.format('o')}) > ({MOMENT.format('me')}))"
+)
+PERSON_APPLIED = (
+    "EXISTS (SELECT 1 FROM ai_run me JOIN ai_run o ON o.company_id = me.company_id AND o.applied_manually = 1"
+    " WHERE me.id = ?1 AND julianday(o.applied_at) > julianday(me.created_at))"
+)
+SKIPS = {"NEWER_APPLIED": NEWER_APPLIED, "PERSON_APPLIED": PERSON_APPLIED}
+SKIP_WORDS = {
+    "NEWER_APPLIED": "a newer result is already applied",
+    "PERSON_APPLIED": "a person applied a result after it was asked for",
+    "FAILED": "applying it failed; a person can apply it, and the Worker log says why",
+}
+# A guard of an automatic apply's own batch: it fails the batch when the run is applied already or is to be skipped.
+STILL_TO_APPLY = (
+    "SELECT json_extract(CASE WHEN EXISTS (SELECT 1 FROM ai_run WHERE id = ?1 AND applied_at IS NULL)"
+    f" AND NOT {NEWER_APPLIED} AND NOT {PERSON_APPLIED} THEN '{{}}' ELSE '{{' END, '$')"
+)
+
+
+async def skip_reason(database: Any, run_id: str) -> tuple[bool, str | None]:
+    """(whether the run is applied already, why an automatic apply of it is skipped)."""
+    sql = f"SELECT applied_at IS NOT NULL AS applied, {NEWER_APPLIED} AS newer, {PERSON_APPLIED} AS person FROM ai_run WHERE id = ?1"
+    found = await database.prepare(sql).bind(run_id).first()
+    if not found:
+        return False, None
+    return bool(found["applied"]), "PERSON_APPLIED" if found["person"] else "NEWER_APPLIED" if found["newer"] else None
+
+
+async def record_skip(env: Any, run: Row, code: str) -> None:
+    """Store why the run was not applied, with a timeline entry, only while it is neither applied nor recorded, and
+    for a skip only while its reason holds. So the loser of a race writes nothing about the run the winner applied."""
+    database = env.DB
+    open_still = "EXISTS (SELECT 1 FROM ai_run WHERE id = ?1 AND applied_at IS NULL AND apply_skipped IS NULL)"
+    holds = f"{open_still} AND {SKIPS[code]}" if code in SKIPS else open_still
+    entry = f"INSERT INTO activity (id, company_id, kind, body, created_by) SELECT ?2, ?3, 'SYSTEM', ?4, ?5 WHERE {holds}"
+    body = f"Scoring run by {run['model_label']} was not applied: {SKIP_WORDS[code]}."
+    mark = f"UPDATE ai_run SET apply_skipped = ?2 WHERE id = ?1 AND {holds}"
+    await database.batch(
+        [
+            database.prepare(entry).bind(run["id"], str(uuid.uuid4()), run["company_id"], body, run["requested_by"]),
+            database.prepare(mark).bind(run["id"], code),
+        ]
+    )
+    run_log(run["id"], "not_applied", code)
+
+
+async def read_to_apply(database: Any, run: Row) -> tuple[list[Row], list[Row], dict[str, float], list[list[Row]]]:
+    """Everything an apply decides from, in one batch, which is one moment of the database."""
+    company_id, run_id = run["company_id"], run["id"]
+    return await read_for_scoring(
+        database,
+        database.prepare(f"{SCORED_COMPANY} WHERE id = ?").bind(company_id),
+        database.prepare("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = ?").bind(company_id),
+        database.prepare("SELECT criterion_id, value, basis FROM ai_run_answer WHERE ai_run_id = ?").bind(run_id),
+        database.prepare("SELECT criterion_id FROM rubric_cleared WHERE company_id = ?").bind(company_id),
+        database.prepare(OWN_FACTS).bind(company_id),
+        database.prepare("SELECT key FROM fact_cleared WHERE company_id = ?").bind(company_id),
+        database.prepare("SELECT key, value_type FROM enrichment_key"),
+    )
+
+
+def plan_apply(criteria: list[Row], rows: list[list[Row]]) -> tuple[Row, Row, Row, dict[str, tuple[str, str]]]:
+    """What applying a run would do, from the rows of read_to_apply after the company: (the answers now, the answers the
+    run would store, each with its points, the answers afterwards, and each question where the run's answer is not
+    what is stored, with the reason and the stored value). Pure.
+
+    What a person decided stays: an answer they gave, a question they cleared, and what a fact of theirs states."""
+    stored, given, cleared_rows, own_rows, gone_rows, key_rows = rows[1:]
+    by_id = {criterion["id"]: criterion for criterion in criteria}
+    now: Row = {row["criterion_id"]: row["value"] for row in stored}
+    entered = {row["criterion_id"] for row in stored if row["source"] == "MANUAL"}
+    cleared = {row["criterion_id"] for row in cleared_rows}
+    own = {row["key"]: row["value"] for row in own_rows if row["key"] not in CHECKER_FACTS}
+    gone = {row["key"] for row in gone_rows} - set(own)
+    key_types = {row["key"]: row["value_type"] for row in key_rows}
+    new: Row = {}
+    kept: dict[str, tuple[str, str]] = {}
+    for row in given:
+        criterion_id = row["criterion_id"]
+        criterion, value = by_id[criterion_id], row["value"]
+        if criterion_id in cleared:
+            kept[criterion_id] = ("CLEARED", "")
+            continue
+        if criterion_id in entered:
+            if str(now[criterion_id]) != str(value):
+                kept[criterion_id] = ("ENTERED", str(now[criterion_id]))
+            continue
+        key = str(criterion.get("enrichment_key") or "")
+        if key in own:
+            stated = from_fact(criterion, own) if measured(criterion) else fact_answer(criterion, own, key_types)
+            if stated and str(stated["value"]) != str(value):
+                kept[criterion_id] = ("FACT", str(stated["value"]))
+                value = stated["value"]
+        elif key in gone and row["basis"] == "FACT":
+            kept[criterion_id] = ("FACT", str(now.get(criterion_id, "")))
+            continue
+        # Points are computed again, in case the rubric changed since the run.
+        earned = points(criterion, value)
+        if earned is not None:
+            new[criterion_id] = (value, earned)
+    return now, new, {**now, **{key: value for key, (value, _) in new.items()}}, kept
+
+
+async def apply_scoring(
+    request: Request, run: Row, manual: bool = False, also: Callable[[], list[Any]] | None = None
+) -> tuple[Row, list[Row], str | None]:
     """Make a finished scoring run's answers the company's answers, and store the scores that follow.
-    Returns the scores and the services. Raises StepFailed. Written once: a person applies a run
-    through apply_run, and the proposals job applies its own (specs/025-service-proposals/spec.md)."""
+    Returns the scores, the services, and why an automatic apply was skipped, or None. Raises StepFailed.
+
+    Written once: a person applies a run through apply_run (manual), and automation applies a run with
+    auto_apply, or the proposals job its own (specs/073-no-approval/spec.md). also gives statements that
+    belong to the same batch. An automatic apply that is skipped writes nothing here: see record_skip."""
     database, run_id, company_id = db(request), run["id"], run["company_id"]
     for attempt in range(SCORE_TRIES):
         try:
-            # One read, so the answers, the rubric, and the company's mark are of one moment.
-            criteria, services, thresholds, (found, stored, given) = await read_for_scoring(
-                database,
-                database.prepare(f"{SCORED_COMPANY} WHERE id = ?").bind(company_id),
-                database.prepare("SELECT criterion_id, value FROM rubric_answer WHERE company_id = ?").bind(company_id),
-                database.prepare("SELECT criterion_id, value FROM ai_run_answer WHERE ai_run_id = ?").bind(run_id),
-            )
-            company = found[0]
+            criteria, services, thresholds, rows = await read_to_apply(database, run)
+            company = rows[0][0]
+            if not manual:
+                applied, reason = await skip_reason(database, run_id)
+                if applied or reason:
+                    scores = score(criteria, {row["criterion_id"]: row["value"] for row in rows[1]}, services, thresholds)
+                    return scores, services, reason or "APPLIED"
         except Exception as e:
             raise StepFailed("load_run", e) from e
 
         by_id = {criterion["id"]: criterion for criterion in criteria}
-        old: Row = {row["criterion_id"]: row["value"] for row in stored}
-        new: Row = {}
         try:
+            old, new, final, kept = plan_apply(criteria, rows)
             sql = (
                 "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, ai_run_id, answered_by)"
                 " VALUES (?, ?, ?, ?, 'AI', ?, ?)"
             )
             caller = request.state.identity["id"]
-            inserts: list[Any] = []
-            for row in given:
-                # Points are computed again, in case the rubric changed since the run.
-                earned = points(by_id[row["criterion_id"]], row["value"])
-                if earned is not None:
-                    new[row["criterion_id"]] = row["value"]
-                    inserts.append(database.prepare(sql).bind(company_id, row["criterion_id"], row["value"], earned, run_id, caller))
-            # The current answer stays when the run has none for its question, whoever or whatever gave it.
-            final = {**old, **new}
             # An answer that changes is an edit, and is recorded first. A first answer is not.
             before = {key: value for key, value in old.items() if final[key] != value}
             after = {key: final[key] for key in before}
             scores = score(criteria, final, services, thresholds)
             prompts = {key: by_id[key]["prompt"] for key in before}
-            statements = await audit(request, "the answers", company_id, before, after, answer_subject(prompts, run["model_label"])) if after else []
+            statements: list[Any] = [] if manual else [database.prepare(STILL_TO_APPLY).bind(run_id)]
+            statements += await audit(request, "the answers", company_id, before, after, answer_subject(prompts, run["model_label"])) if after else []
             # The write holds the rule itself: it removes only the answers that this run replaces.
             removed = "DELETE FROM rubric_answer WHERE company_id = ? AND criterion_id IN (SELECT value FROM json_each(?))"
             statements.append(database.prepare(removed).bind(company_id, json.dumps(list(new))))
-            statements += inserts
+            statements += [database.prepare(sql).bind(company_id, key, value, earned, run_id, caller) for key, (value, earned) in new.items()]
             statements += score_writes(request, company, scores)
-            statements.append(database.prepare(f"UPDATE ai_run SET applied_at = {NOW} WHERE id = ?").bind(run_id))
+            # Every apply writes the findings afresh, so that none stays after a question is handed back.
+            statements.append(database.prepare("UPDATE ai_run_answer SET kept_reason = NULL, kept_value = NULL WHERE ai_run_id = ?").bind(run_id))
+            mark = "UPDATE ai_run_answer SET kept_reason = ?, kept_value = ? WHERE ai_run_id = ? AND criterion_id = ?"
+            statements += [database.prepare(mark).bind(reason, value, run_id, key) for key, (reason, value) in kept.items()]
+            words = {"ENTERED": "yours is kept", "CLEARED": "you cleared it, so it stays empty", "FACT": "a fact you decided gives"}
+            differs = [f"{by_id[key]['prompt']} ({words[reason]}{' ' + value if value else ''})" for key, (reason, value) in kept.items()]
+            how = "by a person" if manual else "by itself"
+            said = f"Scoring run by {run['model_label']} was applied {how}."
+            if differs:
+                said += f" It differs from what a person decided for {len(differs)}: {'; '.join(differs)}."
+            statements.append(insert(database, "activity", run_entry({**run, "requested_by": caller}, said)))
+            applied_sql = "UPDATE ai_run SET applied_at = ?, applied_manually = ?, applied_by = ?, apply_skipped = NULL WHERE id = ?"
+            statements.append(database.prepare(applied_sql).bind(now_ms(), 1 if manual else 0, caller if manual else None, run_id))
+            statements += also() if also else []
             await database.batch(statements)
         except Exception as e:
-            if attempt + 1 < SCORE_TRIES and await scores_moved(database, [company]):
-                # Another writer was first: read again, and apply the run to what is stored now.
-                logger.info(json.dumps({"event": "carmen_scores_again", "step": "apply_run", "company_id": company_id}))
-                continue
+            if attempt + 1 < SCORE_TRIES:
+                if not manual:
+                    try:
+                        applied, reason = await skip_reason(database, run_id)
+                    except Exception as inner:
+                        raise StepFailed("apply_run", inner) from e
+                    if applied or reason:
+                        return scores_unchanged(criteria, rows, services, thresholds), services, reason or "APPLIED"
+                if await scores_moved(database, [company]):
+                    # Another writer was first: read again, and apply the run to what is stored now.
+                    logger.info(json.dumps({"event": "carmen_scores_again", "step": "apply_run", "company_id": company_id}))
+                    continue
             raise StepFailed("apply_run", e) from e
-        return scores, services
+        return scores, services, None
     raise StepFailed("apply_run", RuntimeError("the scores kept changing"))  # not reached: the last try raises
+
+
+def scores_unchanged(criteria: list[Row], rows: list[list[Row]], services: list[Row], thresholds: dict[str, float]) -> Row:
+    return score(criteria, {row["criterion_id"]: row["value"] for row in rows[1]}, services, thresholds)
+
+
+async def apply_automatically(env: Any, run_id: str) -> str:
+    """Apply a scoring run with auto_apply, or record why not. Never raises. Answers APPLIED, SKIPPED, FAILED, or
+    DONE when there was nothing to do. A failure is not tried again; a person can apply the run."""
+    run: Row | None = None
+    try:
+        run = await env.DB.prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run_id).first()
+        if not run or run["kind"] != "SCORING" or run["status"] != "SUCCEEDED" or not run["auto_apply"] or run["applied_at"] or run["apply_skipped"]:
+            return "DONE"
+        _, _, skipped = await apply_scoring(job_request(env, "auto apply"), run)
+        if skipped in SKIPS:
+            await record_skip(env, run, skipped)
+            return "SKIPPED"
+        return "DONE" if skipped else "APPLIED"
+    except Exception as e:
+        cause = e.cause if isinstance(e, StepFailed) else e
+        logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "company_id": run["company_id"] if run else None, "step": "auto_apply", "error": type(cause).__name__, "detail": str(cause)[:300]}))
+        try:
+            if run:
+                await record_skip(env, run, "FAILED")
+        except Exception as inner:
+            logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "record_apply_failure", "error": type(inner).__name__}))
+        return "FAILED"
+
+
+# A run that was to be applied and has neither been applied nor recorded: its delivery was cut off in between.
+PENDING_APPLIES = (
+    "SELECT id FROM ai_run WHERE kind = 'SCORING' AND status = 'SUCCEEDED' AND auto_apply = 1 AND applied_at IS NULL"
+    " AND apply_skipped IS NULL AND julianday(finished_at) < julianday('now', '-10 minutes') ORDER BY finished_at LIMIT 50"
+)
+
+
+async def apply_pending(env: Any) -> int:
+    """The scheduler's step for applies that a cut-off delivery left. Returns how many were applied."""
+    found = await env.DB.prepare(PENDING_APPLIES).all()
+    results = [await apply_automatically(env, run["id"]) for run in found["results"]]
+    return results.count("APPLIED")
 
 
 @app.post("/api/v1/runs/{run_id}/apply", response_model=contract.Scores)
 @action(WRITE)
 async def apply_run(request: Request, run_id: str) -> JSONResponse:
+    """Apply any finished scoring run, old or new: how a person goes back to an earlier result. It replaces only the questions the run
+    answers, so it does not restore an earlier state exactly. What a person entered, cleared, or deleted stays. It accepts no facts."""
     try:
         run = await db(request).prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run_id).first()
     except Exception as e:
@@ -879,7 +1172,7 @@ async def apply_run(request: Request, run_id: str) -> JSONResponse:
     if run["kind"] != "SCORING" or run["status"] != "SUCCEEDED":
         return error(request, 409)  # only a finished scoring run can be applied
     try:
-        scores, services = await apply_scoring(request, run)
+        scores, services, _ = await apply_scoring(request, run, manual=True)
     except StepFailed as e:
         return failed(request, e.step, e.cause)
     return JSONResponse(scores_body(scores, services))

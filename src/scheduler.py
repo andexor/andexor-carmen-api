@@ -40,7 +40,7 @@ from outbox import notification, scheduler_log
 from proposals import queue_proposals
 from records import describe_change, local_date, whole_setting
 from roles import MANAGE, READ, action
-from runs import STUCK_RUN_SETTING, stop_stuck_runs
+from runs import STUCK_RUN_SETTING, apply_pending, stop_stuck_runs
 from scores import RESCORE, RESCORE_ATTEMPTS, RESCORE_AUTO, RESCORE_FAILURES, queue_rescore, rescore_due
 from scoring import Row
 from uptime import uptime_checks
@@ -223,7 +223,7 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     Cron Trigger sets neither.
     """
     provider = notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "digest": None, "failed": []}
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
         f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
@@ -249,6 +249,11 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     except Exception as e:
         scheduler_log("failed", f"stop_stuck_runs: {type(e).__name__}: {e}")
         summary["failed"].append("stop_stuck_runs")
+    try:
+        summary["applied"] = await apply_pending(env)  # pays no model and sends nothing
+    except Exception as e:
+        scheduler_log("failed", f"apply_pending: {type(e).__name__}: {e}")
+        summary["failed"].append("apply_pending")
     try:
         summary["imports_stopped"] = await stop_stuck_imports(env, settings)
     except Exception as e:
