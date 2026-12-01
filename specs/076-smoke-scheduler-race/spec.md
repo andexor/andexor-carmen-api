@@ -23,6 +23,12 @@ A scheduled uptime check is not affected: a run does not reserve a site, so a te
 - **FR-003**: No step expects that scheduler work has not been done yet.
 - **FR-004**: A unit test fails for a smoke test that reads a count of a scheduler run's answer other than an expected 0. It takes the names of the counts from the contract, so a new count is covered.
 
+## A unit test with the same weakness
+
+The first check of the pull request failed in a unit test of `specs/073-no-approval/spec.md`: 2 emails where 1 was expected. The test's helper gave every delivery a new start moment, so its "delivered again" was a second start, and it passed only when both fell within one second. The application was right: a repeated delivery carries the same message.
+
+- **FR-005**: A unit test that delivers a message again delivers the same message. The helper makes no start moment and fails for a message without one.
+
 The hourly run and the application are not changed.
 
 ## How this breaks
