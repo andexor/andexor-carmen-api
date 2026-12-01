@@ -9,6 +9,7 @@ import base64
 import datetime
 import json
 import pathlib
+import re
 import sys
 import unittest
 from collections.abc import Callable
@@ -24,6 +25,7 @@ from starlette.exceptions import HTTPException  # noqa: E402
 
 import access  # noqa: E402
 import app as api  # noqa: E402
+import contract  # noqa: E402
 import core  # noqa: E402
 import proposals  # noqa: E402
 import scheduler  # noqa: E402
@@ -968,6 +970,14 @@ class PipelineTest(unittest.TestCase):
         running = [line for line in commands if "${BASE}/scheduler/run" in line]
         self.assertTrue(running)
         self.assertEqual([line for line in running if "scheduler/run?pipeline=true" not in line], [])
+
+    def test_the_smoke_test_does_not_ask_which_scheduler_run_did_the_work(self):
+        # The preview's hourly run can do the smoke test's work first (specs/076-smoke-scheduler-race/spec.md).
+        # It can only lower the counts of the test's own run, so a count of 0 is all a step may expect.
+        text = (pathlib.Path(__file__).resolve().parent.parent / "deploy-prev.sh").read_text()
+        commands = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
+        counts = "|".join(name for name, field in contract.SchedulerRun.model_fields.items() if field.annotation is int)
+        self.assertEqual(re.findall(rf'\.(?:{counts})\b|"(?:{counts})":(?!0)', commands), [])
 
     def test_every_query_parameter_and_testing_field_is_explained_in_the_api_document(self):
         document = api.app.openapi()
