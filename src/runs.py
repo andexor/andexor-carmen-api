@@ -56,9 +56,12 @@ from scoring import Row, from_fact, measured, points, score, in_use as scoring_i
 # What a run said about each question, for a person to read: its answers, and the questions it left unknown with a
 # note, which have no value. Applying a run and the statistics read ai_run_answer alone.
 RUN_ANSWERS = (
-    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale FROM ai_run_answer"
-    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note FROM ai_run_unknown)"
+    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale, NULL AS reason, NULL AS leaning,"
+    " NULL AS leaning_probability, NULL AS evidence, NULL AS evidence_needed, NULL AS question FROM ai_run_answer"
+    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note, reason, leaning, leaning_probability, evidence,"
+    " evidence_needed, question FROM ai_run_unknown)"
 )
+UNKNOWN_COLUMNS = ("reason", "leaning", "leaning_probability", "evidence", "evidence_needed", "question")
 
 
 RUN_SELECT = (
@@ -302,7 +305,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     left: list[Row] = output.get("unknown") or []
     unknown = [item for item in left if item["criterion_id"] in open_asked]
     statements += [insert(database, "ai_run_unknown", {"ai_run_id": run["id"], **item}) for item in unknown]
-    noted = f"; {len(unknown)} left unknown after a NO on weak evidence" if unknown else ""
+    noted = f"; {len(unknown)} left unknown, each with a note on the run" if unknown else ""
     said = (
         f"{len(answers)} answers{noted}; Fit {scores['fit_score']}, Need {scores['need_score']},"
         f" recommendation {scores['recommendation']}. Nothing was applied"
@@ -549,7 +552,7 @@ async def compare_runs(request: Request, company_id: str, run_ids: str) -> JSONR
     try:
         sql = f"{RUN_SELECT} WHERE r.company_id = ? AND r.kind = 'SCORING' AND r.id IN ({marks})"
         runs = await database.prepare(sql).bind(company_id, *wanted).all()
-        sql = f"SELECT ai_run_id, criterion_id, value, points, probability, rationale FROM {RUN_ANSWERS} WHERE ai_run_id IN ({marks})"
+        sql = f"SELECT * FROM {RUN_ANSWERS} WHERE ai_run_id IN ({marks})"
         answers = await database.prepare(sql).bind(*wanted).all()
         sql = "SELECT criterion_id, value, points, source, ai_run_id FROM rubric_answer WHERE company_id = ?"
         effect = await database.prepare(sql).bind(company_id).all()
@@ -562,7 +565,7 @@ async def compare_runs(request: Request, company_id: str, run_ids: str) -> JSONR
 
     by_run: dict[str, dict[str, Row]] = {run_id: {} for run_id in wanted}
     for answer in answers["results"]:
-        own = {column: answer[column] for column in ("value", "points", "probability", "rationale")}
+        own = {column: answer[column] for column in ("value", "points", "probability", "rationale", *UNKNOWN_COLUMNS)}
         by_run[answer["ai_run_id"]][answer["criterion_id"]] = own
     in_effect = {row["criterion_id"]: row for row in effect["results"]}
     return JSONResponse({"runs": found, "items": ai.compare(criteria["results"], in_effect, by_run)})
@@ -583,7 +586,7 @@ async def get_run(request: Request, run_id: str) -> JSONResponse:
             return JSONResponse({**run, "dossier": dossier["dossier"], "facts": facts["results"]})
         sql = (
             "SELECT a.criterion_id, c.section, c.service_id, c.prompt, c.answer_type, a.value, a.points, a.probability,"
-            f" a.rationale FROM {RUN_ANSWERS} a JOIN rubric_criterion c ON c.id = a.criterion_id"
+            f" a.rationale, {', '.join(f'a.{column}' for column in UNKNOWN_COLUMNS)} FROM {RUN_ANSWERS} a JOIN rubric_criterion c ON c.id = a.criterion_id"
             " LEFT JOIN service s ON s.id = c.service_id WHERE a.ai_run_id = ?"
             " ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"
         )

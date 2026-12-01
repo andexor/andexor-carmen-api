@@ -686,16 +686,18 @@ class Handlers(unittest.TestCase):
         class WeakNo:
             async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
                 asked.extend(row["id"] for row in criteria if row["answer_type"] == "YES_NO")
-                return {"answers": [{"criterion_id": asked[0], "value": "YES"}], "unknown": [{"criterion_id": asked[1], "note": "weak"}]}
+                return {"answers": [{"criterion_id": asked[0], "value": "YES"}], "unknown": [{"criterion_id": asked[1], "note": "weak", "reason": "WEAK_EVIDENCE", "leaning": "NO", "leaning_probability": 0.9, "evidence": 0.1, "evidence_needed": 0.7, "question": "As asked?"}]}
 
         env = self.queued("r1", "SCORING", "CLAUDE")
         with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": WeakNo()}):
             self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
         self.assertEqual(self.get("SELECT criterion_id FROM ai_run_answer WHERE ai_run_id = 'r1'"), [asked[0]])
-        self.assertIn("1 left unknown after a NO on weak evidence", self.entries()[-1])
+        self.assertIn("1 left unknown, each with a note on the run", self.entries()[-1])
         status, shown = self.call(runs.get_run, run_id="r1")
         self.assertEqual(status, 200)
         self.assertEqual({row["criterion_id"]: (row["value"], row["rationale"]) for row in shown["answers"]}, {asked[0]: ("YES", None), asked[1]: (None, "weak")})
+        left = next(row for row in shown["answers"] if row["value"] is None)
+        self.assertEqual([left[column] for column in runs.UNKNOWN_COLUMNS], ["WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
         status, compared = self.call(runs.compare_runs, company_id="c1", run_ids="r1")
         own = {row["criterion_id"]: row["runs"]["r1"] for row in compared["items"]}
         self.assertEqual((status, own[asked[1]]["value"], own[asked[1]]["rationale"]), (200, None, "weak"))

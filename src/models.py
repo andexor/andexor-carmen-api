@@ -154,6 +154,12 @@ class AiRunUnknown(Row):
     ai_run_id: str
     criterion_id: str
     note: str
+    reason: str | None = Field(description="A code of the SRT domain UNKNOWN_REASON")
+    leaning: str | None
+    leaning_probability: float | None
+    evidence: float | None
+    evidence_needed: float | None
+    question: str | None
 
 
 class AppUser(Row):

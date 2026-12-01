@@ -623,12 +623,17 @@ def _choices(criterion: Row) -> dict[str, str]:
         return {}
 
 
+def question_text(criterion: Row) -> str:
+    """The wording a decision model is asked about a criterion."""
+    return str(criterion["prompt"]) + (f" ({criterion['help']})" if criterion.get("help") else "")
+
+
 def typesafe_questions(criteria: list[Row]) -> Row:
     """One typed question per criterion, named by the criterion's id, and a companion question for
     each (see ANSWERABLE_AT). A NUMBER criterion is not asked: it is answered from the facts."""
     questions: Row = {}
     for criterion in criteria:
-        prompt = str(criterion["prompt"]) + (f" ({criterion['help']})" if criterion.get("help") else "")
+        prompt = question_text(criterion)
         kind = criterion.get("answer_type")
         if kind == "YES_NO":
             questions[criterion["id"]] = {"type": "noul", "instructions": prompt}
@@ -661,6 +666,34 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
     def keep(criterion: Row, value: str, probability: float | None, rationale: str | None = None) -> None:
         answers.append({"criterion_id": criterion["id"], "value": value, "probability": probability, "rationale": rationale})
 
+    # What Jev had to read: with the numbers, this shows a reader whether the research or the question fell short.
+    count, length = len(parts.get("facts", {})), len(str(parts.get("dossier") or parts.get("material") or ""))
+    had = f"Jev had {count} {'fact' if count == 1 else 'facts'} and {f'a research report of {length:,} characters' if length else 'no research report'}."
+
+    def leave(criterion: Row, reason: str, leaning: str | None, probability: float, answerable: float | None) -> None:
+        """Leave a criterion unknown, with why: in parts for a screen, and in words."""
+        if answerable is None:
+            scored = f"Jev did not score whether there was enough information; {ANSWERABLE_AT:.2f} is needed."
+        else:
+            scored = f'Asked "is there enough information to answer this?", Jev scored {answerable:.2f}; {ANSWERABLE_AT:.2f} is needed.'
+        if reason == "WEAK_EVIDENCE":
+            what = f"level {leaning}" if criterion.get("answer_type") == "RATING" else str(leaning)
+            said = f"Jev scored {what} ({probability:.2f}) on weak evidence, so this is left unknown."
+        else:
+            said = f"Jev was not sure either way (yes {probability:.2f}), so this is left unknown. YES needs {YES_AT:.2f} or more, and NO {NO_AT:.2f} or less."
+        unknown.append(
+            {
+                "criterion_id": criterion["id"],
+                "note": f"{said} {scored} {had}",
+                "reason": reason,
+                "leaning": leaning,
+                "leaning_probability": probability,
+                "evidence": answerable,
+                "evidence_needed": ANSWERABLE_AT,
+                "question": question_text(criterion),
+            }
+        )
+
     for criterion in criteria:
         kind = criterion.get("answer_type")
         found: Any = replies.get(criterion["id"])
@@ -688,18 +721,21 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
                 if answerable is not None and answerable >= ANSWERABLE_AT:
                     keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}")
                 else:
-                    how = "Jev did not say whether there was enough information" if answerable is None else f"enough information to answer: {answerable:.2f}"
-                    note = f"Jev scored NO ({1 - yes:.2f}) on weak evidence ({how}), so this is left unknown."
-                    unknown.append({"criterion_id": criterion["id"], "note": note})
+                    leave(criterion, "WEAK_EVIDENCE", "NO", 1 - yes, answerable)
+            elif yes is not None:
+                leave(criterion, "NOT_SURE", None, yes, answerable)
             continue
         # A rating or a choice. Its companion question decides whether the pick is kept: below
         # ANSWERABLE_AT the material does not settle it, and the criterion is left unknown.
         chances: Any = reply.get("probabilities")
-        if answerable is None or answerable < ANSWERABLE_AT or not isinstance(chances, dict) or not chances:
-            continue
+        if not isinstance(chances, dict) or not chances:
+            continue  # no judgment came back, so there is nothing to note; every judgment that did is in the log
         # The most likely level or option. A rating's average is not used: it is pulled to the middle.
         ranked = {str(name): _chance(chance) or 0.0 for name, chance in cast(dict[Any, Any], chances).items()}
         top = max(ranked, key=lambda name: ranked[name])
+        if answerable is None or answerable < ANSWERABLE_AT:
+            leave(criterion, "WEAK_EVIDENCE", top, ranked[top], answerable)
+            continue
         keep(criterion, top, ranked[top], f"Jev: {'level ' if kind == 'RATING' else ''}{top} at {ranked[top]:.2f}.{evidence}")
     return answers, unknown
 

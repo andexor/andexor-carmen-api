@@ -151,6 +151,12 @@ class RunAnswer(Row):
     points: float | None
     probability: float | None
     rationale: str | None
+    reason: str | None = Field(None, description="A code of the SRT domain UNKNOWN_REASON, for a question left unknown")
+    leaning: str | None = None
+    leaning_probability: float | None = None
+    evidence: float | None = None
+    evidence_needed: float | None = None
+    question: str | None = None
 
 
 class RunDetail(RunOut):
@@ -171,6 +177,12 @@ class CompareAnswer(Row):
     points: float | None
     probability: float | None
     rationale: str | None
+    reason: str | None = Field(None, description="A code of the SRT domain UNKNOWN_REASON, for a question left unknown")
+    leaning: str | None = None
+    leaning_probability: float | None = None
+    evidence: float | None = None
+    evidence_needed: float | None = None
+    question: str | None = None
 
 
 class CompareItem(Row):

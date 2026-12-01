@@ -722,13 +722,28 @@ class TypeSafeAdapter(unittest.TestCase):
         _, no = judged(c1=0.1, c1_answerable=0.7)
         kept, unknown = ai.typesafe_answers(self.ASKED[:1], no["answers"], {})
         self.assertEqual(([(a["value"], a["probability"], a["rationale"]) for a in kept], unknown), ([("NO", 0.9, "Jev: no 0.90. Enough information to answer: 0.70.")], []))
-        for companion, how in (({"c1_answerable": 0.69}, "enough information to answer: 0.69"), ({}, "Jev did not say whether there was enough information")):
+        for companion, evidence, scored in (
+            ({"c1_answerable": 0.07}, 0.07, 'Asked "is there enough information to answer this?", Jev scored 0.07; 0.70 is needed.'),
+            ({}, None, "Jev did not score whether there was enough information; 0.70 is needed."),
+        ):
             _, thin = judged(c1=0.1, **companion)
-            note = f"Jev scored NO (0.90) on weak evidence ({how}), so this is left unknown."
-            self.assertEqual(ai.typesafe_answers(self.ASKED[:1], thin["answers"], {}), ([], [{"criterion_id": "c1", "note": note}]))
+            kept, [left] = ai.typesafe_answers(self.ASKED[:1], thin["answers"], {"dossier": "x" * 2129})
+            note = f"Jev scored NO (0.90) on weak evidence, so this is left unknown. {scored} Jev had 0 facts and a research report of 2,129 characters."
+            self.assertEqual((kept, left["note"], left["reason"], left["leaning"], left["evidence"], left["evidence_needed"]), ([], note, "WEAK_EVIDENCE", "NO", evidence, 0.7))
+            self.assertEqual((round(left["leaning_probability"], 2), left["question"]), (0.9, ai.question_text(self.ASKED[0])))
+        # A yes or no that Jev is not sure of, and a rating on weak evidence, are noted too.
+        _, torn = judged(c1=0.55, c1_answerable=0.9, c2=levels(4), c2_answerable=0.4)
+        kept, [first, second] = ai.typesafe_answers(self.ASKED[:2], torn["answers"], {"facts": {"a": "b"}})
+        self.assertEqual(kept, [])
+        self.assertEqual((first["reason"], first["leaning"], first["leaning_probability"]), ("NOT_SURE", None, 0.55))
+        self.assertIn("not sure either way (yes 0.55)", first["note"])
+        self.assertIn("Jev had 1 fact and no research report.", first["note"])
+        self.assertEqual((second["reason"], second["leaning"], second["evidence"]), ("WEAK_EVIDENCE", "4", 0.4))
+        self.assertIn("Jev scored level 4 (0.60) on weak evidence", second["note"])
         # Between the thresholds, a companion that is not sure, a missing answer, a damaged one, and a number with no fact.
         _, unsure = judged(c1=0.5, c2=levels(4), c2_answerable=0.4, c4=choice)
-        self.assertEqual(ai.typesafe_answers(self.ASKED, unsure["answers"], {}), ([], []))
+        kept, left = ai.typesafe_answers(self.ASKED, unsure["answers"], {})
+        self.assertEqual((kept, [(item["criterion_id"], item["reason"]) for item in left]), ([], [("c1", "NOT_SURE"), ("c2", "WEAK_EVIDENCE"), ("c4", "WEAK_EVIDENCE")]))
         _, damaged = judged(c1={"type": "noul", "noul": "high"}, c2={"type": "score", "probabilities": {}}, c2_answerable=0.9, c4="B", c4_answerable=0.9)
         self.assertEqual(ai.typesafe_answers(self.ASKED, damaged["answers"], {}), ([], []))
 

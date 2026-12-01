@@ -17,6 +17,12 @@ entity ai_run_unknown {
   * criterion_id : TEXT <<PK>> <<FK>>
   --
   * note : TEXT
+    reason : TEXT <<SRT UNKNOWN_REASON>>
+    leaning : TEXT
+    leaning_probability : REAL
+    evidence : REAL
+    evidence_needed : REAL
+    question : TEXT
 }
 
 entity rubric_criterion {

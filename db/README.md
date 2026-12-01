@@ -56,6 +56,7 @@ A rejected value fails the statement with a message that names the table, column
 | `ANSWER_TYPE` | YES_NO, RATING, NUMBER, CHOICE |
 | `ANSWER_SOURCE` | MANUAL, AI |
 | `PROPOSAL_STATUS` | PROPOSED, ACCEPTED, REJECTED |
+| `UNKNOWN_REASON` | WEAK_EVIDENCE, NOT_SURE |
 | `AI_PROVIDER` | CLAUDE, WORKERS_AI, TYPESAFE, STUB (WORKERS_AI_DECISION is inactive) |
 | `AI_RUN_KIND` | RESEARCH, SCORING |
 | `RUN_STATUS` | QUEUED, RUNNING, SUCCEEDED, FAILED |
@@ -124,7 +125,7 @@ An unanswered criterion has no row. The scoring formulas are in master PRD secti
 ## Research and scoring runs
 
 - `ai_run.kind = 'RESEARCH'` writes `dossier` and rows in `ai_run_fact` with `decision = 'PROPOSED'`. Accepting a fact copies it, including its `notes`, into `enrichment_fact` with `source = 'AI'` and the run's id, and sets `decision = 'ACCEPTED'`.
-- `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read the company's accepted facts. A question that the run left unknown for a reason a person should see (Jev said NO on weak evidence) is a row of `ai_run_unknown` with a note. It has no value, counts in no score, and is not applied.
+- `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read the company's accepted facts. A question that the run left unknown (Jev's evidence was weak, or it was not sure either way) is a row of `ai_run_unknown`: a note, and the reason, the leaning and its probability, the evidence score and the threshold, and the question as asked. It has no value, counts in no score, and is not applied.
 - Applying a scoring run replaces the company's `rubric_answer` rows with the run's answers (`source = 'AI'`, `ai_run_id` set), recomputes `company_service` and the scores on `company`, and stamps `ai_run.applied_at`.
 - Runs are never updated after they finish, except for `user_rating`, `user_note`, `applied_at`, and fact decisions. That is what makes them comparable.
 - `ai_run.model_id_used` copies `ai_model.model_id` at run time, so changing a model row later does not rewrite history.
