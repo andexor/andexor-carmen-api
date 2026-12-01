@@ -367,7 +367,8 @@ async def fresh_scores(
     env: Any, agreement_id: str, company_id: str, settings: dict[str, str], stub: bool, fresh: bool = False
 ) -> tuple[str | None, list[Row], bool]:
     """Research the company, score it, accept the research facts, and apply the scores. Returns why it failed, in words
-    that are safe to show, or None; every run that was made or used again; and whether newer results were kept instead. When a run fails, the next model
+    that are safe to show, or None; every run that was made or used again; and whether another applied result is kept, so
+    that the stored scores are not these runs' alone. When a run fails, the next model
     that can do the part is tried, and the failure stays on its own run.
 
     A run that one of the job's models finished within proposal.reuse_minutes is used again, unless
@@ -399,7 +400,10 @@ async def fresh_scores(
     if not scoring:
         return "No model could do the scoring", runs, False
     if scoring.get("reused") and scoring["applied_at"]:
-        return None, runs, False  # its answers are the company's answers already
+        # Applied already. When another result was applied after it, the list is not this run's, and the email says so.
+        sql = "SELECT 1 AS found FROM ai_run WHERE company_id = ? AND id <> ? AND julianday(applied_at) > julianday(?) LIMIT 1"
+        since = await database.prepare(sql).bind(company_id, scoring["id"], scoring["applied_at"]).first()
+        return None, runs, bool(since)
     try:
         accept = await research_acceptance(database, research)
         # The job's apply is automatic: an older result never replaces a newer one, or a person's later decision.
@@ -526,7 +530,7 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, ch
             age = f"This list comes from the scores of {proposals['scored_at']}." if proposals["scored_at"] else "No earlier scores are stored."
             note = f"Fresh research and scoring failed. {problem}. {age}\n\n"
         elif kept_newer:
-            note = "Newer results were applied while this job worked, and are kept. This list comes from them.\n\n"
+            note = "Another result has been applied to the company and is kept. This list comes from the scores that are stored, not only from the runs below.\n\n"
         # A second delivery of this start that got this far at the same moment sends no second email.
         since = None if fresh else agreement["proposals_started_at"]
         await send_proposals(env, agreement, recipient, runs, proposals["items"], note, since, "SERVICE_PROPOSALS")

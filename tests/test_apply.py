@@ -451,6 +451,18 @@ class Applying(unittest.TestCase):
             self.assertEqual(asyncio.run(runs.apply_automatically(self.env, "older")), "SKIPPED")
         self.assertEqual(self.get("SELECT apply_skipped FROM ai_run WHERE id = 'older'"), ["NEWER_APPLIED"])
 
+    def test_a_job_that_reuses_its_runs_says_when_another_result_was_applied_since(self):
+        self.put("UPDATE ai_model SET active = 1 WHERE provider = 'STUB'")
+        settings = {"proposal.reuse_minutes": "60"}
+        _, first, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", settings, stub=True))
+        self.assertFalse(kept)
+        _, _, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", settings, stub=True))
+        self.assertFalse(kept)  # nothing else was applied
+        self.finished("newer", runs.now_ms())
+        self.assertEqual(self.call(runs.apply_run, run_id="newer")[0], 200)
+        _, again, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", settings, stub=True))
+        self.assertEqual(({run["id"] for run in again}, kept), ({run["id"] for run in first}, True))
+
     # ---- Comparing models, and imports ----
 
     def test_agreement_is_counted_only_against_what_a_person_set(self):

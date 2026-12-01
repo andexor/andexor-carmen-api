@@ -178,6 +178,7 @@ Each rule gets a unit test on the real schema, and each "How this breaks" row th
 - An agreement with `pipeline_test` stays stubbed for every call, `run_id` too (spec 074, FR-004): the smoke test uses `run_id`, and must send nothing.
 - A machine caller that names the source `MANUAL` is stored as `API`: a person's fact now comes before every other.
 - A fresh reader of the finished code found ten faults, all corrected, each with a test where it is a rule: a proposals job counts as asked for when its research was (FR-021); a chosen start's message carries its own moment, and never applies over a person's apply made since; `agreement.proposals_chosen` holds the last start of each choice as JSON, so one choice never frees another (FR-034); a hand-back keeps to the person's facts and deleted keys (FR-015); renaming the current fact's key is remembered for the old key like a delete (FR-010); the stub scores only the stub's research, and its scoring of stored facts is never applied by itself (FR-006); a skip on the last try is no failure (FR-025); an empty `run_id` is refused; an A/B test shows the research facts that the real send would accept; and facts looked at once are not named again.
+- The real run on the preview showed that a job which uses its own applied runs again did not say when another result had been applied since. Its email now says that the list comes from the stored scores.
 - Accepting a fact by hand (`/facts/decide`) of a key that was deleted removes the remembered delete: the person asks for it.
 
 ## Success Criteria
