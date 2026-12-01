@@ -10,7 +10,7 @@ import time
 import uuid
 from typing import Any, cast
 
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 import ai
@@ -100,7 +100,7 @@ async def list_proposals(request: Request, company_id: str) -> JSONResponse:
 PROPOSAL_REUSE = 60  # minutes; the fallback for a missing setting proposal.reuse_minutes
 
 
-async def queue_proposals(env: Any, agreement_id: str, real: bool = False, fresh: bool = False) -> str:
+async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False) -> str:
     """Put the proposals job of an agreement on the queue. Never raises. Answers QUEUED; RECENT when a
     job of the agreement was started within proposal.reuse_minutes and no fresh job is asked for; or FAILED.
 
@@ -123,7 +123,7 @@ async def queue_proposals(env: Any, agreement_id: str, real: bool = False, fresh
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "record_start", "error": type(e).__name__}))
         return "FAILED"
     try:
-        await env.RUNS.send({"proposal_agreement_id": agreement_id, "real": real, "fresh": fresh})
+        await env.RUNS.send({"proposal_agreement_id": agreement_id, "fresh": fresh})
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "queue", "error": type(e).__name__}))
         try:
@@ -135,21 +135,27 @@ async def queue_proposals(env: Any, agreement_id: str, real: bool = False, fresh
     return "QUEUED"
 
 
-# For an administrator, and for the smoke test: the same job a completed one-time agreement starts.
-# With real=true the job uses the default models and sends real email in any environment. It costs
-# money, so the smoke test never sets it. A start within proposal.reuse_minutes of the last one is
-# answered 409 with started_at and finished_at; fresh=true starts a job all the same, and that job
-# uses no earlier run again.
+FRESH_OPTION = (
+    "A testing option. A second start within the setting proposal.reuse_minutes of the last one is otherwise refused with 409 (the answer"
+    " has started_at and finished_at). With true the job starts all the same, uses no earlier run again, and sends its email. It pays for"
+    " new research and scoring and sends a real email, except for an agreement that carries pipeline_test. Default false."
+)
+
+
+# The same job a completed one-time agreement starts, for an administrator and for the smoke test.
 @app.post("/api/v1/agreements/{agreement_id}/proposals", response_model=contract.Queued, status_code=202)
 @action(MANAGE)
-async def start_proposals(request: Request, agreement_id: str, real: bool = False, fresh: bool = False) -> JSONResponse:
+async def start_proposals(request: Request, agreement_id: str, fresh: bool = Query(False, description=FRESH_OPTION)) -> JSONResponse:
+    """Start the proposals job of an agreement: research, scoring, and one email with the services worth proposing. It uses real models,
+    which cost money, and sends a real email, in the preview as in production. Only an agreement that carries pipeline_test uses the stub
+    and sends nothing."""
     try:
         found = await db(request).prepare("SELECT id FROM agreement WHERE id = ?").bind(agreement_id).first()
     except Exception as e:
         return failed(request, "load_agreement", e)
     if not found:
         return error(request, 404)
-    outcome = await queue_proposals(request.scope["env"], agreement_id, real, fresh)
+    outcome = await queue_proposals(request.scope["env"], agreement_id, fresh)
     if outcome == "RECENT":
         # When the job was started, and when its email was stored: none yet means it is still working.
         started: Row | None = None
@@ -238,7 +244,7 @@ async def recent_run(database: Any, company_id: str, kind: str, models: list[Row
 
 
 async def fresh_scores(
-    env: Any, agreement_id: str, company_id: str, settings: dict[str, str], real: bool, fresh: bool = False
+    env: Any, agreement_id: str, company_id: str, settings: dict[str, str], stub: bool, fresh: bool = False
 ) -> tuple[str | None, list[Row]]:
     """Research the company, score it, and apply the scores. Returns why it failed, in words that are
     safe to show, or None; and every run that was made or used again. When a run fails, the next model
@@ -247,13 +253,13 @@ async def fresh_scores(
     A run that one of the job's models finished within proposal.reuse_minutes is used again, unless
     the job is a fresh one (specs/036-proposals-once/spec.md).
 
-    The models are the real ones where the variable PROPOSAL_MODELS is DEFAULT, or when a person
-    asked for a real run. Anywhere else the stub is used, so the preview and the pipeline pay nothing.
+    The models are the real ones, in every environment. stub is for an agreement that the pipeline
+    created, which pays nothing (specs/074-prev-like-prod/spec.md).
     """
     database = env.DB
     runs: list[Row] = []
     ends = time.monotonic() + JOB_SECONDS
-    if real or str(getattr(env, "PROPOSAL_MODELS", "")) == "DEFAULT":
+    if not stub:
         researchers = await proposal_models(database, settings.get("ai.default_research_model", ""), "can_research")
         scorers = await proposal_models(database, settings.get("ai.default_scoring_model", ""), "can_score")
     else:
@@ -282,7 +288,7 @@ async def fresh_scores(
     return None, runs
 
 
-async def process_proposals(env: Any, agreement_id: str, real: bool = False, fresh: bool = False) -> None:
+async def process_proposals(env: Any, agreement_id: str, fresh: bool = False) -> None:
     """The proposals job of one agreement: fresh research and scoring, then one email with the other
     services worth proposing. Never raises. With real, a person asked for the default models and real
     email, whatever the environment says. With fresh, a person asked for a job that uses no earlier
@@ -290,7 +296,7 @@ async def process_proposals(env: Any, agreement_id: str, real: bool = False, fre
     try:
         database = env.DB
         sql = (
-            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, c.name AS company_name FROM agreement a"
+            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, a.pipeline_test, c.name AS company_name FROM agreement a"
             " JOIN company c ON c.id = a.company_id WHERE a.id = ?"
         )
         agreement = await database.prepare(sql).bind(agreement_id).first()
@@ -308,7 +314,8 @@ async def process_proposals(env: Any, agreement_id: str, real: bool = False, fre
             if sent:
                 return proposal_log(agreement_id, "skipped", f"the email of this start was stored at {sent['created_at']}")
 
-        problem, runs = await fresh_scores(env, agreement_id, agreement["company_id"], settings, real, fresh)
+        pipeline = bool(agreement["pipeline_test"])
+        problem, runs = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh)
         proposals = await proposals_of(database, agreement["company_id"], agreement_id)
         if proposals is None:
             return proposal_log(agreement_id, "skipped", "the company is gone")
@@ -325,7 +332,7 @@ async def process_proposals(env: Any, agreement_id: str, real: bool = False, fre
             runs=notify.run_lines(runs),
             sections=notify.proposal_sections(proposals["items"]) or notify.NO_PROPOSALS,
         )
-        provider = notify.PROVIDERS["CLOUDFLARE"] if real else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
+        provider = notify.PROVIDERS["STUB"] if pipeline else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
         # A second delivery of this start that got this far at the same moment sends no second email.
         since = None if fresh else agreement["proposals_started_at"]
         stored = await notification(env, provider, "SERVICE_PROPOSALS", recipient, subject, body, agreement_id, since)

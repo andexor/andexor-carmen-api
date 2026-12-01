@@ -399,6 +399,17 @@ class AgreementBody(models.AgreementBody):
     service_ids: list[str] | None = None
 
 
+class AgreementCreateBody(AgreementBody):
+    pipeline_test: bool | None = Field(
+        None,
+        description=(
+            "A testing option for the pipeline's smoke test, accepted in the preview only (400 elsewhere), and only when the agreement is created."
+            " With true, the agreement's proposals job uses the stub model, and its proposals email and renewal alert are stubbed: no model is"
+            " paid and no email is sent. Default false: real models and real email."
+        ),
+    )
+
+
 class RenewalBody(BaseModel):
     """An approval of one more term. It names the end date it is for, so that it is given only once."""
 

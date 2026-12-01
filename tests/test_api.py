@@ -876,9 +876,14 @@ class Config(unittest.TestCase):
         # The preview has a route of its own: with none it would take production's address.
         self.assertEqual(len(preview["routes"]), 1)
         self.assertNotEqual(preview["routes"][0]["pattern"], self.config["routes"][0]["pattern"])
-        # The preview sends no real email and pays for no model, and only it marks its subjects and lets a service token act as ADMIN.
-        self.assertEqual((preview["vars"]["EMAIL_PROVIDER"], preview["vars"]["PROPOSAL_MODELS"], preview["vars"]["EMAIL_SUBJECT_PREFIX"]), ("STUB", "STUB", "PREV"))
-        for only_preview in ("EMAIL_SUBJECT_PREFIX", "SERVICE_TOKENS_ARE_ADMIN"):
+        # The preview works as production does (specs/074-prev-like-prod/spec.md): no variable may make it behave
+        # otherwise. These differ only in what names the environment, who may test it, and what the pipeline may say.
+        production, own = self.config["vars"], preview["vars"]
+        differ = {name for name in {*production, *own} if production.get(name) != own.get(name)}
+        allowed = {"EMAIL_FROM", "EMAIL_SUBJECT_PREFIX", "SERVICE_TOKENS_ARE_ADMIN", "PIPELINE_MARK", "ACCESS_AUD", "ALLOWED_ORIGINS"}
+        self.assertEqual(differ - allowed, set())
+        self.assertEqual((own["EMAIL_SUBJECT_PREFIX"], own["PIPELINE_MARK"]), ("PREV", "ALLOW"))
+        for only_preview in ("EMAIL_SUBJECT_PREFIX", "SERVICE_TOKENS_ARE_ADMIN", "PIPELINE_MARK"):
             self.assertNotIn(only_preview, self.config["vars"])
         for environment in (self.config, preview):
             self.assertEqual(environment["d1_databases"][0]["binding"], "DB")
@@ -949,6 +954,33 @@ class TrailingDotTest(unittest.TestCase):
 
     def test_a_shared_site_with_a_dot_at_its_end_still_gives_no_domain(self):
         self.assertIsNone(records.derive_domain("https://www.facebook.com./joes-plumbing"))
+
+
+class PipelineTest(unittest.TestCase):
+    """The preview pays and sends as production does, so the smoke test must say that it is the pipeline."""
+
+    def test_the_smoke_test_marks_every_agreement_and_every_scheduler_run(self):
+        text = (pathlib.Path(__file__).resolve().parent.parent / "deploy-prev.sh").read_text().replace("\\\n", " ")
+        commands = [line for line in text.split("\n") if not line.lstrip().startswith("#")]
+        creating = [line for line in commands if '"${BASE}/agreements"' in line and "-d " in line and "expect 201" in line]
+        self.assertEqual(len(creating), 4)
+        self.assertEqual([line for line in creating if "pipeline_test" not in line], [])
+        running = [line for line in commands if "${BASE}/scheduler/run" in line]
+        self.assertTrue(running)
+        self.assertEqual([line for line in running if "scheduler/run?pipeline=true" not in line], [])
+
+    def test_every_switch_of_a_call_is_explained_in_the_api_document(self):
+        # A true-or-false query parameter changes what a call does, so it is never left as a bare name.
+        paths = api.app.openapi()["paths"]
+        bare = [
+            f"{method} {path} {parameter['name']}"
+            for path, operations in paths.items()
+            for method, operation in operations.items()
+            for parameter in operation.get("parameters", [])
+            if parameter["in"] == "query" and parameter["schema"].get("type") == "boolean" and not parameter.get("description")
+        ]
+        self.assertEqual(bare, [])
+        self.assertIn("Testing without surprises", api.app.openapi()["info"]["description"])
 
 
 if __name__ == "__main__":

@@ -62,6 +62,7 @@ class Agreement(Row):
     term_months: int | None
     proposals_started_at: str | None = Field(description="A time in UTC, ISO 8601")
     renewal_day: int | None
+    pipeline_test: int = Field(description="0 or 1")
 
 
 class AgreementService(Row):

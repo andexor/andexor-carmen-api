@@ -166,6 +166,8 @@ A task may name a company, a deal, and an agreement. Its deal and its agreement 
 
 `agreement.renewal_day` is the day of the month a renewing agreement's term ends on (1 to 31). `andexor-carmen-api` writes it when the first renewal is approved, from the end date of that moment, and every later renewal ends on that day, shortened only in a month with fewer days: January 31, February 28, March 31. It is emptied when a person changes the end date by hand, and is NULL for an agreement whose renewal was never approved.
 
+`agreement.pipeline_test` is 1 for an agreement that the pipeline's smoke test created (`andexor-carmen-api`, `specs/074-prev-like-prod/spec.md`): its proposals job uses the stub model, and its proposals email and renewal alert are stubbed. It is set only when the agreement is created, and only in the preview.
+
 `agreement.proposals_started_at` is when the proposals job of the agreement was last put on the queue by `andexor-carmen-api`; NULL means never. A second start within `proposal.reuse_minutes` (60) is refused unless a person asks for a fresh job, and inside that time a job uses a finished research or scoring run of the company again instead of paying for a new one. The column is set by the API alone; it is not a field a person edits.
 
 ## The renewal policy of an agreement

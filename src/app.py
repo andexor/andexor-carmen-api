@@ -51,6 +51,7 @@ from core import (
     FACT_COLUMNS,
     MOVED,
     NEWEST_FACT,
+    pipeline_allowed,
     NOW,
     RUBRIC_FROM,
     RUBRIC_ORDER,
@@ -180,7 +181,7 @@ async def list_companies(
     source: str | None = None,
     recommendation: str | None = None,
     owner_id: str | None = None,
-    archived: bool = False,
+    archived: bool = Query(False, description="With true, the list holds only archived companies. Default false: only those that are not archived."),
     q: str | None = None,
     sort: Literal["name", "created", "fit", "need"] = "name",
     limit: int = Query(50, ge=1, le=200),
@@ -1259,7 +1260,7 @@ async def list_fact_keys(request: Request) -> JSONResponse:
 async def list_facts(
     request: Request,
     company_id: str,
-    latest: bool = False,
+    latest: bool = Query(False, description="With true, the list holds the newest fact of each key. Default false: every fact, newest first."),
     limit: int = Query(50, ge=1, le=200),
     cursor: int = Query(0, ge=0),
 ) -> JSONResponse:
@@ -1495,7 +1496,7 @@ async def list_deals(
     stage: str | None = None,
     company_id: str | None = None,
     owner_id: str | None = None,
-    open: bool = False,
+    open: bool = Query(False, description="With true, the list holds only deals that are not won or lost. Default false: every deal."),
     limit: int = Query(50, ge=1, le=200),
     cursor: int = Query(0, ge=0),
 ) -> JSONResponse:
@@ -1754,7 +1755,7 @@ async def list_agreements(
 
 @app.post("/api/v1/agreements", response_model=contract.AgreementOut, status_code=201)
 @action(WRITE)
-@takes(contract.AgreementBody)
+@takes(contract.AgreementCreateBody)
 async def create_agreement(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, AGREEMENT_FIELDS)
@@ -1763,6 +1764,13 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
             raise BadBody("company_id and type are required")
         if problem := renewal_problem(values):
             raise BadBody(problem)
+        mark = body.get("pipeline_test")
+        if mark is not None and not isinstance(mark, bool):
+            raise BadBody("pipeline_test is true or false")
+        if mark and not pipeline_allowed(request.scope["env"]):
+            raise BadBody("pipeline_test is accepted in the preview only")
+        if mark:
+            values["pipeline_test"] = 1
     except BadBody as e:
         return failed(request, "read_agreement", e)
     company_id = values["company_id"]

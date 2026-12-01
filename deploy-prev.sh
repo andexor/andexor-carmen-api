@@ -253,10 +253,11 @@ fi
 echo "ok: two saves at the same moment left scores that follow from both answers"
 expect 200 '"fit_score":[0-9]' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${SECOND}\",\"value\":null}]}" "${BASE}/companies/${ID}/answers"
 expect 400 '"error":"BAD_REQUEST"' -X PUT "${JSON[@]}" -d "$(answer '"PERHAPS"')" "${BASE}/companies/${ID}/answers"
-expect 200 '"fit_score":null' -X PUT "${JSON[@]}" -d "$(answer null)" "${BASE}/companies/${ID}/answers"
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"prompt":"Smoke","config_json":"{not json"}' "${BASE}/rubric"
+# Run while this run's own company still has an answer: the check needs no data that an earlier run left.
 expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
 rescored
+expect 200 '"fit_score":null' -X PUT "${JSON[@]}" -d "$(answer null)" "${BASE}/companies/${ID}/answers"
 # A service id is in the form of a page name (specs/035-service-id-form/spec.md). A refusal adds nothing.
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"name":"Smoke","id":"smoke,test"}' "${BASE}/services"
 
@@ -340,7 +341,7 @@ expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d "{\"company_id\":\"$
 # Agreements and documents (specs/008-agreements-and-documents/spec.md). The company is a CUSTOMER
 # by hand at this point.
 expect 201 '"status":"DRAFT"' -X POST "${JSON[@]}" \
-    -d "{\"company_id\":\"${ID}\",\"type\":\"MSA\",\"title\":\"Smoke MSA\",\"signed_date\":\"11/01/2026\"}" "${BASE}/agreements"
+    -d "{\"company_id\":\"${ID}\",\"type\":\"MSA\",\"title\":\"Smoke MSA\",\"pipeline_test\":true,\"signed_date\":\"11/01/2026\"}" "${BASE}/agreements"
 AGREEMENT=$(jq -r '.id' "${BODY}")
 # An agreement cannot become active without a renewal policy and an end basis (specs/024-renewal-policy/spec.md).
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"status":"ACTIVE"}' "${BASE}/agreements/${AGREEMENT}"
@@ -544,27 +545,29 @@ expect 200 '"domain":null' "${BASE}/companies/$(jq -r '.company_id' "${BODY}")"
 # further down still report no failed step: neither stops the digest or the uptime checks.
 expect 201 '"created":true' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"name\":\"Braces {{x ${MTAG}\",\"website\":\"${MTAG}.example]\"}" "${BASE}/machine/leads"
 
-# The scheduler and notifications (specs/015-scheduler-and-notifications/spec.md). The preview's
-# provider is the stub, so no email is sent. The dates leave a margin of days, so the time zone
+# The scheduler and notifications (specs/015-scheduler-and-notifications/spec.md). The preview pays for
+# models and sends real email, as production does. The pipeline does neither: every agreement it creates
+# carries pipeline_test, and each of its scheduler runs says pipeline=true, which acts on those
+# agreements alone and makes no digest (specs/074-prev-like-prod/spec.md). A unit test holds both. The dates leave a margin of days, so the time zone
 # of the machine that runs this does not matter.
 STAG="sched${RANDOM}${RANDOM}"
 expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"name\":\"Scheduler ${STAG}\"}" "${BASE}/companies"
 SCO=$(jq -r '.id' "${BODY}")
 expect 201 '"status":"ACTIVE"' "${JSON[@]}" \
-    -d "{\"company_id\":\"${SCO}\",\"type\":\"MSA\",\"title\":\"Renewing ${STAG}\",\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '+10 days' +%F)\",\"renewal_notice_days\":30,\"renewal_policy\":\"APPROVAL\",\"end_basis\":\"SIGNED_CONTRACT\",\"term_months\":6}" "${BASE}/agreements"
+    -d "{\"company_id\":\"${SCO}\",\"type\":\"MSA\",\"title\":\"Renewing ${STAG}\",\"pipeline_test\":true,\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '+10 days' +%F)\",\"renewal_notice_days\":30,\"renewal_policy\":\"APPROVAL\",\"end_basis\":\"SIGNED_CONTRACT\",\"term_months\":6}" "${BASE}/agreements"
 RENEWING=$(jq -r '.id' "${BODY}")
 expect 201 '"status":"ACTIVE"' "${JSON[@]}" \
-    -d "{\"company_id\":\"${SCO}\",\"type\":\"MSA\",\"title\":\"Ended ${STAG}\",\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '-3 days' +%F)\",\"renewal_policy\":\"APPROVAL\",\"end_basis\":\"INTERNAL_DECISION\",\"end_basis_reason\":\"Smoke test\",\"term_months\":6}" "${BASE}/agreements"
+    -d "{\"company_id\":\"${SCO}\",\"type\":\"MSA\",\"title\":\"Ended ${STAG}\",\"pipeline_test\":true,\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '-3 days' +%F)\",\"renewal_policy\":\"APPROVAL\",\"end_basis\":\"INTERNAL_DECISION\",\"end_basis_reason\":\"Smoke test\",\"term_months\":6}" "${BASE}/agreements"
 ENDED=$(jq -r '.id' "${BODY}")
 expect 201 '"status":"ACTIVE"' "${JSON[@]}" \
-    -d "{\"company_id\":\"${SCO}\",\"type\":\"SOW\",\"title\":\"Project ${STAG}\",\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '-3 days' +%F)\",\"renewal_policy\":\"ONE_TIME\",\"end_basis\":\"SIGNED_CONTRACT\"}" "${BASE}/agreements"
+    -d "{\"company_id\":\"${SCO}\",\"type\":\"SOW\",\"title\":\"Project ${STAG}\",\"pipeline_test\":true,\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '-3 days' +%F)\",\"renewal_policy\":\"ONE_TIME\",\"end_basis\":\"SIGNED_CONTRACT\"}" "${BASE}/agreements"
 PROJECT=$(jq -r '.id' "${BODY}")
 # The uptime checker (specs/026-uptime-checker/spec.md). A name under .example never resolves, so
 # the check is down whatever the network does, and no real site is called.
 expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"name\":\"Uptime ${STAG}\",\"website\":\"https://www.up-${STAG}.example\"}" "${BASE}/companies"
 UPCO=$(jq -r '.id' "${BODY}")
 expect 200 '"checks":0' "${BASE}/companies/${UPCO}/uptime"
-expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run"
+expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
 if [[ "$(jq -c '[.expired >= 1, .completed >= 1, .alerts >= 1]' "${BODY}")" != "[true,true,true]" ]]; then
     echo "FAILED: the run should expire one agreement, complete another, and alert for a third: $(cat "${BODY}")"
     exit 1
@@ -583,8 +586,8 @@ expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-0000
 expect 200 '"status":"EXPIRED"' "${BASE}/agreements/${ENDED}"
 expect 200 '"status":"COMPLETED"' "${BASE}/agreements/${PROJECT}"
 # Service proposals (specs/025-service-proposals/spec.md). Completing the one-time agreement queued
-# its job. On the preview the job uses the stub model and the stub provider: no model is paid and
-# no email is sent. A second start soon after is refused (specs/036-proposals-once/spec.md), and
+# its job. The agreement carries pipeline_test, so the job uses the stub model and the stub provider:
+# no model is paid and no email is sent. A second start soon after is refused (specs/036-proposals-once/spec.md), and
 # says when the job was started and when it finished. A fresh job is then started by hand.
 PROPOSALS="${BASE}/notifications?kind=SERVICE_PROPOSALS&agreement_id=${PROJECT}"
 for wanted in 1 2; do
@@ -620,7 +623,7 @@ expect 200 "\"subject\":\"PREV: Renewal: Renewing ${STAG} ends" "${BASE}/notific
 expect 200 '"status":"STUBBED"' "${BASE}/notifications?kind=RENEWAL_ALERT&agreement_id=${RENEWING}"
 expect 200 "\"title\":\"Renewal: Renewing ${STAG}\"" "${BASE}/tasks?company_id=${SCO}"
 # A second run makes no second alert and no second task.
-expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run"
+expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
 expect 200 '"next_cursor":null' "${BASE}/notifications?kind=RENEWAL_ALERT&agreement_id=${RENEWING}"
 if [[ "$(jq -c '.items | length' "${BODY}")" != "1" ]]; then
     echo "FAILED: one alert was expected: $(cat "${BODY}")"
@@ -685,7 +688,7 @@ rescored
 # A request that is still there (its message was lost) is put on the queue by the scheduler
 # (specs/056-audit2-rescore-job/spec.md), and the rescore job then clears it.
 expect 200 "\"key\":\"rescore.requested\",\"value\":\"smoke ${STAG}\"" "${PATCH[@]}" -d "{\"rescore.requested\":\"smoke ${STAG}\"}" "${BASE}/settings"
-expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run"
+expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
 if [[ "$(jq -c '.rescored == 1' "${BODY}")" != "true" ]]; then
     echo "FAILED: the run should queue the rescore job: $(cat "${BODY}")"
     exit 1
@@ -697,7 +700,7 @@ rescored
 # The threshold is put back while the switch is OFF, and the switch is left ON.
 expect 200 '"key":"rescore.auto","value":"OFF"' "${PATCH[@]}" -d '{"rescore.auto":"OFF"}' "${BASE}/settings"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":$((MINC > 0 ? MINC - 1 : 1))}" "${BASE}/settings"
-expect 200 '"rescored":0' -X POST "${BASE}/scheduler/run"
+expect 200 '"rescored":0' -X POST "${BASE}/scheduler/run?pipeline=true"
 # A recompute that a person asks for runs all the same, and clears the request.
 expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
 rescored

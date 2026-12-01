@@ -683,7 +683,7 @@ class ProposalsStartTest(unittest.TestCase):
         database, queue = Agreements(free=True), Sent()
         self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1")), "QUEUED")
         self.assertEqual(database.values, ("a1", 0, "-45 minutes"))  # refused inside the time the setting gives
-        self.assertEqual(queue.messages, [{"proposal_agreement_id": "a1", "real": False, "fresh": False}])
+        self.assertEqual(queue.messages, [{"proposal_agreement_id": "a1", "fresh": False}])
         database, queue = Agreements(free=False), Sent()
         with self.assertLogs("carmen"):
             self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1")), "RECENT")
@@ -691,9 +691,9 @@ class ProposalsStartTest(unittest.TestCase):
 
     def test_a_fresh_job_is_started_whatever_was_started_before(self):
         database, queue = Agreements(free=True), Sent()
-        self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1", real=True, fresh=True)), "QUEUED")
+        self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1", fresh=True)), "QUEUED")
         self.assertEqual(database.values[1], 1)  # the statement then takes the agreement at any time
-        self.assertEqual(queue.messages, [{"proposal_agreement_id": "a1", "real": True, "fresh": True}])
+        self.assertEqual(queue.messages, [{"proposal_agreement_id": "a1", "fresh": True}])
 
     def test_a_start_that_cannot_be_queued_is_not_left_recorded(self):
         database = Agreements(free=True)

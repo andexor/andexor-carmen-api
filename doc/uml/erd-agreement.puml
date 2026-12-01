@@ -38,6 +38,7 @@ entity agreement {
     term_months : INTEGER
     proposals_started_at : TEXT
     renewal_day : INTEGER
+  * pipeline_test : INTEGER
 }
 
 entity agreement_service {
