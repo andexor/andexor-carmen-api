@@ -587,6 +587,10 @@ NO_AT = 0.3  # and NO at or below this
 # marked "weak evidence" in its rationale when the companion is low.
 ANSWERABLE_AT = 0.7  # a rating, a choice, or a NO is kept when its companion question reaches this
 ANSWERABLE = "Is there enough information here to answer this question: {prompt}"
+# Wherever an answer or a note says "weak evidence", it says this too: Jev does not call anything weak.
+WEAK_MEANS = (
+    f"Weak is Carmen's rule, not Jev's word: it means that Jev's score, when asked whether there was enough information to answer this question, was below {ANSWERABLE_AT:.2f}, or was missing."
+)
 # A rating is 0 to 5. Each level is worded so that it makes sense read by itself.
 RATING_LEVELS = [
     "Not at all, or the lowest possible",
@@ -663,8 +667,9 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
     answers: list[Row] = []
     unknown: list[Row] = []
 
-    def keep(criterion: Row, value: str, probability: float | None, rationale: str | None = None) -> None:
-        answers.append({"criterion_id": criterion["id"], "value": value, "probability": probability, "rationale": rationale})
+    def keep(criterion: Row, value: str, probability: float | None, rationale: str | None = None, basis: str = "FACT", evidence: float | None = None) -> None:
+        answer: Row = {"criterion_id": criterion["id"], "value": value, "probability": probability, "rationale": rationale, "basis": basis, "evidence": evidence}
+        answers.append(answer)
 
     # What Jev had to read: with the numbers, this shows a reader whether the research or the question fell short.
     count, length = len(parts.get("facts", {})), len(str(parts.get("dossier") or parts.get("material") or ""))
@@ -678,7 +683,7 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
             scored = f'Asked "is there enough information to answer this?", Jev scored {answerable:.2f}; {ANSWERABLE_AT:.2f} is needed.'
         if reason == "WEAK_EVIDENCE":
             what = f"level {leaning}" if criterion.get("answer_type") == "RATING" else str(leaning)
-            said = f"Jev scored {what} ({probability:.2f}) on weak evidence, so this is left unknown."
+            said = f"Jev scored {what} ({probability:.2f}) on weak evidence, so this is left unknown. {WEAK_MEANS}"
         else:
             said = f"Jev was not sure either way (yes {probability:.2f}), so this is left unknown. YES needs {YES_AT:.2f} or more, and NO {NO_AT:.2f} or less."
         unknown.append(
@@ -708,18 +713,21 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
         answerable = _chance(companion.get("noul"))
         # What the companion said, for the rationale: Jev writes no reason, so this is the one place
         # where a reader sees that an answer rests on little.
+        basis = "STRONG" if answerable is not None and answerable >= ANSWERABLE_AT else "WEAK"
         if answerable is None:
-            evidence = ""
+            evidence = f" Weak evidence: {WEAK_MEANS} Jev gave no score."
+        elif basis == "WEAK":
+            evidence = f" Enough information to answer: {answerable:.2f} (weak evidence). {WEAK_MEANS}"
         else:
-            evidence = f" Enough information to answer: {answerable:.2f}{' (weak evidence)' if answerable < ANSWERABLE_AT else ''}."
+            evidence = f" Enough information to answer: {answerable:.2f}."
         if kind == "YES_NO":
             # Settled or not by its own probability. The companion marks a YES, and decides whether a NO is kept.
             yes = _chance(reply.get("noul"))
             if yes is not None and yes >= YES_AT:
-                keep(criterion, "YES", yes, f"Jev: yes {yes:.2f}.{evidence}")
+                keep(criterion, "YES", yes, f"Jev: yes {yes:.2f}.{evidence}", basis, answerable)
             elif yes is not None and yes <= NO_AT:
                 if answerable is not None and answerable >= ANSWERABLE_AT:
-                    keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}")
+                    keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}", basis, answerable)
                 else:
                     leave(criterion, "WEAK_EVIDENCE", "NO", 1 - yes, answerable)
             elif yes is not None:
@@ -736,7 +744,7 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
         if answerable is None or answerable < ANSWERABLE_AT:
             leave(criterion, "WEAK_EVIDENCE", top, ranked[top], answerable)
             continue
-        keep(criterion, top, ranked[top], f"Jev: {'level ' if kind == 'RATING' else ''}{top} at {ranked[top]:.2f}.{evidence}")
+        keep(criterion, top, ranked[top], f"Jev: {'level ' if kind == 'RATING' else ''}{top} at {ranked[top]:.2f}.{evidence}", basis, answerable)
     return answers, unknown
 
 
@@ -800,7 +808,9 @@ class TypeSafe:
             # The reply names the version that answered. It is the pinned one: see specs/027-pin-jev-version/spec.md.
             tokens["model_id_used"] = _text(reply.get("model"), 200)
         answers, unknown = typesafe_answers(criteria, judged, parts)
-        return {"answers": answers, "unknown": unknown, **tokens}
+        # Kept apart from the answers: a model's own output can never say what an answer rests on.
+        marks = {answer["criterion_id"]: {"basis": answer["basis"], "evidence": answer["evidence"], "evidence_needed": ANSWERABLE_AT} for answer in answers}
+        return {"answers": answers, "marks": marks, "unknown": unknown, **tokens}
 
 
 # The providers that can run. A model of any other provider cannot start a run.

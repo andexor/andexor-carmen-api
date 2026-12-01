@@ -692,18 +692,60 @@ class Handlers(unittest.TestCase):
         with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": WeakNo()}):
             self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
         self.assertEqual(self.get("SELECT criterion_id FROM ai_run_answer WHERE ai_run_id = 'r1'"), [asked[0]])
-        self.assertIn("1 left unknown, each with a note on the run", self.entries()[-1])
+        self.assertIn("1 left unknown, each with a note on the run (1 weak evidence, 0 not sure)", self.entries()[-1])
         status, shown = self.call(runs.get_run, run_id="r1")
         self.assertEqual(status, 200)
         self.assertEqual({row["criterion_id"]: (row["value"], row["rationale"]) for row in shown["answers"]}, {asked[0]: ("YES", None), asked[1]: (None, "weak")})
         left = next(row for row in shown["answers"] if row["value"] is None)
-        self.assertEqual([left[column] for column in runs.UNKNOWN_COLUMNS], ["WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
+        self.assertEqual([left[column] for column in runs.DETAIL_COLUMNS], [None, "WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
+        self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [0, 0, 0, 1, 1, 0])
         status, compared = self.call(runs.compare_runs, company_id="c1", run_ids="r1")
         own = {row["criterion_id"]: row["runs"]["r1"] for row in compared["items"]}
         self.assertEqual((status, own[asked[1]]["value"], own[asked[1]]["rationale"]), (200, None, "weak"))
         # Applying the run makes no answer of it.
         self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
         self.assertEqual(self.get("SELECT criterion_id FROM rubric_answer WHERE company_id = 'c1'"), [asked[0]])
+
+    def test_a_run_records_what_each_answer_rests_on_and_the_numbers_of_each_kind(self):
+        class Judge:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                one, two = [row["id"] for row in criteria if row["answer_type"] == "YES_NO"][:2]
+                marks = {one: {"basis": "STRONG", "evidence": 0.9, "evidence_needed": 0.7}, two: {"basis": "WEAK", "evidence": 0.2, "evidence_needed": 0.7}}
+                # What an answer says of itself is never believed.
+                return {"answers": [{"criterion_id": one, "value": "YES", "basis": "FACT"}, {"criterion_id": two, "value": "YES"}], "marks": marks}
+
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'uptime_percent', '100', 'UPTIME_CHECK')")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Judge()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.get("SELECT basis FROM ai_run_answer WHERE ai_run_id = 'r1' ORDER BY basis"), ["FACT", "STRONG", "WEAK"])
+        self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run_answer WHERE ai_run_id = 'r1' AND question IS NULL"), [0])
+        self.assertIn("3 answers (1 on strong evidence, 1 on weak evidence, 1 from facts);", self.entries()[-1])
+        shown = self.call(runs.get_run, run_id="r1")[1]
+        self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
+        stats = self.call(api.model_stats)[1]["items"][0]
+        self.assertEqual([stats[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
+
+    def test_applying_a_run_keeps_a_persons_answer_where_the_run_has_none(self):
+        one, two, three = self.get("SELECT id FROM rubric_criterion WHERE answer_type = 'YES_NO' AND active = 1 ORDER BY id LIMIT 3")
+        mine = "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, answered_by) VALUES ('c1', ?, 'NO', 0, 'MANUAL', 'u1')"
+        self.put(mine, one)
+        self.put(mine, two)
+        self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points, source) VALUES ('c1', ?, 'YES', 1, 'AI')", three)
+
+        class OnlyTwo:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                return {"answers": [{"criterion_id": two, "value": "YES"}]}
+
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": OnlyTwo()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
+        left = self.database.link.execute("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = 'c1'").fetchall()
+        # Kept where the run has no answer, replaced where it has one; an earlier run's answer is gone.
+        self.assertEqual({row[0]: (row[1], row[2]) for row in left}, {one: ("NO", "MANUAL"), two: ("YES", "AI")})
+        self.assertNotIn(one, " ".join(self.entries()))
+        self.assertEqual(self.call(api.model_stats)[0], 200)
 
     def test_only_a_model_of_the_adapter_that_searches_directly_has_web_search(self):
         self.assertEqual(self.get("SELECT DISTINCT provider FROM ai_model WHERE web_search = 1"), ["CLAUDE"])

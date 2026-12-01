@@ -20,6 +20,10 @@ entity ai_run_answer {
   * points : REAL
     probability : REAL
     rationale : TEXT
+    basis : TEXT <<SRT ANSWER_BASIS>>
+    evidence : REAL
+    evidence_needed : REAL
+    question : TEXT
 }
 
 entity rubric_criterion {

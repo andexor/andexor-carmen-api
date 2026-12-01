@@ -114,6 +114,25 @@ Ed's decision of 2026-12-01. It changes `specs/012-ai-adapter-typesafe/spec.md`.
 - A language model marks no evidence, so FR-016 does not reach it. Its prompt tells it to leave out what the material does not support.
 - On the six reports of the comparison below, 26 of Jev's 27 NO answers were marked weak. With this rule they are unknown, so research of that kind will seldom show a need.
 
+### What an answer rests on, and the numbers of a run
+
+Ed's decisions of 2026-12-01.
+
+- **FR-019**: "Weak evidence" is Carmen's rule, not Jev's word. For each question Carmen also asks Jev whether there is enough information to answer it; Jev returns a score; Carmen calls the evidence weak when it is below 0.70, or missing. 0.70 is a chosen threshold. It has not been compared with checked answers. Every answer and note that says "weak evidence" says this too (`ai.WEAK_MEANS`), and the descriptions of the codes say it for a screen.
+- **FR-020** (migration 0042): Each answer of a run stores `basis` (SRT `ANSWER_BASIS`): `STRONG`; `WEAK` (kept and counted in the scores, a YES on weak evidence); `FACT` (code took it from a fact, with no model); `NOT_RATED` (a model that gives no evidence score, which is every language model). It also stores the evidence score, the threshold, and the question as asked. The basis is set by code. Nothing a model writes can set it.
+- **FR-021**: Every run shows six numbers: `answers_strong`, `answers_weak`, `answers_fact`, `answers_not_rated`, `unknown_weak`, `unknown_not_sure`. The model statistics show the same six over every run of a model. They are counted from the stored rows. The run's timeline entry says them in words. They count rubric questions, not research facts.
+- **FR-022**: This changes FR-024 of `specs/009-ai-runs/spec.md`. Applying a run, by a person or by the proposals job, keeps a person's answer where the run has no answer for the question. Where the run has one, it replaces the person's, as before. An answer from an earlier run is removed when this run has none. The scores are computed from the answers that are then stored. The `DELETE` itself names what it removes, so an answer is not lost to a read that is out of date.
+- Older runs have no basis, reason, or question, and count in none of the six. All test data is removed before launch, so nothing fills them in.
+
+### For the UI
+
+Notes from Ed for `andexor-carmen-ui`, to be designed there. Nothing of this is built yet.
+
+1. **A score of 0 for lack of evidence must say so.** When Need is 0 because too little is known, the screen must say that there was not enough evidence, so that it is not read as "no need".
+2. **Show every finding**, also those left out of the scores, with its note, reason, numbers, and the question as asked. Wherever "weak evidence" appears, show what it means. Ed uses this to improve the questions and the setup and use of the models, and to keep closing gaps.
+3. **A dashboard that tells the story of a run**, in words, bar charts, line graphs, or both, from the numbers and the rows. An example in Ed's words, put in terms of questions: "Of 20 questions, 7 were answered. 3 rest on strong evidence, 3 on weak evidence, and 1 comes from a fact. 13 were left out: 5 for weak evidence and 8 because the model was not sure." It names the question and the answer of each strong one. A picture of this analysis can be put into a proposal.
+4. **A separate report on the models with no company named** (anonymous), with sections for strong findings, weak evidence, and not sure, grouped by question and answer. It will likely need an endpoint of its own. A dossier, a note, or a free-text answer must not let a company be recognized in it.
+
 ### How this breaks
 
 | What goes wrong | What the code does now | Unit test |

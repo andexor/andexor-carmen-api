@@ -131,6 +131,12 @@ class ModelStats(Row):
     average_duration_ms: float | None
     average_tokens: float | None
     agreement_rate: float | None
+    answers_strong: int = Field(description="Questions answered on strong evidence")
+    answers_weak: int = Field(description="Questions answered on weak evidence, which are in the scores")
+    answers_fact: int = Field(description="Questions that code answered from a fact")
+    answers_not_rated: int = Field(description="Questions answered by a model that does not rate its evidence")
+    unknown_weak: int = Field(description="Questions left out of the scores because the evidence was weak")
+    unknown_not_sure: int = Field(description="Questions left out of the scores because the model was not sure")
 
 
 # ---- AI runs -------------------------------------------------------------------------------------
@@ -139,6 +145,12 @@ class ModelStats(Row):
 class RunOut(models.AiRun):
     model_label: str
     provider: str
+    answers_strong: int = Field(description="Questions answered on strong evidence")
+    answers_weak: int = Field(description="Questions answered on weak evidence, which are in the scores")
+    answers_fact: int = Field(description="Questions that code answered from a fact")
+    answers_not_rated: int = Field(description="Questions answered by a model that does not rate its evidence")
+    unknown_weak: int = Field(description="Questions left out of the scores because the evidence was weak")
+    unknown_not_sure: int = Field(description="Questions left out of the scores because the model was not sure")
 
 
 class RunAnswer(Row):
@@ -151,6 +163,7 @@ class RunAnswer(Row):
     points: float | None
     probability: float | None
     rationale: str | None
+    basis: str | None = Field(None, description="A code of the SRT domain ANSWER_BASIS, for an answer")
     reason: str | None = Field(None, description="A code of the SRT domain UNKNOWN_REASON, for a question left unknown")
     leaning: str | None = None
     leaning_probability: float | None = None
@@ -177,6 +190,7 @@ class CompareAnswer(Row):
     points: float | None
     probability: float | None
     rationale: str | None
+    basis: str | None = Field(None, description="A code of the SRT domain ANSWER_BASIS, for an answer")
     reason: str | None = Field(None, description="A code of the SRT domain UNKNOWN_REASON, for a question left unknown")
     leaning: str | None = None
     leaning_probability: float | None = None

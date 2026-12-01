@@ -126,6 +126,10 @@ class AiRunAnswer(Row):
     points: float
     probability: float | None
     rationale: str | None
+    basis: str | None = Field(description="A code of the SRT domain ANSWER_BASIS")
+    evidence: float | None
+    evidence_needed: float | None
+    question: str | None
 
 
 class AiRunFact(Row):

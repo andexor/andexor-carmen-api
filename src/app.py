@@ -146,6 +146,7 @@ from scores import (
     scores_body,
     scores_moved,
 )
+from runs import RUN_COUNTS
 from scoring import Row, points, score, valid_config
 
 # ---- Reference codes -----------------------------------------------------------------------------
@@ -2211,6 +2212,14 @@ async def list_models(
     return JSONResponse({"items": [{**row, "runnable": ai.model_problem(row) is None} for row in result["results"]]})
 
 
+# Over every run of a model: how many questions ended in each way (runs.RUN_COUNTS).
+MODEL_COUNTS = "".join(
+    f", (SELECT COUNT(*) FROM {table} n JOIN ai_run x ON x.id = n.ai_run_id WHERE x.ai_model_id = m.id AND x.kind = r.kind"
+    f" AND n.{column} = '{code}') AS {name}"
+    for name, table, column, code in RUN_COUNTS
+)
+
+
 @app.get("/api/v1/ai/models/stats", response_model=Items[contract.ModelStats])
 @action(READ)
 async def model_stats(request: Request) -> JSONResponse:
@@ -2222,6 +2231,7 @@ async def model_stats(request: Request) -> JSONResponse:
         " (SELECT AVG(a.value = e.value) FROM ai_run_answer a JOIN ai_run x ON x.id = a.ai_run_id"
         " JOIN rubric_answer e ON e.company_id = x.company_id AND e.criterion_id = a.criterion_id"
         " WHERE x.ai_model_id = m.id AND x.kind = r.kind) AS agreement_rate"
+        f"{MODEL_COUNTS}"
         " FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id GROUP BY m.id, r.kind"
         " ORDER BY m.sort_order, m.label, r.kind"
     )

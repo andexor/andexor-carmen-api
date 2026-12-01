@@ -56,16 +56,30 @@ from scoring import Row, from_fact, measured, points, score, in_use as scoring_i
 # What a run said about each question, for a person to read: its answers, and the questions it left unknown with a
 # note, which have no value. Applying a run and the statistics read ai_run_answer alone.
 RUN_ANSWERS = (
-    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale, NULL AS reason, NULL AS leaning,"
-    " NULL AS leaning_probability, NULL AS evidence, NULL AS evidence_needed, NULL AS question FROM ai_run_answer"
-    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note, reason, leaning, leaning_probability, evidence,"
+    "(SELECT ai_run_id, criterion_id, value, points, probability, rationale, basis, NULL AS reason, NULL AS leaning,"
+    " NULL AS leaning_probability, evidence, evidence_needed, question FROM ai_run_answer"
+    " UNION ALL SELECT ai_run_id, criterion_id, NULL, NULL, NULL, note, NULL, reason, leaning, leaning_probability, evidence,"
     " evidence_needed, question FROM ai_run_unknown)"
 )
-UNKNOWN_COLUMNS = ("reason", "leaning", "leaning_probability", "evidence", "evidence_needed", "question")
+DETAIL_COLUMNS = ("basis", "reason", "leaning", "leaning_probability", "evidence", "evidence_needed", "question")
+
+
+BASIS_WORDS = (("STRONG", "on strong evidence"), ("WEAK", "on weak evidence"), ("FACT", "from facts"), ("NOT_RATED", "with evidence not rated"))
+# The numbers of a scoring run, by what became of each question. They are counted from the stored rows, so they cannot
+# disagree with them. (name, table, column, code)
+RUN_COUNTS = (
+    ("answers_strong", "ai_run_answer", "basis", "STRONG"),
+    ("answers_weak", "ai_run_answer", "basis", "WEAK"),
+    ("answers_fact", "ai_run_answer", "basis", "FACT"),
+    ("answers_not_rated", "ai_run_answer", "basis", "NOT_RATED"),
+    ("unknown_weak", "ai_run_unknown", "reason", "WEAK_EVIDENCE"),
+    ("unknown_not_sure", "ai_run_unknown", "reason", "NOT_SURE"),
+)
+RUN_COUNT_COLUMNS = "".join(f" (SELECT COUNT(*) FROM {table} n WHERE n.ai_run_id = r.id AND n.{column} = '{code}') AS {name}," for name, table, column, code in RUN_COUNTS)
 
 
 RUN_SELECT = (
-    "SELECT r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
+    f"SELECT{RUN_COUNT_COLUMNS} r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
     " r.input_run_id, r.status, r.fit_score, r.need_score, r.confidence, r.recommendation, r.input_tokens,"
     " r.output_tokens, r.search_count, r.duration_ms, r.model_ms, r.user_rating, r.user_note, r.applied_at,"
     " r.requested_by, r.error, r.created_at, r.started_at, r.finished_at"
@@ -294,6 +308,13 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     answers += ai.clean_answers([from_fact(criterion, known) for criterion in in_use], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)
+    # What each answer rests on. Code that took it from a fact says FACT; a decision model's adapter says how strong its
+    # evidence was; any other model rates none.
+    by_id = {criterion["id"]: criterion for criterion in in_use}
+    marks: dict[str, Row] = output.get("marks") or {}
+    for answer in answers:
+        own = {"basis": "FACT"} if measured(by_id[answer["criterion_id"]]) else marks.get(answer["criterion_id"], {"basis": "NOT_RATED"})
+        answer.update(own, question=ai.question_text(by_id[answer["criterion_id"]]))
     statements = [insert(database, "ai_run_answer", {"ai_run_id": run["id"], **answer}) for answer in answers]
     statements += [
         insert(database, "ai_run_service", {"ai_run_id": run["id"], "service_id": service_id, **own})
@@ -305,7 +326,13 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     left: list[Row] = output.get("unknown") or []
     unknown = [item for item in left if item["criterion_id"] in open_asked]
     statements += [insert(database, "ai_run_unknown", {"ai_run_id": run["id"], **item}) for item in unknown]
-    noted = f"; {len(unknown)} left unknown, each with a note on the run" if unknown else ""
+    counted = [answer["basis"] for answer in answers]
+    reasons = [item.get("reason") for item in unknown]
+    parts = [(counted.count(code), words) for code, words in BASIS_WORDS]
+    used = ", ".join(f"{count} {words}" for count, words in parts if count)
+    noted = f" ({used})" if used else ""
+    if unknown:
+        noted += f"; {len(unknown)} left unknown, each with a note on the run ({reasons.count('WEAK_EVIDENCE')} weak evidence, {reasons.count('NOT_SURE')} not sure)"
     said = (
         f"{len(answers)} answers{noted}; Fit {scores['fit_score']}, Need {scores['need_score']},"
         f" recommendation {scores['recommendation']}. Nothing was applied"
@@ -565,7 +592,7 @@ async def compare_runs(request: Request, company_id: str, run_ids: str) -> JSONR
 
     by_run: dict[str, dict[str, Row]] = {run_id: {} for run_id in wanted}
     for answer in answers["results"]:
-        own = {column: answer[column] for column in ("value", "points", "probability", "rationale", *UNKNOWN_COLUMNS)}
+        own = {column: answer[column] for column in ("value", "points", "probability", "rationale", *DETAIL_COLUMNS)}
         by_run[answer["ai_run_id"]][answer["criterion_id"]] = own
     in_effect = {row["criterion_id"]: row for row in effect["results"]}
     return JSONResponse({"runs": found, "items": ai.compare(criteria["results"], in_effect, by_run)})
@@ -586,7 +613,7 @@ async def get_run(request: Request, run_id: str) -> JSONResponse:
             return JSONResponse({**run, "dossier": dossier["dossier"], "facts": facts["results"]})
         sql = (
             "SELECT a.criterion_id, c.section, c.service_id, c.prompt, c.answer_type, a.value, a.points, a.probability,"
-            f" a.rationale, {', '.join(f'a.{column}' for column in UNKNOWN_COLUMNS)} FROM {RUN_ANSWERS} a JOIN rubric_criterion c ON c.id = a.criterion_id"
+            f" a.rationale, {', '.join(f'a.{column}' for column in DETAIL_COLUMNS)} FROM {RUN_ANSWERS} a JOIN rubric_criterion c ON c.id = a.criterion_id"
             " LEFT JOIN service s ON s.id = c.service_id WHERE a.ai_run_id = ?"
             " ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"
         )
@@ -719,7 +746,7 @@ async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
             criteria, services, thresholds, (found, stored, given) = await read_for_scoring(
                 database,
                 database.prepare(f"{SCORED_COMPANY} WHERE id = ?").bind(company_id),
-                database.prepare("SELECT criterion_id, value FROM rubric_answer WHERE company_id = ?").bind(company_id),
+                database.prepare("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = ?").bind(company_id),
                 database.prepare("SELECT criterion_id, value FROM ai_run_answer WHERE ai_run_id = ?").bind(run_id),
             )
             company = found[0]
@@ -742,13 +769,18 @@ async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
                 if earned is not None:
                     new[row["criterion_id"]] = row["value"]
                     inserts.append(database.prepare(sql).bind(company_id, row["criterion_id"], row["value"], earned, run_id, caller))
+            # A person's answer stays when the run has none for its question. An earlier run's answer does not.
+            kept = {row["criterion_id"]: row["value"] for row in stored if row["source"] == "MANUAL" and row["criterion_id"] not in new}
+            final = {**kept, **new}
             # An answer that changes or goes away is an edit, and is recorded first. A first answer is not.
-            before = {key: value for key, value in old.items() if new.get(key) != value}
-            after = {key: new.get(key) for key in before}
-            scores = score(criteria, new, services, thresholds)
+            before = {key: value for key, value in old.items() if final.get(key) != value}
+            after = {key: final.get(key) for key in before}
+            scores = score(criteria, final, services, thresholds)
             prompts = {key: by_id[key]["prompt"] for key in before}
             statements = await audit(request, "the answers", company_id, before, after, answer_subject(prompts, run["model_label"])) if after else []
-            statements.append(database.prepare("DELETE FROM rubric_answer WHERE company_id = ?").bind(company_id))
+            # The write holds the rule itself: it removes an answer of a run, and a person's only where this run answers.
+            removed = "DELETE FROM rubric_answer WHERE company_id = ? AND (source <> 'MANUAL' OR criterion_id IN (SELECT value FROM json_each(?)))"
+            statements.append(database.prepare(removed).bind(company_id, json.dumps(list(new))))
             statements += inserts
             statements += score_writes(request, company, scores)
             statements.append(database.prepare(f"UPDATE ai_run SET applied_at = {NOW} WHERE id = ?").bind(run_id))

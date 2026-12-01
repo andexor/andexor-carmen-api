@@ -712,7 +712,10 @@ class TypeSafeAdapter(unittest.TestCase):
         # A number is taken from the facts, not from the model.
         self.assertEqual((got["c3"]["value"], got["c3"]["probability"], got["c3"]["rationale"]), ("12", None, "Taken from the fact employee_count."))
         # Jev writes no reason, so the rationale holds its numbers. A sure answer on thin material is marked.
-        self.assertEqual(got["c1"]["rationale"], "Jev: yes 0.90. Enough information to answer: 0.35 (weak evidence).")
+        self.assertEqual(got["c1"]["rationale"], f"Jev: yes 0.90. Enough information to answer: 0.35 (weak evidence). {ai.WEAK_MEANS}")
+        # Each answer says what it rests on, and every "weak evidence" says what that means.
+        self.assertEqual({key: (answer["basis"], answer["evidence"]) for key, answer in got.items()}, {"c1": ("WEAK", 0.35), "c2": ("STRONG", 0.8), "c3": ("FACT", None), "c4": ("STRONG", 0.95)})
+        self.assertIn("below 0.70, or was missing", ai.WEAK_MEANS)
         self.assertEqual(got["c2"]["rationale"], "Jev: level 4 at 0.60. Enough information to answer: 0.80.")
         self.assertEqual(got["c4"]["rationale"], "Jev: B at 0.80. Enough information to answer: 0.95.")
         kept, dropped = ai.clean_answers(list(got.values()), CRITERIA)
@@ -728,7 +731,7 @@ class TypeSafeAdapter(unittest.TestCase):
         ):
             _, thin = judged(c1=0.1, **companion)
             kept, [left] = ai.typesafe_answers(self.ASKED[:1], thin["answers"], {"dossier": "x" * 2129})
-            note = f"Jev scored NO (0.90) on weak evidence, so this is left unknown. {scored} Jev had 0 facts and a research report of 2,129 characters."
+            note = f"Jev scored NO (0.90) on weak evidence, so this is left unknown. {ai.WEAK_MEANS} {scored} Jev had 0 facts and a research report of 2,129 characters."
             self.assertEqual((kept, left["note"], left["reason"], left["leaning"], left["evidence"], left["evidence_needed"]), ([], note, "WEAK_EVIDENCE", "NO", evidence, 0.7))
             self.assertEqual((round(left["leaning_probability"], 2), left["question"]), (0.9, ai.question_text(self.ASKED[0])))
         # A yes or no that Jev is not sure of, and a rating on weak evidence, are noted too.
