@@ -6,6 +6,7 @@
 """
 
 import json
+import time
 import uuid
 from typing import Any, cast
 
@@ -168,7 +169,7 @@ async def start_proposals(request: Request, agreement_id: str, real: bool = Fals
     return JSONResponse({"queued": True}, status_code=202)
 
 
-async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_run_id: str | None = None) -> Row:
+async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_run_id: str | None, most_seconds: int) -> Row:
     """Carry out one run inside the job, and return it as it was stored."""
     run: Row = {
         "id": str(uuid.uuid4()),
@@ -179,11 +180,14 @@ async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_r
         "input_run_id": input_run_id,
     }
     await insert(env.DB, "ai_run", run).run()
-    await process_run(env, run["id"])  # never raises: a failure is on the run
+    await process_run(env, run["id"], most_seconds)  # never raises: a failure is on the run
     return await env.DB.prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run["id"]).first()
 
 
 PROPOSAL_TRIES = 3  # the fallback for a missing setting proposal.max_tries; a job must end inside one queue invocation (15 minutes)
+# The time all the runs of one job share. The rest of the 15 minutes is for applying the scores and sending the email.
+JOB_SECONDS = 720
+SHORTEST_TRY = 60  # with less time than this left, no further model is tried
 
 
 async def proposal_models(database: Any, default_id: str, capability: str, tries: int) -> list[Row]:
@@ -191,14 +195,21 @@ async def proposal_models(database: Any, default_id: str, capability: str, tries
     enabled model in catalog order, at most tries of them. The stub is never one of them."""
     sql = f"SELECT * FROM ai_model WHERE active = 1 AND {capability} = 1 ORDER BY id = ? DESC, sort_order, id"
     found = await database.prepare(sql).bind(default_id).all()
-    return [model for model in found["results"] if model["provider"] in ai.ADAPTERS and model["provider"] != "STUB"][:tries]
+    return [model for model in found["results"] if not ai.model_problem(model) and model["provider"] != "STUB"][:tries]
 
 
-async def first_success(env: Any, agreement_id: str, company_id: str, kind: str, models: list[Row], runs: list[Row], input_run_id: str | None = None) -> Row | None:
+async def first_success(
+    env: Any, agreement_id: str, company_id: str, kind: str, models: list[Row], runs: list[Row], ends: float, input_run_id: str | None = None
+) -> Row | None:
     """Try the models in order until a run succeeds. Each try is a run of its own, with its own model,
-    so runs stay comparable per model. Every run is logged and added to runs."""
+    so runs stay comparable per model. Every run is logged and added to runs. ends is the moment, on
+    time.monotonic, by which the job's runs must be over."""
     for model in models:
-        run = await proposal_run(env, company_id, kind, model, input_run_id)
+        left = int(ends - time.monotonic())
+        if left < SHORTEST_TRY:
+            proposal_log(agreement_id, "out_of_time", f"{kind}: {left} seconds left, so {model['label']} and any after it were not tried")
+            return None
+        run = await proposal_run(env, company_id, kind, model, input_run_id, left)
         runs.append(run)
         proposal_log(agreement_id, "run", f"{kind} with {run['model_label']}: {run['status']} {run['error'] or ''}")
         if run["status"] == "SUCCEEDED":
@@ -238,6 +249,7 @@ async def fresh_scores(
     """
     database = env.DB
     runs: list[Row] = []
+    ends = time.monotonic() + JOB_SECONDS
     if real or str(getattr(env, "PROPOSAL_MODELS", "")) == "DEFAULT":
         tries = whole_setting(settings.get("proposal.max_tries"), PROPOSAL_TRIES, 1)
         researchers = await proposal_models(database, settings.get("ai.default_research_model", ""), "can_research", tries)
@@ -252,10 +264,10 @@ async def fresh_scores(
         if run:
             runs.append(run)
             proposal_log(agreement_id, "reused", f"{run['kind']} with {run['model_label']}, finished {run['finished_at']}")
-    research = research or await first_success(env, agreement_id, company_id, "RESEARCH", researchers, runs)
+    research = research or await first_success(env, agreement_id, company_id, "RESEARCH", researchers, runs, ends)
     if not research:
         return "No model could do the research", runs
-    scoring = scoring or await first_success(env, agreement_id, company_id, "SCORING", scorers, runs, research["id"])
+    scoring = scoring or await first_success(env, agreement_id, company_id, "SCORING", scorers, runs, ends, research["id"])
     if not scoring:
         return "No model could do the scoring", runs
     if scoring.get("reused") and scoring["applied_at"]:

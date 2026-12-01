@@ -4,7 +4,7 @@ Copyright 2026 Andexor Network, Inc.
 Author: Ed Jenkins
 -->
 
-# Feature Specification: More AI models, and Cloudflare's decision models
+# Feature Specification: The AI models, their list prices, and runs that fail clearly
 
 **Feature Branch**: `165-add-ai-models`
 
@@ -14,82 +14,112 @@ Author: Ed Jenkins
 
 **Input**: Issue #165. Ed reviewed a report on new models on 2026-11-30 and asked for all the recommended ones except Claude Opus 5.5, because of its price. This spec adds to `specs/011-ai-adapter-workers-ai/spec.md` and `specs/012-ai-adapter-typesafe/spec.md`. Where they differ, this spec governs.
 
+**Changed 2026-12-01**, after the real runs, at Ed's request: the models that failed or were worth little are removed, each model gets its list price, and the failures seen are prevented. Migration 0035 added seven models and had already reached the preview, so migration 0036 removes the ones that are not kept; 0035 is not edited.
+
 ## User Scenarios and Testing
 
-### User Story 1 - More models can research and score a company (Priority: P1)
+### User Story 1 - Only models that are worth using are offered (Priority: P1)
 
-**Independent Test**: `./ai-test.sh run <model id>` on the preview.
+**Independent Test**: The unit tests of the class `ModelCatalog`.
 
-**Acceptance Scenarios**:
-
-1. **Given** the migration has run,\
+1. **Given** both migrations have run on a database with no run of a removed model,\
    **When** the models are listed,\
-   **Then** the seven new models are there, enabled and runnable.
-2. **Given** one of the four new open models,\
-   **When** a research run is processed,\
-   **Then** the page text is cut to that model's own context window, not to the smallest one.
+   **Then** the removed models are gone.
+2. **Given** a removed model that has a run,\
+   **When** the migration runs,\
+   **Then** its row is kept, disabled, with its run, and a default that named a removed model names Claude Sonnet.
 
-### User Story 2 - A decision model answers the rubric (Priority: P1)
+### User Story 2 - Each model shows its list price (Priority: P1)
 
-**Independent Test**: The unit tests of the class `DecisionAdapter`, and `./ai-test.sh run <Clef id> --research <model id>`.
+**Independent Test**: `GET /api/v1/ai/models`.
 
-**Acceptance Scenarios**:
+1. **Given** the models that are left,\
+   **When** they are listed,\
+   **Then** each but the stub has its input price and its output price.
 
-1. **Given** a scoring run with Clef or Clef-flash,\
-   **When** it is processed,\
-   **Then** it asks the questions Jev is asked, and decides the answers by the same rules.
-2. **Given** material that may not fit the model's context window,\
-   **When** the run is processed,\
-   **Then** the run is `FAILED` before any model is called, with a message that says the material is too long.
-3. **Given** a reply whose input token count shows that the window was full,\
-   **When** the run is processed,\
-   **Then** the run is `FAILED` and no answer is stored.
-4. **Given** more questions than one request takes (64),\
-   **When** the run is processed,\
-   **Then** they are sent in several requests, each criterion with its companion question, and the token counts are summed.
-5. **Given** a failed call, or a reply with no answers,\
-   **When** the run is processed,\
-   **Then** the run fails or is asked once more, and nothing is guessed.
+### User Story 3 - A failure never looks like a result (Priority: P1)
 
-### User Story 3 - Nothing that runs by itself changes (Priority: P1)
+**Independent Test**: The unit tests named under "How this breaks".
 
-**Independent Test**: The unit test `test_the_new_models_do_not_change_what_the_proposals_job_tries`.
-
-**Acceptance Scenarios**:
-
-1. **Given** the default models and `proposal.max_tries` of 3,\
-   **When** the proposals job picks its models,\
-   **Then** it picks the same three as before for research and for scoring. That job applies scores with no person in between, so a model that has not been compared yet must not come into it unasked.
+1. **Given** a model that fails, answers nothing, or does not finish,\
+   **When** its run is processed,\
+   **Then** the run is `FAILED` with a reason that is safe to show, and a proposals job tries the next model.
 
 ## Requirements
 
-### The models
+### The models that are left
 
-| `model_id` | Provider | Research | Scoring | Web search | Sort order |
-| --- | --- | --- | --- | --- | --- |
-| `claude-haiku-5-5` | `CLAUDE` | yes | yes | yes | 7 |
-| `@cf/deepseek-ai/deepseek-v4.1-flash-1017` | `WORKERS_AI` | yes | yes | no | 8 |
-| `@cf/google/gemma-4-26b-a4b-it` | `WORKERS_AI` | yes | yes | no | 9 |
-| `@cf/zai-org/glm-4.7-flash` | `WORKERS_AI` | yes | yes | no | 10 |
-| `@cf/qwen/qwen3.8-27b` | `WORKERS_AI` | yes | yes | no | 11 |
-| `@cf/cloudflare/clef` | `WORKERS_AI_DECISION` | no | yes | no | 12 |
-| `@cf/cloudflare/clef-flash` | `WORKERS_AI_DECISION` | no | yes | no | 13 |
+| Model | Research | Scoring | Input, $ for 1M tokens | Output |
+| --- | --- | --- | --- | --- |
+| Claude Sonnet 5.5 (plus $10 for 1,000 web searches) | yes | yes | 2.00 | 10.00 |
+| gpt-oss-120b | yes | yes | 0.35 | 0.75 |
+| GLM-5.3 | yes | yes | 1.40 | 4.40 |
+| Llama 3.3 70B | yes | **no** | 0.293 | 2.253 |
+| Jev 1.14.0 | no | yes | 0.042 | free |
+| Claude Haiku 5.5 (plus searches; 0.50 / 2.50 above 100,000 prompt tokens) | yes | yes | 0.10 | 0.50 |
+| DeepSeek V4.1 Flash | yes | yes | 0.30 | 1.20 |
 
-- **FR-001**: A migration MUST add the SRT code `AI_PROVIDER` / `WORKERS_AI_DECISION` and the seven rows, enabled. It only adds, so the code that runs while production is migrated keeps working: that code shows the two decision models as not runnable. A row whose provider and model id are already there is left as it is.
-- **FR-002**: The sort orders come after every existing model but the stub. So the proposals job tries the same models as before while, for each job, at least `proposal.max_tries` older models are enabled and can do it. Disabling an older model, raising that setting, or naming a new model as a default brings a new model into the job.
-- **FR-003**: `WORKERS_AI_CONTEXT` MUST hold the context window of each new open model: DeepSeek 1,048,576; Gemma 256,000; GLM-4.7-Flash 131,072; Qwen 262,144. The other rules of feature 011 hold for them unchanged.
-- **FR-004**: Claude Haiku 5.5 runs on the Claude adapter with no change to it.
+The stub has no price. The prices are the list prices of 2026-11-30.
 
-### The decision adapter
+Claude Haiku 5.5 is kept, although its web search is not reliable. It gave nothing in the three runs of 2026-11-30 (`cloudflare.com`) and in one of 2026-12-01 (`mozilla.org`: 1 search, 0 facts), and the old code ended each `SUCCEEDED`. In a second run of 2026-12-01 (`apache.org`) it worked: 3 searches, 10 facts with sources, 3 answers. Ed asked to remove it only if it kept failing. With FR-007, a run whose search gives nothing fails, and a job tries the next model.
 
-- **FR-005**: The provider `WORKERS_AI_DECISION` calls the `AI` binding with the row's `model_id` and the body `{"model": <the last part of the model id>, "state": ..., "questions": ...}`. It scores only, and refuses to research, whatever the row's flags say. The questions, thresholds, companion questions, and answer rules are those of Jev (`ai.typesafe_questions`, `ai.typesafe_answers`), in one place for both. A rationale names the model that judged ("Clef", "Clef-flash", "Jev"), from the model id and not from the label, which a person can edit.
-- **FR-006**: The thresholds were set for Jev. Their fit for Clef is not known, so a comparison of the two on the same dossiers comes before a threshold is changed or Clef is made a default.
-- **FR-007**: Cloudflare documents that a long `state` is cut to fit, and the reply does not say so. A score MUST NOT rest on cut material, so there are two checks, both against the documented window: Clef 65,536 tokens; Clef-flash 24,576; a model that is not in the table gets the smallest. Before the first call, every request is estimated as one token for each 2 bytes of the state's JSON text in UTF-8, plus one for each byte of the questions', and a run that would pass 90% of the window fails. Bytes, not characters, so that a script that takes one token for each character is not underestimated. After each call, a reply whose `input_tokens` reach 95% of the window fails the run, and so does a reply with no count. Neither is asked again.
-- **FR-008**: One request takes at most 64 questions. More are split, in order, so a criterion and its companion stay together. The run's tokens are the sums.
-- **FR-009**: A call that fails, fails the run with the kind of error; the provider's text is only in the Worker log. A reply with no `answers` object is unreadable output, and the run framework asks once more. Every judgment is logged (`carmen_decision_judgments`), 16 to a line, because a log line is cut at 8,000 characters. The same now holds for Jev, whose one line could be cut.
-- **FR-010**: `model_id_used` stays the model id of the row. The reply names only the short selector, which says less.
+### Models tried and not kept
 
-### What was measured before the guard was written (2026-11-30)
+| Model | Why | List price then, in / out |
+| --- | --- | --- |
+| GLM-4.7-Flash | The research run failed after 360 s: Workers AI request timeout | 0.06 / 0.40 |
+| Qwen 3.8 27B | The research run failed after 221 s: the same timeout | 0.45 / 3.20 |
+| Gemma 4 26B | It worked, but was far slower than the others: 151 s for research and 128 s for scoring | 0.10 / 0.30 |
+| Clef | Compared with Jev below: no difference in any answer that both gave, at about 15 times Jev's cost for each run | 0.24 / free |
+| Clef-flash | The same, at about 2.4 times Jev's cost, with more answers that rest on weak evidence | 0.038 / free |
+| Hermes | Never ran: not in the Workers AI catalog since feature 011 | none |
+
+Claude Opus 5.5 was not tried, because of its price. Llama 3.3 70B is kept for research only: it answered no scoring question (feature 011).
+
+- **FR-001**: Migration 0036 removes each model of the table above that no run names. One that a run names is kept, disabled, with a note: a run is history, and preview test data is never deleted. A default that named a removed model, or Llama for scoring, is set to Claude Sonnet.
+- **FR-002**: Llama 3.3 70B has `can_score` 0.
+- **FR-003**: `ai_model` has `input_microusd_per_mtok` and `output_microusd_per_mtok`: whole millionths of a US dollar for one million tokens. NULL is not known, 0 is free. The database refuses a negative price. The API also refuses one above 1,000,000,000 ($1,000) with 400.
+- **FR-004**: When an edit changes a model's provider or model id, a price that the same edit does not give is emptied, so no price is shown for another model.
+- **FR-005**: The decision adapter and the context sizes of the removed models are removed. The code `WORKERS_AI_DECISION` stays, inactive, because a retired row on the preview names it. The TypeSafe judgments are still logged several to a line, because a log line is cut at 8,000 characters.
+- **FR-006**: DeepSeek V4.1 Flash keeps its context size (1,048,576 tokens). The proposals job picks the same models as before: Sonnet, gpt-oss-120b, GLM-5.3.
+
+### Failures
+
+- **FR-007**: Claude research with no web search that gave results fails before the facts request. The API answers 200 for a failed search; the error is a block in the reply. When some searches worked, the failed ones are logged.
+- **FR-008**: A research run with no usable fact fails. A scoring run fails when the model gave answers and none of them can be used. A scoring run with no answer at all does not fail: the prompt tells a model to leave out what the material does not support, and Jev may leave every question unsettled (feature 012).
+- **FR-009**: One run takes at most `ai.run.timeout_seconds` (300; from 30 to 600). All runs of one proposals job share 720 seconds, of the 900 that a queue delivery has, and no model is tried with less than 60 left. The job then sends its email with the failure, as before.
+- **FR-010**: A Workers AI answer that was cut off at the token limit is asked for once more with twice the limit; the tokens of both are counted. The second limit never passes what the context window leaves beside the prompt, and there is no second try when that is no more than the first. A run that is still cut off fails. A Workers AI time-out (code 3046) says so in the run's error.
+- **FR-011**: `ai.model_problem` decides whether the code can run a model: its provider has an adapter, and a Workers AI model has a context size in the code. Creating a model, switching one on, or changing its provider or model id is refused with 400 when it cannot run; a disabled one can still be edited. The edit is written only while the provider and the model id are still the ones that were checked, and is read again otherwise. Runs and the proposals job use the same rule.
+
+### How this breaks
+
+| What goes wrong | What the code does now | Unit test |
+| --- | --- | --- |
+| A web search fails inside a successful reply | FR-007 | `test_research_with_no_search_that_gave_results_fails_before_the_facts_request` |
+| A model "succeeds" with nothing | FR-008 | `test_a_research_run_with_no_facts_fails`, `test_a_scoring_run_fails_when_no_answer_can_be_used_and_not_when_there_is_none` |
+| A model is slow, or never answers | FR-009 | `test_a_model_that_does_not_finish_in_time_fails_the_run`, `test_a_job_with_no_time_left_tries_no_model` |
+| A long-thinking model uses up the answer tokens | FR-010 | `test_a_cut_off_answer_is_asked_for_once_more_with_twice_the_room_and_both_are_counted`, `test_a_second_try_never_asks_for_more_than_the_window_holds` |
+| A model the code cannot run is switched on | FR-011 | `test_a_model_the_code_cannot_run_is_not_enabled_and_a_bad_price_is_refused`, `test_a_model_is_not_enabled_when_it_became_another_model_in_between` |
+| A price is wrong, or belongs to another model | FR-003, FR-004 | `test_a_model_that_becomes_another_model_loses_the_old_price`, `test_a_price_set_while_a_model_is_renamed_does_not_stay_on_the_new_one` |
+| Two deliveries of a run, or one that is stopped while it works | As before: one claim, and nothing of the result is stored unless the run is still `RUNNING` (features 009 and 064) | `test_a_run_that_was_failed_while_it_worked_stores_nothing` |
+
+What is left, and why:
+
+- **A run that is stopped at its time limit** has still been billed by the provider for the work it did, and its tokens are not recorded. The request to the provider cannot be called back.
+- **A poor result that is not empty** passes these checks, for example two facts where fifteen were there to find. A person reviews every run that a person starts; the proposals job applies its scores unreviewed.
+- **A list price goes out of date.** It is a record of 2026-11-30, changed by `PATCH /api/v1/ai/models/{id}` or a migration.
+- **A model that the account cannot use** is found only by a call. The run fails with a safe message and the next model is tried.
+- **The preview holds the migrations while the pull request is open**, as `CLAUDE.md` describes. This is the pipeline's rule, not the code of the API.
+
+### Endpoints
+
+None are added. `GET /ai/models` (READ) and `POST` and `PATCH /ai/models` (MANAGE) have the two price fields, and `POST` and `PATCH` answer 400 as in FR-003 and FR-011. `PATCH` answers 409 when the model changes again and again while it is edited.
+
+### Testing
+
+- **FR-012**: The unit tests make no network call, and `deploy-prev.sh` and the pipeline call no real model. Because the adapters changed, one real research and scoring run of each model with a changed adapter path is made on the preview.
+
+### The size limits of Clef (2026-11-30)
 
 Direct calls to the two models, with one fact hidden in repeated filler and a yes-or-no question about it. With no fact the answer was 0.01.
 
@@ -97,7 +127,7 @@ Direct calls to the two models, with one fact hidden in repeated filler and a ye
 - Clef-flash read the whole of an input of 33,961 tokens, with the fact found at the start, at each quarter, and at the end, although its documented window is 24,576. At about twice that it refused the request. Nothing was cut at any size tried.
 - `input_tokens` counts the state once and every question: about 4 bytes of ordinary text for each token, 1 byte of digits, and about 1 byte of the questions.
 
-Cutting was never seen, but it is documented, and Cloudflare may change what it does. The checks stay inside the documented windows.
+Cutting was never seen, but it is documented. The decision adapter that guarded against it was removed with the two models; this is kept for whoever tries them again.
 
 ### Real runs on the preview (2026-11-30)
 
@@ -113,38 +143,36 @@ Cutting was never seen, but it is documented, and Cloudflare may change what it 
 | Clef | Succeeded: 8 answers in 1 s | - | 5,729 / 0 | $0.0014 |
 | Clef-flash | Succeeded: 9 answers in 1 s | - | 5,532 / 0 | $0.0002 |
 
-- SC-003 is not met for Haiku, GLM-4.7-Flash, and Qwen. They are enabled in the migration, so Ed was told (FR-012).
-- A server tool's error does not fail a Claude run: the API answers 200 with an error block, and the adapter does not look for one. This is older than this feature.
-- Both Clef models scored a dossier that held almost nothing, and still answered NO at 0.7 or more to most yes-or-no questions, each marked "weak evidence". The rule of feature 012 keeps such an answer. A NO counts as a need, so thin material raised Need to 100. Jev was not run on the same dossiers.
+- When these runs were made, a server tool's error did not fail a Claude run: the API answers 200 with an error block, and the adapter did not look for one. FR-007 closes this.
 
-### How this breaks
+### Jev beside Clef and Clef-flash (2026-12-01)
 
-- **Two at once, or half done**: a run is claimed and stored as before (feature 009); the adapter writes nothing. A split scoring run whose second request fails stores no answer.
-- **A model that is not on the account, or refuses the request shape**: the run fails with a safe message and the log names the model.
-- **A reasoning model that uses up the answer tokens**: the run fails as "cut off" (feature 011, FR-013).
-- **The preview holds the migration while the pull request is open**: as `CLAUDE.md` describes. The migration is not edited after the first check; a correction is one more migration.
+All three scored the same six research reports on the preview, three with detail (15, 10, and 5 facts) and three thin or empty (2, 0, and 0). Answers that code takes from a fact are not counted. The cost of all 18 runs was about $0.011.
 
-### Endpoints
+| | Jev | Clef | Clef-flash |
+| --- | --- | --- | --- |
+| Answers | 44 | 48 | 57 |
+| NO answers marked "weak evidence" | 26 of 27 | 27 of 28 | 41 of 41 |
+| Need on the six reports | 0, 100, 0, 100, 100, 100 | 100 on all six | 100 on all six |
+| Input tokens | 13,861 | 36,241 | 36,241 |
+| Cost for each run, about | $0.0001 | $0.0015 | $0.0002 |
 
-None are added or changed.
-
-### Testing
-
-- **FR-011**: The unit tests give the decision adapter canned replies and make no network call. `deploy-prev.sh` and the pipeline call no real model.
-- **FR-012**: Each new model is tried once on the preview with `./ai-test.sh`. A model whose runs cannot succeed is not left enabled without Ed being told.
+- Where two of the models both answered a question, they never differed (31, 34, and 40 shared answers).
+- Jev left more questions unsettled. On two reports with detail, a weak NO that only Clef and Clef-flash gave raised Need to 100.
+- **The weak-evidence NO is not a fault of Clef.** Jev does it too: on a report with no fact it gave 8 NO answers, each marked weak, and Need was 100. It follows from the rule of feature 012, which keeps a yes-or-no answer however little evidence it rests on. This feature does not change that rule. An earlier version of this spec laid it to the Clef models alone, from runs in which Jev was not tried.
+- Ed saw these results on 2026-12-01 and decided to remove both Clef models.
 
 ### Out of Scope
 
-- Claude Opus 5.5.
-- A reasoning level for one model. DeepSeek and Qwen think at their own default.
-- Making any new model a default, or putting one into the proposals job.
-- Thresholds of its own for Clef.
+- A ranking of the models by cost, and a change to which models the proposals job tries. Ed reviews a ranking first.
+- A price for web searches as a column of its own.
+- The rule for a yes-or-no answer that rests on weak evidence. It is Ed's decision, because it changes what Jev's answers mean.
 
 ## Success Criteria
 
 - **SC-001**: `./unit-test.sh` passes, with no type errors and no network call.
 - **SC-002**: The check `Preview and smoke test` passes.
-- **SC-003**: The result of a real run of each new model is recorded below.
+- **SC-003**: The result of each real run is recorded here.
 
 ## Manual steps
 

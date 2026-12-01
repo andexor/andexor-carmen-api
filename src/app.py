@@ -105,6 +105,7 @@ from records import (
     FACT_FIELDS,
     MODEL_CODES,
     MODEL_FIELDS,
+    MODEL_PRICES,
     RENEWAL_COLUMNS,
     RESERVED_SOURCES,
     SERVICE_CODES,
@@ -123,6 +124,7 @@ from records import (
     iso_date,
     local_date,
     new_service_id,
+    price_problem,
     primary_change,
     renewal_problem,
     setting_problem,
@@ -2205,8 +2207,8 @@ async def list_models(
         result = await db(request).prepare(sql).bind(*params).all()
     except Exception as e:
         return failed(request, "list_models", e)
-    # runnable says whether the model's provider has an adapter in this version of the API.
-    return JSONResponse({"items": [{**row, "runnable": row["provider"] in ai.ADAPTERS} for row in result["results"]]})
+    # runnable says whether this version of the API can run the model.
+    return JSONResponse({"items": [{**row, "runnable": ai.model_problem(row) is None} for row in result["results"]]})
 
 
 @app.get("/api/v1/ai/models/stats", response_model=Items[contract.ModelStats])
@@ -2238,8 +2240,8 @@ async def create_model(request: Request, body: dict[str, Any]) -> JSONResponse:
         values = clean(body, MODEL_FIELDS)
         if not (values.get("provider") and values.get("model_id") and values.get("label")):
             raise BadBody("provider, model_id, and label are required")
-        if values["provider"] not in ai.ADAPTERS:
-            raise BadBody("the provider has no adapter")
+        if problem := ai.model_problem(values) or price_problem(values):
+            raise BadBody(problem)
     except BadBody as e:
         return failed(request, "read_model", e)
     values["id"] = str(uuid.uuid4())
@@ -2261,9 +2263,12 @@ async def create_model(request: Request, body: dict[str, Any]) -> JSONResponse:
 @app.patch("/api/v1/ai/models/{model_id}", response_model=models.AiModel)
 @action(MANAGE)
 @takes(models.ModelBody)
+@reread
 async def update_model(request: Request, model_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, MODEL_FIELDS)
+        if problem := price_problem(values):
+            raise BadBody(problem)
     except BadBody as e:
         return failed(request, "read_model", e)
 
@@ -2276,12 +2281,26 @@ async def update_model(request: Request, model_id: str, body: dict[str, Any]) ->
     changed = {column: value for column, value in values.items() if value != current[column]}
     if not changed:
         return JSONResponse(current)
-    if "provider" in changed and changed["provider"] not in ai.ADAPTERS:
-        return error(request, 400)  # a model can only be moved to a provider that has an adapter
+    renamed = "provider" in changed or "model_id" in changed
+    after = {**current, **changed}
+    # A model that is switched on, or becomes another model, must be one this code can run. A disabled one can still be edited.
+    if renamed or (changed.get("active") == 1):
+        if ai.model_problem(after):
+            return error(request, 400)
+    if renamed:
+        # The stored price was another model's. It is emptied unless this edit gives the new one.
+        # Always, also when the price that was read was empty: another edit may have set one since, and the guard then holds it.
+        for column in MODEL_PRICES:
+            if column not in values:
+                changed[column] = None
 
     try:
+        database = db(request)
         await audit(request, f"the AI model {current['label']}", None, current, changed)  # no company: the Worker log only
-        row = await update(db(request), "ai_model", changed, model_id, stamp=False).first()
+        # The check above read the provider and the model id, so the write holds only while they are the same.
+        held = edit_guard(database, "ai_model", model_id, current, {**changed, "provider": None, "model_id": None})
+        results = await database.batch([held, update(database, "ai_model", changed, model_id, stamp=False)])
+        row = results[1]["results"][0]
     except Exception as e:
         return failed(request, "update_model", e)
     return JSONResponse(row)

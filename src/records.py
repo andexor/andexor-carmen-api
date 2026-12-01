@@ -112,8 +112,10 @@ AGREEMENT_FIELDS: dict[str, type] = {
 MODEL_FIELDS: dict[str, type] = {
     **dict.fromkeys(("provider", "model_id", "label", "notes"), str),
     **dict.fromkeys(("can_research", "can_score", "web_search", "active"), bool),
-    "sort_order": int,
+    **dict.fromkeys(("sort_order", "input_microusd_per_mtok", "output_microusd_per_mtok"), int),
 }
+MODEL_PRICES = ("input_microusd_per_mtok", "output_microusd_per_mtok")
+MOST_PRICE = 1_000_000_000  # $1,000 for one million tokens: more is a typing mistake
 RUN_FIELDS: dict[str, type] = {"user_rating": int, "user_note": str}
 
 # Fact sources that only Carmen's own importer and uptime checker write. Undo of an import does not
@@ -245,6 +247,15 @@ def clean(body: Values, fields: dict[str, type]) -> Values:
             raise BadBody(f"{key} must be {kind.__name__}")
         values[key] = value
     return values
+
+
+def price_problem(values: Values) -> str | None:
+    """Why a model's list price is refused, or None."""
+    for key in MODEL_PRICES:
+        price = values.get(key)
+        if price is not None and not 0 <= price <= MOST_PRICE:
+            return f"{key} must be from 0 to {MOST_PRICE}"
+    return None
 
 
 def slug(name: str) -> str:
@@ -562,6 +573,8 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _whole(text, 1, 100), "a whole number from 1 to 100"  # each site is a request of one run of the scheduler
     elif key == "ai.research.max_searches":
         ok, wanted = _whole(text, 1, 20), "a whole number from 1 to 20"  # each search is billed
+    elif key == "ai.run.timeout_seconds":
+        ok, wanted = _whole(text, 30, 600), "a whole number of seconds from 30 to 600"  # a queue delivery ends after 900
     elif key in ("ai.run.stuck_minutes", "import.stuck_minutes"):
         ok, wanted = _whole(text, 20), "a whole number of minutes, at least 20"  # a run that is stopped while it works is lost
     elif key in ("document.max_size_bytes", "import.max_rows", "ai.research.max_pages", "proposal.max_tries") or key.startswith("uptime."):

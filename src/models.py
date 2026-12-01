@@ -84,6 +84,8 @@ class AiModel(Row):
     active: int = Field(description="0 or 1")
     sort_order: int
     notes: str | None
+    input_microusd_per_mtok: int | None
+    output_microusd_per_mtok: int | None
 
 
 class AiRun(Row):
@@ -533,6 +535,8 @@ class ModelBody(BaseModel):
     web_search: bool | None = None
     active: bool | None = None
     sort_order: int | None = None
+    input_microusd_per_mtok: int | None = None
+    output_microusd_per_mtok: int | None = None
 
 
 class RunBody(BaseModel):

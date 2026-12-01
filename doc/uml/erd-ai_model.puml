@@ -20,6 +20,8 @@ entity ai_model {
   * active : INTEGER
   * sort_order : INTEGER
     notes : TEXT
+    input_microusd_per_mtok : INTEGER
+    output_microusd_per_mtok : INTEGER
 }
 
 entity ai_run {

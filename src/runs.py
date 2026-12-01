@@ -6,6 +6,7 @@
 See specs/009-ai-runs/spec.md.
 """
 
+import asyncio
 import json
 import time
 import uuid
@@ -79,7 +80,7 @@ async def usable_models(database: Any, model_ids: list[str], capability: str) ->
     by_id = {row["id"]: row for row in found["results"]}
     models = [by_id.get(model_id) for model_id in model_ids]
     for model in models:
-        if model is None or not model["active"] or not model[capability] or model["provider"] not in ai.ADAPTERS:
+        if model is None or not model["active"] or not model[capability] or ai.model_problem(model):
             return None
     return cast(list[Row], models)
 
@@ -228,6 +229,9 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
     # the measured question in place of the measurement.
     facts = [fact for fact in facts if fact["key"] not in CHECKER_FACTS]
     dossier = str(output.get("dossier") or "").strip()[:200000] or None
+    if not facts:
+        # A research run with no fact is a failure, so that a job tries the next model.
+        raise ai.RunError("The research found no facts about the company")
     statements = [
         insert(database, "ai_run_fact", {"id": str(uuid.uuid4()), "ai_run_id": run["id"], **fact}) for fact in facts
     ]
@@ -272,6 +276,10 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     answers, dropped = ai.clean_answers(output.get("answers"), asked)
     if dropped:
         run_log(run["id"], "answers_dropped", str(dropped))
+    # Answers that are all unusable are a failure. No answer at all is not one: a model is told to leave
+    # out what the material does not support, and failing it would favor a model that guesses.
+    if dropped and not answers:
+        raise ai.RunError("None of the model's answers could be used")
     answers += ai.clean_answers([from_fact(criterion, known) for criterion in in_use], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)
@@ -392,7 +400,23 @@ async def start_waiting(env: Any, run_id: str) -> None:
             await database.prepare(fail + "id = ?").bind(now_ms(), row["id"]).run()
 
 
-async def process_run(env: Any, run_id: str) -> bool:
+# The longest one run may take: the fallback for the setting ai.run.timeout_seconds. A queue delivery
+# ends after 15 minutes, and a run that is cut off with it records nothing.
+TIMEOUT_SETTING = "ai.run.timeout_seconds"
+RUN_SECONDS = 300
+
+
+async def run_seconds(database: Any, run_id: str) -> int:
+    """How long a run may take. Never raises: a setting that cannot be read gives the fallback."""
+    try:
+        found = await database.prepare("SELECT value FROM setting WHERE key = ?").bind(TIMEOUT_SETTING).first()
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "read_timeout", "error": type(e).__name__}))
+        return RUN_SECONDS
+    return min(600, whole_setting(found["value"] if found else None, RUN_SECONDS, 30))
+
+
+async def process_run(env: Any, run_id: str, most_seconds: int | None = None) -> bool:
     """Carry out one queued run. Never raises: a failure is recorded on the run. False when the failure
     could not be recorded, so that the queue delivers the message again and the run is then marked
     as interrupted, not left RUNNING."""
@@ -423,11 +447,17 @@ async def process_run(env: Any, run_id: str) -> bool:
             run_log(run_id, "skipped", "another delivery has the run")
             return True
         model = await database.prepare("SELECT * FROM ai_model WHERE id = ?").bind(run["ai_model_id"]).first()
+        if problem := ai.model_problem(model):
+            raise ai.RunError(f"The model cannot run: {problem}")
+        seconds = await run_seconds(database, run_id)
+        if most_seconds is not None:
+            seconds = min(seconds, most_seconds)
+        work = research_statements if run["kind"] == "RESEARCH" else scoring_statements
         clock = time.monotonic()
-        if run["kind"] == "RESEARCH":
-            statements, output, said = await research_statements(env, run, model)
-        else:
-            statements, output, said = await scoring_statements(env, run, model)
+        try:
+            statements, output, said = await asyncio.wait_for(work(env, run, model), seconds)
+        except TimeoutError as e:
+            raise ai.RunError(f"The model did not finish within {seconds} seconds") from e
         model_ms = int((time.monotonic() - clock) * 1000)
 
         tokens_in, tokens_out = ai.token_counts(output)

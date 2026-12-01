@@ -86,24 +86,54 @@ class Database:
             raise RuntimeError(f"D1_ERROR: {e}") from e
 
 
+RETIRED = ("05", "10", "11", "12", "13", "14")  # the ends of the ids that migration 0036 retires
+
+
+def model_uuid(end: str) -> str:
+    return f"00000000-0000-4000-8000-0000000000{end}"
+
+
 class ModelCatalog(unittest.TestCase):
     """The models as the migrations leave them (specs/072-add-ai-models/spec.md)."""
 
+    def rows(self, database: Database, sql: str) -> list[Any]:
+        return asyncio.run(database.prepare(sql).all())["results"]
+
     def test_the_new_models_do_not_change_what_the_proposals_job_tries(self):
         database = Database()
-        default = "00000000-0000-4000-8000-000000000001"
         for capability in ("can_research", "can_score"):
-            found = asyncio.run(proposals.proposal_models(database, default, capability, proposals.PROPOSAL_TRIES))
+            found = asyncio.run(proposals.proposal_models(database, model_uuid("01"), capability, proposals.PROPOSAL_TRIES))
             self.assertEqual([model["model_id"] for model in found], ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3"], capability)
 
-    def test_every_enabled_model_can_run_and_every_workers_ai_model_has_its_context(self):
-        rows = asyncio.run(Database().prepare("SELECT provider, model_id FROM ai_model WHERE active = 1").all())["results"]
+    def test_the_models_that_are_left_can_run_and_have_a_list_price(self):
+        rows = self.rows(Database(), "SELECT * FROM ai_model ORDER BY sort_order")
+        self.assertEqual(
+            [row["model_id"] for row in rows],
+            ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.14.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
+        )
         for row in rows:
-            self.assertIn(row["provider"], proposals.ai.ADAPTERS, row["model_id"])
-            if row["provider"] == "WORKERS_AI":
-                self.assertIn(row["model_id"], proposals.ai.WORKERS_AI_CONTEXT)
-            if row["provider"] == "WORKERS_AI_DECISION":
-                self.assertIn(row["model_id"], proposals.ai.DECISION_CONTEXT)
+            self.assertIsNone(proposals.ai.model_problem(row), row["model_id"])
+            if row["provider"] != "STUB":
+                self.assertIsNotNone(row["input_microusd_per_mtok"], row["model_id"])
+                self.assertIsNotNone(row["output_microusd_per_mtok"], row["model_id"])
+        self.assertEqual([row["model_id"] for row in rows if row["can_research"] and not row["can_score"]], ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"])
+        self.assertEqual(set(proposals.ai.WORKERS_AI_CONTEXT), {row["model_id"] for row in rows if row["provider"] == "WORKERS_AI"})
+
+    def test_a_retired_model_with_a_run_is_kept_disabled_and_its_run_is_kept(self):
+        every = gen_models.migrations()
+        at = next(index for index, path in enumerate(every) if "0036_" in str(path))
+        link = gen_models.database(every[:at])
+        link.execute("PRAGMA foreign_keys = ON")
+        link.execute("INSERT INTO app_user (id, email, display_name, role) VALUES ('u1', 'a@example.com', 'A', 'ADMIN')")
+        link.execute("INSERT INTO company (id, name) VALUES ('c1', 'Acme')")
+        link.execute("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) VALUES ('r1', 'c1', 'SCORING', ?, 'SUCCEEDED')", (model_uuid("13"),))
+        link.execute("UPDATE setting SET value = ? WHERE key = 'ai.default_scoring_model'", (model_uuid("14"),))
+        link.executescript(pathlib.Path(every[at]).read_text())
+        marks = ", ".join("?" * len(RETIRED))
+        left = link.execute(f"SELECT id, active FROM ai_model WHERE id IN ({marks})", [model_uuid(end) for end in RETIRED]).fetchall()
+        self.assertEqual([tuple(row) for row in left], [(model_uuid("13"), 0)])
+        self.assertEqual(link.execute("SELECT COUNT(*) FROM ai_run").fetchone()[0], 1)
+        self.assertEqual(link.execute("SELECT value FROM setting WHERE key = 'ai.default_scoring_model'").fetchone()[0], model_uuid("01"))
 
 
 class Handlers(unittest.TestCase):
@@ -601,6 +631,86 @@ class Handlers(unittest.TestCase):
         ids = [f"id{number}" for number in range(runs.MAX_IDS + 1)]
         self.assertIsNone(asyncio.run(runs.usable_models(self.database, ids, "can_score")))
         self.assertEqual(self.call(runs.compare_runs, company_id="c1", run_ids=",".join(ids))[0], 400)
+
+    def queued(self, run: str, kind: str = "RESEARCH", provider: str = "STUB") -> Any:
+        column = "can_research" if kind == "RESEARCH" else "can_score"
+        sql = f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT ?, 'c1', ?, id, 'QUEUED' FROM ai_model WHERE provider = ? AND {column} = 1 ORDER BY sort_order LIMIT 1"
+        self.put(sql, run, kind, provider)
+        return type("Env", (), {"DB": self.database})()
+
+    def said(self, run: str) -> str:
+        return str(self.get("SELECT status || ': ' || COALESCE(error, '') FROM ai_run WHERE id = ?", run)[0])
+
+    def test_a_research_run_with_no_facts_fails(self):
+        env = self.queued("r1")
+        with unittest.mock.patch.object(api.ai, "clean_facts", return_value=[]):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.said("r1"), "FAILED: The research found no facts about the company")
+
+    def test_a_scoring_run_fails_when_no_answer_can_be_used_and_not_when_there_is_none(self):
+        class Says:
+            def __init__(self, answers: list[Any]) -> None:
+                self.answers = answers
+
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                return {"answers": self.answers}
+
+        wrong = [{"criterion_id": "no-such-question", "value": "YES"}]
+        for run, answers, said in (("r1", wrong, "FAILED: None of the model's answers could be used"), ("r2", [], "SUCCEEDED: ")):
+            env = self.queued(run, "SCORING", "CLAUDE")
+            with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Says(answers)}):
+                self.assertTrue(asyncio.run(runs.process_run(env, run)))
+            self.assertEqual(self.said(run), said)
+
+    def test_a_model_that_does_not_finish_in_time_fails_the_run(self):
+        class Slow:
+            async def research(self, env: Any, model: Any, company: Any) -> Any:
+                await asyncio.sleep(30)
+                return {}
+
+        env = self.queued("r1")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"STUB": Slow()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1", 0)))
+        self.assertEqual(self.said("r1"), "FAILED: The model did not finish within 0 seconds")
+
+    def test_the_time_a_run_may_take_is_a_setting_with_a_fallback(self):
+        for stored, seconds in (("300", 300), ("45", 45), ("5000", 600), ("nonsense", runs.RUN_SECONDS)):
+            self.put("UPDATE setting SET value = ? WHERE key = 'ai.run.timeout_seconds'", stored)
+            self.assertEqual(asyncio.run(runs.run_seconds(self.database, "r1")), seconds, stored)
+
+    def test_a_job_with_no_time_left_tries_no_model(self):
+        models = [{"id": "x", "label": "X"}]
+        with unittest.mock.patch.object(proposals, "proposal_log") as log:
+            found = asyncio.run(proposals.first_success(None, "a1", "c1", "RESEARCH", models, [], proposals.time.monotonic() + 10))
+        self.assertIsNone(found)
+        self.assertEqual(log.call_args.args[1], "out_of_time")
+
+    def test_a_model_the_code_cannot_run_is_not_enabled_and_a_bad_price_is_refused(self):
+        gpt = model_uuid("02")
+        for body in ({"model_id": "@cf/unknown/model"}, {"provider": "WORKERS_AI_DECISION"}, {"input_microusd_per_mtok": -1}, {"output_microusd_per_mtok": records.MOST_PRICE + 1}):
+            self.assertEqual(self.call(api.update_model, model_id=gpt, body=body)[0], 400, body)
+        new = {"provider": "WORKERS_AI", "model_id": "@cf/unknown/model", "label": "New", "can_score": True}
+        self.assertEqual(self.call(api.create_model, body=new)[0], 400)
+
+    def test_a_model_that_becomes_another_model_loses_the_old_price(self):
+        status, row = self.call(api.update_model, model_id=model_uuid("01"), body={"model_id": "claude-next"})
+        self.assertEqual((status, row["input_microusd_per_mtok"], row["output_microusd_per_mtok"]), (200, None, None))
+        status, row = self.call(api.update_model, model_id=model_uuid("01"), body={"model_id": "claude-third", "input_microusd_per_mtok": 5})
+        self.assertEqual((row["input_microusd_per_mtok"], row["output_microusd_per_mtok"]), (5, None))
+
+    def test_a_price_set_while_a_model_is_renamed_does_not_stay_on_the_new_one(self):
+        sonnet = model_uuid("01")
+        self.put("UPDATE ai_model SET input_microusd_per_mtok = NULL, output_microusd_per_mtok = NULL WHERE id = ?", sonnet)
+        self.later(f"UPDATE ai_model SET input_microusd_per_mtok = 7 WHERE id = '{sonnet}'")
+        status, row = self.call(api.update_model, model_id=sonnet, body={"model_id": "claude-next"})
+        self.assertEqual((status, row["input_microusd_per_mtok"]), (200, None))
+
+    def test_a_model_is_not_enabled_when_it_became_another_model_in_between(self):
+        gpt = model_uuid("02")
+        self.put("UPDATE ai_model SET active = 0 WHERE id = ?", gpt)
+        self.later(f"UPDATE ai_model SET model_id = '@cf/unknown/model' WHERE id = '{gpt}'")
+        self.assertEqual(self.call(api.update_model, model_id=gpt, body={"active": True})[0], 400)
+        self.assertEqual(self.get("SELECT active FROM ai_model WHERE id = ?", gpt), [0])
 
 
 if __name__ == "__main__":

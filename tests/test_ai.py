@@ -208,6 +208,16 @@ def reply(text: str | None = None, stop: str = "end_turn", content: list[Row] | 
     return {"content": blocks, "stop_reason": stop, "usage": usage}
 
 
+def searched(text: str, searches: int = 0) -> Row:
+    """A reply of a research request in which a web search gave results."""
+    blocks: list[Row] = [{"type": "web_search_tool_result", "content": [{"url": "https://acme.com"}]}, {"type": "text", "text": text}]
+    return reply(content=blocks, searches=searches)
+
+
+def search_failed(code: str) -> Row:
+    return {"type": "web_search_tool_result", "content": {"type": "web_search_tool_result_error", "error_code": code}}
+
+
 class FakeClaude:
     """Stands in for the Messages API: returns canned replies in order and records each request."""
 
@@ -331,7 +341,7 @@ class ClaudeReplies(unittest.TestCase):
 class ClaudeAdapter(unittest.TestCase):
     def test_research_is_a_search_request_then_a_facts_request(self):
         facts = {"facts": [{"key": "has_website", "value": "YES", "source_url": "https://acme.com", "notes": None}]}
-        fake = FakeClaude((200, reply("The dossier.", searches=3)), (200, reply(json.dumps(facts))))
+        fake = FakeClaude((200, searched("The dossier.", searches=3)), (200, reply(json.dumps(facts))))
         result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "Web Hosting", KEYS, 5))
         self.assertEqual(result["dossier"], "The dossier.")
         self.assertEqual(result["facts"], facts["facts"])
@@ -342,7 +352,7 @@ class ClaudeAdapter(unittest.TestCase):
 
     def test_a_paused_search_is_sent_back_unchanged(self):
         paused = reply(content=[{"type": "server_tool_use", "name": "web_search", "input": {}}], stop="pause_turn", searches=2)
-        fake = FakeClaude((200, paused), (200, reply("Done.", searches=1)), (200, reply('{"facts": []}')))
+        fake = FakeClaude((200, paused), (200, searched("Done.", searches=1)), (200, reply('{"facts": []}')))
         result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
         self.assertEqual((result["dossier"], result["search_count"]), ("Done.", 3))
         self.assertEqual(fake.bodies[1]["messages"][1], {"role": "assistant", "content": paused["content"]})
@@ -351,7 +361,7 @@ class ClaudeAdapter(unittest.TestCase):
     def test_a_search_paused_twice_keeps_both_parts(self):
         first = reply(content=[{"type": "server_tool_use", "name": "web_search", "input": {}}], stop="pause_turn")
         second = reply(content=[{"type": "web_search_tool_result", "content": []}], stop="pause_turn")
-        fake = FakeClaude((200, first), (200, second), (200, reply("Done.")), (200, reply('{"facts": []}')))
+        fake = FakeClaude((200, first), (200, second), (200, searched("Done.")), (200, reply('{"facts": []}')))
         asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
         sent = fake.bodies[2]["messages"]
         self.assertEqual(sent[-2:], [{"role": "assistant", "content": first["content"]}, {"role": "assistant", "content": second["content"]}])
@@ -363,17 +373,31 @@ class ClaudeAdapter(unittest.TestCase):
             asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
 
     def test_unreadable_facts_are_asked_for_once_more_without_searching_again(self):
-        fake = FakeClaude((200, reply("Dossier.", searches=2)), (200, reply("oops")), (200, reply('{"facts": []}')))
+        fake = FakeClaude((200, searched("Dossier.", searches=2)), (200, reply("oops")), (200, reply('{"facts": []}')))
         result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
         self.assertEqual((result["facts"], result["search_count"]), ([], 2))
         self.assertEqual([("tools" in body) for body in fake.bodies], [True, False, False])
-        twice = FakeClaude((200, reply("Dossier.")), (200, reply("oops")), (200, reply("oops again")))
+        twice = FakeClaude((200, searched("Dossier.")), (200, reply("oops")), (200, reply("oops again")))
         with self.assertRaisesRegex(ai.RunError, "twice"):
             asyncio.run(ai.Claude(twice).run_research(None, "m", COMPANY, "s", KEYS, 5))
 
+    def test_research_with_no_search_that_gave_results_fails_before_the_facts_request(self):
+        for blocks, said in (([search_failed("max_uses_exceeded"), search_failed("invalid_tool_input")], r"\(invalid_tool_input, max_uses_exceeded\)"), ([], "gave no results, so")):
+            fake = FakeClaude((200, reply(content=[*blocks, {"type": "text", "text": "From memory."}])))
+            with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, said):
+                asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
+            self.assertEqual(len(fake.bodies), 1)
+
+    def test_one_search_that_failed_beside_one_that_worked_is_logged_and_the_run_goes_on(self):
+        mixed: list[Row] = [{"type": "web_search_tool_result", "content": [{"url": "u"}]}, search_failed("max_uses_exceeded"), {"type": "text", "text": "Dossier."}]
+        fake = FakeClaude((200, reply(content=mixed)), (200, reply('{"facts": []}')))
+        with self.assertLogs("carmen", level="INFO") as logs:
+            self.assertEqual(asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))["dossier"], "Dossier.")
+        self.assertIn("max_uses_exceeded", logs.output[0])
+
     def test_an_empty_dossier_and_an_api_error_fail_the_run(self):
         with self.assertRaisesRegex(ai.RunError, "no dossier"):
-            asyncio.run(ai.Claude(FakeClaude((200, reply("")))).run_research(None, "m", COMPANY, "s", KEYS, 5))
+            asyncio.run(ai.Claude(FakeClaude((200, searched("")))).run_research(None, "m", COMPANY, "s", KEYS, 5))
         error = {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}
         with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "529"):
             asyncio.run(ai.Claude(FakeClaude((529, error))).run_research(None, "m", COMPANY, "s", KEYS, 5))
@@ -547,12 +571,13 @@ class Pages(unittest.TestCase):
 
 
 class WorkersAIAdapter(unittest.TestCase):
-    LLAMA = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    LLAMA = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"  # the smallest context
     WEB = {"https://acme.com": ("https://acme.com/", HOME), "https://acme.com/about": "<p>" + "About Acme. " * 20000 + "</p>"}
 
     def test_the_pages_are_sized_to_the_model(self):
         self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 16500 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/unknown/model"), ai.workers_ai_limits(self.LLAMA))
+        self.assertEqual(ai.workers_ai_limits("@cf/deepseek-ai/deepseek-v4.1-flash-1017"), (16000, 40000 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/zai-org/glm-5.3"), (16000, 40000 * 3))
 
     def test_research_reads_the_site_then_asks_for_a_dossier_and_its_facts(self):
@@ -598,7 +623,31 @@ class WorkersAIAdapter(unittest.TestCase):
     def test_a_refusal_a_cut_off_and_an_empty_dossier_fail_the_run(self):
         for canned, message in ((chat("x", refusal="No."), "declined"), (chat("x", finish="length"), "cut off"), (chat(None), "no dossier"), ({}, "no dossier")):
             with self.assertRaisesRegex(ai.RunError, message):
-                asyncio.run(ai.WorkersAI(FakeModel(canned), FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
+                asyncio.run(ai.WorkersAI(FakeModel(canned, canned), FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
+
+    def test_a_cut_off_answer_is_asked_for_once_more_with_twice_the_room_and_both_are_counted(self):
+        model = FakeModel(chat("Dos", finish="length"), chat("Dossier"), chat('{"facts": []}'))
+        with self.assertLogs("carmen", level="INFO"):
+            result = asyncio.run(ai.WorkersAI(model, FakeSite(self.WEB)).run_research(None, "@cf/openai/gpt-oss-120b", COMPANY, "s", KEYS, 8))
+        first, second = model.calls[0][1]["max_tokens"], model.calls[1][1]["max_tokens"]
+        self.assertEqual((result["dossier"], second, result["input_tokens"]), ("Dossier", first * 2, 300))
+
+    def test_a_second_try_never_asks_for_more_than_the_window_holds(self):
+        for prompt, asked in (("x" * 3 * 14_000, [6000, 10_000]), ("x" * 3 * 19_000, [6000])):
+            body = {"messages": [{"role": "user", "content": prompt}], "max_tokens": 6000}
+            model = FakeModel(chat("a", finish="length"), chat("b"))
+            with self.assertLogs("carmen", level="INFO"):
+                asyncio.run(ai.WorkersAI(model).ask(None, self.LLAMA, body, []))
+            self.assertEqual([sent["max_tokens"] for _, sent in model.calls], asked)
+
+    def test_a_time_out_of_workers_ai_is_named(self):
+        class Gone:
+            async def run(self, model_id: str, body: Any) -> Any:
+                raise RuntimeError("AiError: 3046: Request timeout")
+
+        env = type("Env", (), {"AI": Gone()})()
+        with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "did not answer in time"):
+            asyncio.run(ai.workers_ai_run(env, "m", {}))
 
     def test_scoring_is_one_request_with_a_fixed_shape(self):
         answers = {"answers": [{"criterion_id": "c1", "value": "YES", "probability": 0.8, "rationale": "It says so."}]}
@@ -704,84 +753,6 @@ class TypeSafeAdapter(unittest.TestCase):
         with self.assertRaisesRegex(ai.RunError, "cannot research"):
             asyncio.run(ai.TypeSafe().research(None, self.JEV, COMPANY))
         self.assertIsInstance(ai.ADAPTERS["TYPESAFE"], ai.TypeSafe)
-
-
-class FakeDecision:
-    """The AI binding for a decision model: it keeps each request and answers every question of it."""
-
-    def __init__(self, input_tokens: object = 900, reply: Any = None) -> None:
-        self.calls: list[tuple[str, Any]] = []
-        self.input_tokens, self.reply = input_tokens, reply
-
-    async def __call__(self, env: Any, model_id: str, body: Any) -> Any:
-        self.calls.append((model_id, body))
-        if self.reply is not None:
-            return self.reply
-        answers = {name: {"type": "noul", "noul": 0.9} for name in body["questions"]}
-        return {"model": body["model"], "answers": answers, "usage": {"input_tokens": self.input_tokens, "output_tokens": 0}}
-
-
-class DecisionAdapter(unittest.TestCase):
-    CLEF = {"model_id": "@cf/cloudflare/clef"}
-    FLASH = {"model_id": "@cf/cloudflare/clef-flash"}
-    MATERIAL = TypeSafeAdapter.MATERIAL
-
-    def score(self, fake: FakeDecision, criteria: list[Any], material: str, model: Any = None) -> Any:
-        return asyncio.run(ai.Decision(fake).score(None, model or self.CLEF, criteria, material))
-
-    def test_it_asks_what_jev_is_asked_and_names_itself(self):
-        fake = FakeDecision()
-        result = self.score(fake, CRITERIA[:1], self.MATERIAL, self.FLASH)
-        model_id, body = fake.calls[0]
-        self.assertEqual((model_id, body["model"]), ("@cf/cloudflare/clef-flash", "clef-flash"))
-        self.assertEqual((body["state"], body["questions"]), (ai.material_parts(self.MATERIAL), ai.typesafe_questions(CRITERIA[:1])))
-        self.assertEqual(result["answers"][0]["rationale"], "Clef-flash: yes 0.90. Enough information to answer: 0.90.")
-        self.assertNotIn("model_id_used", result)  # the reply names only the short selector
-
-    def test_more_questions_than_one_request_takes_are_split_in_pairs_and_summed(self):
-        many = [criterion(f"q{number}", "YES_NO") for number in range(40)]
-        fake = FakeDecision(1000)
-        result = self.score(fake, many, self.MATERIAL)
-        self.assertEqual([len(body["questions"]) for _, body in fake.calls], [64, 16])
-        for _, body in fake.calls:
-            self.assertEqual({name.removesuffix(".answerable") for name in body["questions"]}, {name for name in body["questions"] if "." not in name})
-        self.assertEqual((len(result["answers"]), result["input_tokens"]), (40, 2000))
-
-    def test_material_that_may_not_fit_is_refused_before_any_call(self):
-        long = ai.material({"name": "Acme"}, [], "word " * 9000)  # 45,000 bytes
-        fake = FakeDecision()
-        with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "too long"):
-            self.score(fake, CRITERIA[:1], long, self.FLASH)
-        self.assertEqual(fake.calls, [])
-        self.assertTrue(self.score(fake, CRITERIA[:1], long, self.CLEF)["answers"])
-        # Bytes are counted, not characters: these 20,000 characters are 60,000 bytes.
-        wide = ai.material({"name": "Acme"}, [], "\u6c34" * 20000)
-        with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "too long"):
-            self.score(fake, CRITERIA[:1], wide, self.FLASH)
-
-    def test_a_reply_that_shows_a_full_window_or_no_count_stores_nothing(self):
-        for used, said in ((24_000, "too long"), (None, "did not say"), (0, "did not say")):
-            with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, said):
-                self.score(FakeDecision(used), CRITERIA[:1], self.MATERIAL, self.FLASH)
-
-    def test_a_reply_with_no_answers_is_unreadable_and_it_cannot_research(self):
-        with self.assertRaises(ai.BadOutput):
-            self.score(FakeDecision(reply={"usage": {"input_tokens": 5}}), CRITERIA[:1], self.MATERIAL)
-        with self.assertRaisesRegex(ai.RunError, "cannot research"):
-            asyncio.run(ai.ADAPTERS["WORKERS_AI_DECISION"].research(None, self.CLEF, {}))
-
-    def test_every_judgment_is_logged_however_many_there_are(self):
-        many = [criterion(f"{number:036d}", "YES_NO") for number in range(30)]
-        with self.assertLogs("carmen", level="INFO") as logs:
-            self.score(FakeDecision(), many, self.MATERIAL)
-        logged: set[str] = set()
-        for line in logs.records:
-            logged |= set(json.loads(line.getMessage())["answers"])  # a cut line would not parse
-        self.assertEqual(logged, set(ai.typesafe_questions(many)))
-
-    def test_each_new_open_model_has_its_own_context(self):
-        for model_id in ("@cf/deepseek-ai/deepseek-v4.1-flash-1017", "@cf/google/gemma-4-26b-a4b-it", "@cf/zai-org/glm-4.7-flash", "@cf/qwen/qwen3.8-27b"):
-            self.assertEqual(ai.workers_ai_limits(model_id), (16000, 40000 * 3), model_id)
 
 
 if __name__ == "__main__":

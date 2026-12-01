@@ -21,7 +21,7 @@
 #                                       preview, and a later run with the same website uses it again
 #                                       (specs/030-keep-preview-data/spec.md). The default website is
 #                                       https://www.cloudflare.com. For a model that only scores,
-#                                       such as Jev or Clef, name the model that researches with --research.
+#                                       such as Jev, name the model that researches with --research.
 #
 # Requires: curl, jq, and the Cloudflare Access service token in .env (see .env.example).
 
