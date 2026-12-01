@@ -727,6 +727,35 @@ class Handlers(unittest.TestCase):
         stats = self.call(api.model_stats)[1]["items"][0]
         self.assertEqual([stats[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
 
+    def test_code_takes_a_judged_answer_from_its_fact_and_asks_no_model_for_it(self):
+        asked: list[str] = []
+
+        class Notes:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                asked.extend(str(row["enrichment_key"]) for row in criteria)
+                return {"answers": []}
+
+        env = self.queued("r0")
+        self.put("UPDATE ai_run SET status = 'SUCCEEDED' WHERE id = 'r0'")
+        for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("current_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"))):
+            self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES (?, 'r0', ?, ?)", f"fact{number}", key, value)
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'mobile_friendly', 'NO', 'MANUAL')")
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        self.put("UPDATE ai_run SET input_run_id = 'r0' WHERE id = 'r1'")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Notes()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        rows = self.database.link.execute(
+            "SELECT c.enrichment_key, a.value, a.basis, a.rationale FROM ai_run_answer a JOIN rubric_criterion c ON c.id = a.criterion_id WHERE a.ai_run_id = 'r1'"
+        ).fetchall()
+        got = {row[0]: (row[1], row[2]) for row in rows}
+        self.assertEqual(got, {"has_website": ("YES", "FACT"), "core_web_vitals_mobile": ("NO", "FACT"), "current_provider": ("AGENCY", "FACT"), "mobile_friendly": ("NO", "FACT")})
+        said = {row[0]: row[3] for row in rows}
+        self.assertIn("from the research that was scored. The research was by", said["has_website"])
+        self.assertTrue(said["mobile_friendly"].endswith("It is from the company's stored facts."))
+        # A fact that is no answer, and a key the research gives two values for, are left to the model.
+        self.assertEqual({"employee_count", "https"} - set(asked), set())
+        self.assertEqual(set(got) & set(asked), set())
+
     def test_what_carmen_knows_names_the_research_and_a_tied_fact(self):
         searched = runs.research_words({"label": "Claude", "web_search": 1, "search_count": 1})
         self.assertEqual(searched, "The research was by Claude, with 1 web search.")
@@ -736,7 +765,7 @@ class Handlers(unittest.TestCase):
         self.assertIn("pagespeed_mobile, which was not among the facts", runs.what_carmen_knows(tied, searched, []))
         self.assertIn('which was given as "95"', runs.what_carmen_knows(tied, searched, [{"key": "pagespeed_mobile", "value": 95}]))
 
-    def test_applying_a_run_keeps_a_persons_answer_where_the_run_has_none(self):
+    def test_applying_a_run_keeps_every_current_answer_that_the_run_does_not_replace(self):
         one, two, three = self.get("SELECT id FROM rubric_criterion WHERE answer_type = 'YES_NO' AND active = 1 ORDER BY id LIMIT 3")
         mine = "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, answered_by) VALUES ('c1', ?, 'NO', 0, 'MANUAL', 'u1')"
         self.put(mine, one)
@@ -752,9 +781,8 @@ class Handlers(unittest.TestCase):
             self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
         self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
         left = self.database.link.execute("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = 'c1'").fetchall()
-        # Kept where the run has no answer, replaced where it has one; an earlier run's answer is gone.
-        self.assertEqual({row[0]: (row[1], row[2]) for row in left}, {one: ("NO", "MANUAL"), two: ("YES", "AI")})
-        self.assertNotIn(one, " ".join(self.entries()))
+        # Replaced where the run has an answer. Where it has none, a person's and an earlier run's both stay.
+        self.assertEqual({row[0]: (row[1], row[2]) for row in left}, {one: ("NO", "MANUAL"), two: ("YES", "AI"), three: ("YES", "AI")})
         self.assertEqual(self.call(api.model_stats)[0], 200)
 
     def test_only_a_model_of_the_adapter_that_searches_directly_has_web_search(self):

@@ -634,7 +634,7 @@ def question_text(criterion: Row) -> str:
 
 def typesafe_questions(criteria: list[Row]) -> Row:
     """One typed question per criterion, named by the criterion's id, and a companion question for
-    each (see ANSWERABLE_AT). A NUMBER criterion is not asked: it is answered from the facts."""
+    each (see ANSWERABLE_AT). A NUMBER criterion is not asked: Jev gives no number, and code takes one from its fact."""
     questions: Row = {}
     for criterion in criteria:
         prompt = question_text(criterion)
@@ -660,14 +660,12 @@ def _chance(value: object) -> float | None:
 
 
 def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[list[Row], list[Row]]:
-    """(the answers to store, from the model's judgments and, for a NUMBER criterion, from the facts;
-    the criteria left unknown for a reason that is noted). A criterion that is not settled is left out
+    """(the answers to store, from the model's judgments; the criteria left unknown for a reason that is noted). A criterion that is not settled is left out
     and counts as unknown. A NO on weak evidence counts as unknown too, and is noted."""
-    facts: dict[str, str] = {**parts.get("company", {}), **parts.get("facts", {})}
     answers: list[Row] = []
     unknown: list[Row] = []
 
-    def keep(criterion: Row, value: str, probability: float | None, rationale: str | None = None, basis: str = "FACT", evidence: float | None = None) -> None:
+    def keep(criterion: Row, value: str, probability: float | None, rationale: str, basis: str, evidence: float | None) -> None:
         answer: Row = {"criterion_id": criterion["id"], "value": value, "probability": probability, "rationale": rationale, "basis": basis, "evidence": evidence}
         answers.append(answer)
 
@@ -704,10 +702,7 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
         found: Any = replies.get(criterion["id"])
         reply: Row = cast(Row, found) if isinstance(found, dict) else {}
         if kind == "NUMBER":
-            key = criterion.get("enrichment_key")
-            if key and key in facts:
-                keep(criterion, facts[key], None, f"Taken from the fact {key}.")
-            continue
+            continue  # Jev is not asked a number; code takes it from its fact before any model is asked
         other: Any = replies.get(f"{criterion['id']}.answerable")
         companion: Row = cast(Row, other) if isinstance(other, dict) else {}
         answerable = _chance(companion.get("noul"))

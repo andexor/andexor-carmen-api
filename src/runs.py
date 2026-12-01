@@ -45,7 +45,7 @@ from core import (
 from records import BadBody, RUN_FIELDS, clean, id_list, whole_setting
 from roles import READ, WRITE, action
 from scores import SCORED_COMPANY, SCORE_TRIES, load_rubric, read_for_scoring, score_writes, scores_body, scores_moved
-from scoring import Row, from_fact, measured, points, score, in_use as scoring_in_use
+from scoring import Row, fact_answer, from_fact, measured, points, score, in_use as scoring_in_use
 
 # ---- AI runs: starting them ----------------------------------------------------------------------
 
@@ -314,18 +314,34 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         # is written by the checker), so the company's own facts are read as well.
         stored = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
         known = facts_for_measuring(stored["results"], facts["results"])
+        of_run = [fact for fact in facts["results"] if fact["key"] not in CHECKER_FACTS]
     else:
         # The company's latest fact for each key.
         facts = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
         text = ai.material(company, facts["results"])
         research, given = "No research report was scored, only the company's own facts.", facts["results"]
         known = facts_for_measuring(facts["results"], [])
+        of_run = []
+    keys = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
+    key_types = {row["key"]: row["value_type"] for row in keys["results"]}
     criteria, services, thresholds = await load_rubric(database)
     in_use = scoring_in_use(criteria, services)
     # A measured criterion is answered by code from its fact, and no model is asked it: a model that
     # reads text cannot measure. With no such fact it stays unknown.
-    asked = [criterion for criterion in in_use if not measured(criterion)]
-    output = await call_twice(run, lambda: ai.ADAPTERS[model["provider"]].score(env, model, asked, text))
+    # So is a judged question whose fact states the answer. A key that the research gives two values for states none.
+    disputed = {fact["key"] for fact in of_run if len({other["value"] for other in of_run if other["key"] == fact["key"]}) > 1}
+    usable = {key: value for key, value in known.items() if key not in disputed}
+    told = [answer for answer in (fact_answer(criterion, usable, key_types) for criterion in in_use) if answer]
+    found = {answer["criterion_id"] for answer in told}
+    from_run = {fact["key"] for fact in of_run}
+    keyed = {criterion["id"]: criterion.get("enrichment_key") for criterion in in_use}
+    for answer in told:
+        origin = f"It is from the research that was scored. {research}" if keyed[answer["criterion_id"]] in from_run else "It is from the company's stored facts."
+        answer["rationale"] = f"{answer['rationale']} {origin}"
+    asked = [criterion for criterion in in_use if not measured(criterion) and criterion["id"] not in found]
+    output: Row = {"answers": []}
+    if asked:
+        output = await call_twice(run, lambda: ai.ADAPTERS[model["provider"]].score(env, model, asked, text))
     answers, dropped = ai.clean_answers(output.get("answers"), asked)
     if dropped:
         run_log(run["id"], "answers_dropped", str(dropped))
@@ -333,7 +349,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     # out what the material does not support, and failing it would favor a model that guesses.
     if dropped and not answers:
         raise ai.RunError("None of the model's answers could be used")
-    answers += ai.clean_answers([from_fact(criterion, known) for criterion in in_use], in_use)[0]
+    answers += ai.clean_answers([*told, *(from_fact(criterion, known) for criterion in in_use)], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)
     # What each answer rests on. Code that took it from a fact says FACT; a decision model's adapter says how strong its
@@ -341,7 +357,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     by_id = {criterion["id"]: criterion for criterion in in_use}
     marks: dict[str, Row] = output.get("marks") or {}
     for answer in answers:
-        own = {"basis": "FACT"} if measured(by_id[answer["criterion_id"]]) else marks.get(answer["criterion_id"], {"basis": "NOT_RATED"})
+        own = {"basis": "FACT"} if measured(by_id[answer["criterion_id"]]) or answer["criterion_id"] in found else marks.get(answer["criterion_id"], {"basis": "NOT_RATED"})
         answer.update(own, question=ai.question_text(by_id[answer["criterion_id"]]))
     # A finding that rests on little carries what Carmen knows about it, which the model that judged it does not.
     for answer in answers:
@@ -780,7 +796,7 @@ async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
             criteria, services, thresholds, (found, stored, given) = await read_for_scoring(
                 database,
                 database.prepare(f"{SCORED_COMPANY} WHERE id = ?").bind(company_id),
-                database.prepare("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = ?").bind(company_id),
+                database.prepare("SELECT criterion_id, value FROM rubric_answer WHERE company_id = ?").bind(company_id),
                 database.prepare("SELECT criterion_id, value FROM ai_run_answer WHERE ai_run_id = ?").bind(run_id),
             )
             company = found[0]
@@ -803,17 +819,16 @@ async def apply_scoring(request: Request, run: Row) -> tuple[Row, list[Row]]:
                 if earned is not None:
                     new[row["criterion_id"]] = row["value"]
                     inserts.append(database.prepare(sql).bind(company_id, row["criterion_id"], row["value"], earned, run_id, caller))
-            # A person's answer stays when the run has none for its question. An earlier run's answer does not.
-            kept = {row["criterion_id"]: row["value"] for row in stored if row["source"] == "MANUAL" and row["criterion_id"] not in new}
-            final = {**kept, **new}
-            # An answer that changes or goes away is an edit, and is recorded first. A first answer is not.
-            before = {key: value for key, value in old.items() if final.get(key) != value}
-            after = {key: final.get(key) for key in before}
+            # The current answer stays when the run has none for its question, whoever or whatever gave it.
+            final = {**old, **new}
+            # An answer that changes is an edit, and is recorded first. A first answer is not.
+            before = {key: value for key, value in old.items() if final[key] != value}
+            after = {key: final[key] for key in before}
             scores = score(criteria, final, services, thresholds)
             prompts = {key: by_id[key]["prompt"] for key in before}
             statements = await audit(request, "the answers", company_id, before, after, answer_subject(prompts, run["model_label"])) if after else []
-            # The write holds the rule itself: it removes an answer of a run, and a person's only where this run answers.
-            removed = "DELETE FROM rubric_answer WHERE company_id = ? AND (source <> 'MANUAL' OR criterion_id IN (SELECT value FROM json_each(?)))"
+            # The write holds the rule itself: it removes only the answers that this run replaces.
+            removed = "DELETE FROM rubric_answer WHERE company_id = ? AND criterion_id IN (SELECT value FROM json_each(?))"
             statements.append(database.prepare(removed).bind(company_id, json.dumps(list(new))))
             statements += inserts
             statements += score_writes(request, company, scores)

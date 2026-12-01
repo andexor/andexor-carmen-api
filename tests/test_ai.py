@@ -15,6 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
 
 import ai  # noqa: E402
 import pages  # noqa: E402
+import scoring  # noqa: E402
 
 Row = dict[str, Any]
 CHOICES = json.dumps({"choices": [{"code": "A", "points": 1}, {"code": "B", "points": 0.5}]})
@@ -709,17 +710,17 @@ class TypeSafeAdapter(unittest.TestCase):
         self.assertEqual((got["c1"]["value"], got["c1"]["probability"]), ("YES", 0.9))
         self.assertEqual((got["c2"]["value"], got["c2"]["probability"]), ("4", 0.6))
         self.assertEqual((got["c4"]["value"], got["c4"]["probability"]), ("B", 0.8))
-        # A number is taken from the facts, not from the model.
-        self.assertEqual((got["c3"]["value"], got["c3"]["probability"], got["c3"]["rationale"]), ("12", None, "Taken from the fact employee_count."))
+        # Jev gives no number; code takes one from its fact before any model is asked.
+        self.assertNotIn("c3", got)
         # Jev writes no reason, so the rationale holds its numbers. A sure answer on thin material is marked.
         self.assertEqual(got["c1"]["rationale"], f"Jev: yes 0.90. Enough information to answer: 0.35 (weak evidence). {ai.WEAK_MEANS}")
         # Each answer says what it rests on, and every "weak evidence" says what that means.
-        self.assertEqual({key: (answer["basis"], answer["evidence"]) for key, answer in got.items()}, {"c1": ("WEAK", 0.35), "c2": ("STRONG", 0.8), "c3": ("FACT", None), "c4": ("STRONG", 0.95)})
+        self.assertEqual({key: (answer["basis"], answer["evidence"]) for key, answer in got.items()}, {"c1": ("WEAK", 0.35), "c2": ("STRONG", 0.8), "c4": ("STRONG", 0.95)})
         self.assertIn("below 0.70, or was missing", ai.WEAK_MEANS)
         self.assertEqual(got["c2"]["rationale"], "Jev: level 4 at 0.60. Enough information to answer: 0.80.")
         self.assertEqual(got["c4"]["rationale"], "Jev: B at 0.80. Enough information to answer: 0.95.")
         kept, dropped = ai.clean_answers(list(got.values()), CRITERIA)
-        self.assertEqual((len(kept), dropped), (4, 0))
+        self.assertEqual((len(kept), dropped), (3, 0))
 
         # A NO is kept only on enough evidence. Otherwise it is unknown, with a note that says why.
         _, no = judged(c1=0.1, c1_answerable=0.7)
@@ -750,19 +751,30 @@ class TypeSafeAdapter(unittest.TestCase):
         _, damaged = judged(c1={"type": "noul", "noul": "high"}, c2={"type": "score", "probabilities": {}}, c2_answerable=0.9, c4="B", c4_answerable=0.9)
         self.assertEqual(ai.typesafe_answers(self.ASKED, damaged["answers"], {}), ([], []))
 
+    def test_a_fact_answers_a_question_only_when_its_type_and_value_suit_it(self):
+        def answered(answer_type: str, kind: str, value: str, config: str | None = None) -> Any:
+            question = {**criterion("c1", answer_type, config), "enrichment_key": "k"}
+            found = scoring.fact_answer(question, {"k": value}, {"k": kind})
+            return found["value"] if found else None
+
+        self.assertEqual([answered("YES_NO", "YES_NO", "yes"), answered("YES_NO", "CODE", "PASS"), answered("RATING", "RATING", "4"), answered("NUMBER", "NUMBER", "12")], ["YES", "YES", "4", "12"])
+        # A fact of another type, a value that is no answer, and a measured question, which has its own rule.
+        self.assertEqual([answered("RATING", "NUMBER", "4"), answered("YES_NO", "NUMBER", "YES"), answered("RATING", "RATING", "9"), answered("NUMBER", "NUMBER", "about 10")], [None] * 4)
+        self.assertIsNone(answered("YES_NO", "YES_NO", "YES", '{"measured": true}'))
+
     def test_scoring_is_one_request_with_the_material_and_every_question(self):
         fake = FakeClaude(judged(c1=0.9))
         result = asyncio.run(ai.TypeSafe(fake).score(None, self.JEV, self.ASKED, self.MATERIAL))
         body = fake.bodies[0]
         self.assertEqual((body["model"], body["state"]), ("jev-1.14.0", ai.material_parts(self.MATERIAL)))
         self.assertEqual(body["questions"], ai.typesafe_questions(self.ASKED))
-        self.assertEqual({answer["criterion_id"] for answer in result["answers"]}, {"c1", "c3"})
+        self.assertEqual({answer["criterion_id"] for answer in result["answers"]}, {"c1"})
         self.assertEqual((result["input_tokens"], result["output_tokens"], result["model_id_used"]), (900, 12, "jev-1.14.0"))
 
     def test_only_number_criteria_need_no_request(self):
         fake = FakeClaude()
         result = asyncio.run(ai.TypeSafe(fake).score(None, self.JEV, self.ASKED[2:3], self.MATERIAL))
-        self.assertEqual((fake.bodies, len(result["answers"]), result["input_tokens"]), ([], 1, 0))
+        self.assertEqual((fake.bodies, len(result["answers"]), result["input_tokens"]), ([], 0, 0))
 
     def test_a_failed_call_is_an_error_and_never_an_answer(self):
         failure = {"detail": "state is too long: " + "x" * 50}
