@@ -51,6 +51,7 @@ from core import (
     FACT_COLUMNS,
     MOVED,
     CHECKER_FACTS,
+    OWN_FACTS,
     NEWEST_FACT,
     current_facts,
     move_score_mark,
@@ -150,7 +151,7 @@ from scores import (
     scores_body,
     scores_moved,
 )
-from runs import RUN_COUNTS
+from runs import RUN_COUNTS, by_the_facts, decided_facts
 from scoring import Row, points, score, valid_config
 
 # ---- Reference codes -----------------------------------------------------------------------------
@@ -1142,7 +1143,7 @@ async def list_answers(request: Request, company_id: str) -> JSONResponse:
 
 # For each question, the answer of the applied run with the latest moment: what a hand-back puts in place.
 APPLIED_ANSWERS = (
-    "SELECT criterion_id, value, ai_run_id FROM (SELECT a.criterion_id, a.value, a.ai_run_id, ROW_NUMBER() OVER (PARTITION BY a.criterion_id"
+    "SELECT criterion_id, value, basis, ai_run_id FROM (SELECT a.criterion_id, a.value, a.basis, a.ai_run_id, ROW_NUMBER() OVER (PARTITION BY a.criterion_id"
     " ORDER BY julianday(COALESCE(i.created_at, r.created_at)) DESC, julianday(r.created_at) DESC, r.id DESC) AS place"
     " FROM ai_run_answer a JOIN ai_run r ON r.id = a.ai_run_id LEFT JOIN ai_run i ON i.id = r.input_run_id"
     " WHERE r.company_id = ? AND r.applied_at IS NOT NULL) WHERE place = 1"
@@ -1163,12 +1164,15 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
     for attempt in range(SCORE_TRIES):
         try:
             # One read, so the answers, the rubric, and the company's mark are of one moment.
-            criteria, services, thresholds, (found, stored, empty, applied) = await read_for_scoring(
+            criteria, services, thresholds, (found, stored, empty, applied, own_rows, gone_rows, key_rows) = await read_for_scoring(
                 database,
                 database.prepare(f"{SCORED_COMPANY} WHERE id = ?").bind(company_id),
                 database.prepare("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = ?").bind(company_id),
                 database.prepare("SELECT criterion_id FROM rubric_cleared WHERE company_id = ?").bind(company_id),
                 database.prepare(APPLIED_ANSWERS).bind(company_id),
+                database.prepare(OWN_FACTS).bind(company_id),
+                database.prepare("SELECT key FROM fact_cleared WHERE company_id = ?").bind(company_id),
+                database.prepare("SELECT key, value_type FROM enrichment_key"),
             )
         except Exception as e:
             return failed(request, "load_answers", e)
@@ -1184,6 +1188,7 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
         before: Row = {}
         after: Values = {}
         statements: list[Any] = []
+        facts_held = decided_facts(own_rows, gone_rows, key_rows)
         notes: list[str] = []  # changes of who holds a question, which a change of its value does not show
         named_once: set[str] = set()
         try:
@@ -1213,14 +1218,16 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                     statements += [forget, drop]
                     old = answers.pop(cid, None)
                     given_back = from_runs.get(cid)
-                    earned = points(criterion, given_back["value"]) if given_back else None
-                    if given_back and earned is not None:
-                        answers[cid] = given_back["value"]
+                    # The facts a person decided hold here as in every apply.
+                    value_back = by_the_facts(criterion, given_back["value"], given_back["basis"], *facts_held)[0] if given_back else None
+                    earned = points(criterion, value_back) if value_back is not None else None
+                    if given_back and value_back is not None and earned is not None:
+                        answers[cid] = value_back
                         sql = (
                             "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, ai_run_id, answered_by)"
                             " VALUES (?, ?, ?, ?, 'AI', ?, ?)"
                         )
-                        statements.append(database.prepare(sql).bind(company_id, cid, given_back["value"], earned, given_back["ai_run_id"], caller))
+                        statements.append(database.prepare(sql).bind(company_id, cid, value_back, earned, given_back["ai_run_id"], caller))
                     if old is not None and old != answers.get(cid):
                         before[cid], after[cid] = old, answers.get(cid)
                     notes.append(f"The question {criterion['prompt']} was handed back to automation.")
@@ -1343,6 +1350,19 @@ async def list_facts(
     return page(result, limit, cursor)
 
 
+def remember_delete(request: Request, company_id: str, key: str, fact_id: str) -> list[Any]:
+    """The statement that remembers that a person took away the current fact of a key, so that no fact from automation
+    takes its place. The statement itself decides whether the fact is the current one, so it comes before the write
+    that takes it away. None for a key the uptime checker owns."""
+    sql = (
+        "INSERT OR IGNORE INTO fact_cleared (company_id, key, cleared_by) SELECT ?, ?, ?"
+        f" WHERE ? = (SELECT id FROM ({current_facts('id', 'company_id = ? AND key = ?')}))"
+    )
+    if key in CHECKER_FACTS:
+        return []
+    return [db(request).prepare(sql).bind(company_id, key, request.state.identity["id"], fact_id, company_id, key)]
+
+
 def fact_inserts(database: Any, company_id: str, given: object, source: str, types: dict[str, str]) -> list[Any]:
     """One INSERT for each fact of a request. types holds the value type of each well-known key.
     Raises BadBody for anything but a list of facts that each have a key and a value."""
@@ -1425,12 +1445,14 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
 
     try:
         # The record of the old values is written first, in the same transaction as the edit.
+        renamed = "key" in changed
         statements = [
             *await audit(request, f"the fact {current['key']}", current["company_id"], current, changed, guard=("enrichment_fact", fact_id)),
+            *(remember_delete(request, current["company_id"], current["key"], fact_id) if renamed else []),
             # A value that a person changes is theirs from then on (specs/072-add-ai-models/spec.md).
             update(db(request), "enrichment_fact", {**changed, "source": "MANUAL"} if {"key", "value"} & changed.keys() else changed, fact_id, stamp=False),
         ]
-        written = len(statements) - 1
+        written = len(statements) - 1  # the update
         if {"key", "value"} & changed.keys():
             sql = "DELETE FROM fact_cleared WHERE company_id = ? AND key = ?"
             statements.append(db(request).prepare(sql).bind(current["company_id"], changed.get("key", current["key"])))
@@ -1460,13 +1482,9 @@ async def delete_fact(request: Request, fact_id: str) -> Response:
         # Deleting the current fact of a key is a decision: no fact from automation takes its place. The statement
         # itself decides whether it is the current one, before the delete.
         company_id, key = current["company_id"], current["key"]
-        remember = (
-            "INSERT OR IGNORE INTO fact_cleared (company_id, key, cleared_by) SELECT ?, ?, ?"
-            f" WHERE ? = (SELECT id FROM ({current_facts('id', 'company_id = ? AND key = ?')}))"
-        )
         statements = [
             *await audit(request, f"the fact {key}", company_id, kept, None, guard=("enrichment_fact", fact_id)),
-            *([] if key in CHECKER_FACTS else [db(request).prepare(remember).bind(company_id, key, request.state.identity["id"], fact_id, company_id, key)]),
+            *remember_delete(request, company_id, key, fact_id),
             db(request).prepare("DELETE FROM enrichment_fact WHERE id = ?").bind(fact_id),
             move_score_mark(db(request), company_id),
         ]

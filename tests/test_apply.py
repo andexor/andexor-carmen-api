@@ -313,7 +313,7 @@ class Applying(unittest.TestCase):
         return research, scoring
 
     def job(self, chosen: dict[str, Any]) -> None:
-        asyncio.run(proposals.process_proposals(self.env, "g1", False, chosen))
+        asyncio.run(proposals.process_proposals(self.env, "g1", False, {"at": runs.now_ms(), **chosen}))
 
     def subjects(self) -> list[str]:
         return self.get("SELECT subject FROM notification WHERE kind = 'CHOSEN_PROPOSALS' ORDER BY rowid")
@@ -325,7 +325,7 @@ class Applying(unittest.TestCase):
         status, _ = self.call(proposals.start_proposals, agreement_id="g1", fresh=False, run_id=scoring, test=True)
         self.assertEqual(status, 202)
         message = self.queue.messages.pop()
-        self.job({"run_id": message["chosen_run_id"], "test": message["test"], "by": message["by"]})
+        self.job({"run_id": message["chosen_run_id"], "test": message["test"], "by": message["by"], "at": message["at"]})
         self.assertEqual((self.answers(), self.current(), self.get("SELECT scored_at FROM company WHERE id = 'c1'")), before)
         self.assertEqual(self.get("SELECT applied_at FROM ai_run WHERE id = ?", scoring), [None])
         [subject] = self.subjects()
@@ -365,6 +365,91 @@ class Applying(unittest.TestCase):
         self.assertEqual(start(run_id="no-such-run"), 400)
         research = self.get("SELECT id FROM ai_run WHERE kind = 'RESEARCH'")[0]
         self.assertEqual(start(run_id=research), 409)
+
+    def test_a_chosen_message_delivered_again_never_undoes_a_later_choice(self):
+        self.agreement()
+        _, first = self.compared()
+        self.finished("later", "2026-11-01T10:00:00.200Z")  # answers NO, so the other one answers YES
+        self.put("UPDATE ai_run_answer SET value = 'YES' WHERE ai_run_id = 'later'")
+        chosen = {"run_id": first, "test": False, "by": "u1", "at": runs.now_ms()}
+        self.job(chosen)
+        self.job({"run_id": "later", "test": False, "by": "u1", "at": runs.now_ms()})
+        self.assertEqual(self.answers()[self.one], ("YES", "AI"))
+        emails = len(self.subjects())
+        self.job(chosen)
+        self.assertEqual((self.answers()[self.one], len(self.subjects())), (("YES", "AI"), emails))
+
+    def test_a_choice_is_still_held_after_another_choice_was_started(self):
+        self.agreement()
+        _, scoring = self.compared()
+
+        def start(test: bool) -> int:
+            return self.call(proposals.start_proposals, agreement_id="g1", fresh=False, run_id=scoring, test=test)[0]
+
+        self.assertEqual((start(True), start(False)), (202, 202))
+        with self.assertLogs("carmen"):
+            core.logger.disabled = False
+            self.assertEqual((start(True), start(False)), (409, 409))
+        self.assertEqual(self.call(proposals.start_proposals, agreement_id="g1", fresh=False, run_id="", test=False)[0], 400)
+
+    def test_a_job_does_not_replace_what_a_person_applied_while_its_research_ran(self):
+        self.finished("old", "2026-10-01T10:00:00.000Z", applied=True)
+        self.put("UPDATE ai_run SET applied_at = '2026-11-01T10:05:00.000Z' WHERE id = 'old'")  # while the research ran
+        model = self.get("SELECT ai_model_id FROM ai_run WHERE id = 'old'")[0]
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, by_proposals, created_at) VALUES ('jr', 'c1', 'RESEARCH', ?, 'SUCCEEDED', 1, '2026-11-01T10:00:00.000Z')", model)
+        self.finished("newer", "2026-11-01T10:10:00.000Z")
+        self.put("UPDATE ai_run SET by_proposals = 1, input_run_id = 'jr' WHERE id = 'newer'")
+        self.assertEqual(asyncio.run(runs.skip_reason(self.database, "newer")), (False, "PERSON_APPLIED"))
+        # A run that a person asks for after their apply is not held by it.
+        self.put("UPDATE ai_run SET by_proposals = 0 WHERE id = 'newer'")
+        self.assertEqual(asyncio.run(runs.skip_reason(self.database, "newer")), (False, None))
+
+    def test_a_hand_back_respects_a_persons_fact_and_a_deleted_key(self):
+        self.start()
+        self.work(Fake({"https": "YES"}, {}))
+        self.assertEqual(self.answers()[self.https], ("YES", "AI"))
+        mine = self.enter("https", "NO")
+        self.assertEqual(self.put_answers({"criterion_id": self.https, "value": "YES"}), 200)
+        self.assertEqual(self.put_answers({"criterion_id": self.https, "clear": True}), 200)
+        self.assertEqual(self.put_answers({"criterion_id": self.https, "automatic": True}), 200)
+        self.assertEqual(self.answers()[self.https], ("NO", "AI"))
+        self.assertEqual(self.call(api.delete_fact, fact_id=mine)[0], 204)
+        self.assertEqual(self.put_answers({"criterion_id": self.https, "clear": True}), 200)
+        self.assertEqual(self.put_answers({"criterion_id": self.https, "automatic": True}), 200)
+        self.assertNotIn(self.https, self.answers())
+
+    def test_renaming_the_current_fact_keeps_automation_out_of_the_old_key(self):
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES ('old', 'c1', 'cms', 'Old', 'AI', '2025-01-01T00:00:00Z'), ('new', 'c1', 'cms', 'New', 'AI', '2026-01-01T00:00:00Z')")
+        status, row = self.call(api.update_fact, fact_id="new", body={"key": "platform"})
+        self.assertEqual((status, row["key"]), (200, "platform"))
+        self.assertEqual(self.current(), {"platform": ("New", "MANUAL")})
+        self.assertEqual(self.get("SELECT key FROM fact_cleared"), ["cms"])
+
+    def test_the_stub_never_scores_real_research_and_never_replaces_answers_by_itself(self):
+        self.put("UPDATE ai_model SET active = 1 WHERE provider = 'STUB'")
+        stub = self.get("SELECT id FROM ai_model WHERE provider = 'STUB' LIMIT 1")[0]
+        research, _ = self.start()
+        self.put("UPDATE ai_run SET status = 'SUCCEEDED' WHERE id = ?", research)
+        body = {"kind": "SCORING", "ai_model_ids": [stub], "input_run_id": research}
+        self.assertEqual(self.call(runs.start_runs, company_id="c1", body=body)[0], 400)
+        status, answer = self.call(runs.start_runs, company_id="c1", body={"kind": "SCORING", "ai_model_ids": [stub]})
+        self.assertEqual((status, self.get("SELECT auto_apply FROM ai_run WHERE id = ?", answer["run_ids"][0])), (202, [0]))
+
+    def test_a_skip_on_the_last_try_is_no_failure(self):
+        self.finished("older", "2026-11-01T10:00:00.100Z")
+        self.finished("newer", "2026-11-01T10:00:00.200Z")
+        real = self.database.batch
+        calls: list[int] = []
+
+        async def batch(statements: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 2:
+                self.database.between = lambda: self.database.link.execute("UPDATE ai_run SET applied_at = '2026-11-01T10:00:01.000Z' WHERE id = 'newer'")
+            return await real(statements)
+
+        with unittest.mock.patch.object(runs, "SCORE_TRIES", 1), unittest.mock.patch.object(self.database, "batch", batch):
+            self.assertEqual(asyncio.run(runs.apply_automatically(self.env, "older")), "SKIPPED")
+        self.assertEqual(self.get("SELECT apply_skipped FROM ai_run WHERE id = 'older'"), ["NEWER_APPLIED"])
 
     # ---- Comparing models, and imports ----
 

@@ -52,7 +52,11 @@ class Default(asgi.entrypoint(app)):
                 await process_import(env, str(import_id))
             elif agreement_id:
                 run_id = field(message.body, "chosen_run_id")
-                chosen = {"run_id": str(run_id), "test": field(message.body, "test") is True, "by": field(message.body, "by")} if run_id else None
+                chosen = (
+                    {"run_id": str(run_id), "test": field(message.body, "test") is True, "by": field(message.body, "by"), "at": field(message.body, "at")}
+                    if run_id
+                    else None
+                )
                 await process_proposals(env, str(agreement_id), field(message.body, "fresh") is True, chosen)
             elif field(message.body, "rescore") is True:
                 await process_rescore(env, field(message.body, "force") is True)  # never raises; a job that fails is stopped and reported

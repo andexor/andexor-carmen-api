@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 
 import contract
 import notify
-from core import LATEST_FACTS, NOW, StepFailed, app, db, error, failed, insert, job_request, log_error, logger, move_score_mark
+from core import LATEST_FACTS, OWN_FACTS, NOW, StepFailed, app, db, error, failed, insert, job_request, log_error, logger, move_score_mark
 from outbox import notification
 from records import whole_setting
 from roles import MANAGE, READ, action
@@ -144,7 +144,16 @@ async def proposals_if_applied(database: Any, company_id: str, agreement_id: str
         else:
             own = now[key]
         answers.append({**own, "criterion_id": key, "service_id": criterion["service_id"], "prompt": criterion["prompt"], "enrichment_key": criterion.get("enrichment_key")})
-    return proposal_items(wanted, answers, facts["results"])
+    known = {row["key"]: row["value"] for row in facts["results"]}
+    if run["input_run_id"]:
+        # The real send accepts the research facts first, so the test shows them, except where a person decided.
+        offered = await database.prepare("SELECT id, key, value FROM ai_run_fact WHERE ai_run_id = ? AND decision = 'PROPOSED'").bind(run["input_run_id"]).all()
+        mine = await database.prepare(OWN_FACTS).bind(company_id).all()
+        gone = await database.prepare("SELECT key FROM fact_cleared WHERE company_id = ?").bind(company_id).all()
+        decided = {row["key"] for row in [*mine["results"], *gone["results"]]}
+        accepted = set(undisputed(offered["results"]))
+        known.update({row["key"]: row["value"] for row in offered["results"] if row["id"] in accepted and row["key"] not in decided})
+    return proposal_items(wanted, answers, [{"key": key, "value": value} for key, value in known.items()])
 
 
 @app.get("/api/v1/companies/{company_id}/proposals", response_model=contract.Proposals)
@@ -158,6 +167,11 @@ async def list_proposals(request: Request, company_id: str) -> JSONResponse:
 
 
 PROPOSAL_REUSE = 60  # minutes; the fallback for a missing setting proposal.reuse_minutes
+
+
+def choice_path(chosen: Row) -> str:
+    """Where one choice, a run with its test value, stands in agreement.proposals_chosen."""
+    return f'$."{chosen["run_id"]}:{int(bool(chosen["test"]))}"'
 
 
 async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False, chosen: Row | None = None) -> str:
@@ -174,10 +188,13 @@ async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False, chos
         window = f"-{minutes} minutes"
         # A start that names a run has a record of its own: it is held only against a start of the same run and
         # test value, and never holds back the job of a completed agreement (specs/073-no-approval/spec.md).
-        key = f"{chosen['run_id']}:{int(bool(chosen['test']))}" if chosen else None
+        path = choice_path(chosen) if chosen else None
+        moment = now_ms()
+        # proposals_chosen holds the moment of each choice's last start, as JSON, so one choice never frees another.
         chosen_sql = (
-            "UPDATE agreement SET proposals_chosen = ?, proposals_chosen_at = ? WHERE id = ? AND (? = 1 OR proposals_chosen IS NOT ?"
-            " OR proposals_chosen_at IS NULL OR julianday(proposals_chosen_at) <= julianday('now', ?)) RETURNING id"
+            "UPDATE agreement SET proposals_chosen = json_set(COALESCE(proposals_chosen, '{}'), ?1, ?2), proposals_chosen_at = ?2"
+            " WHERE id = ?3 AND (?4 = 1 OR json_extract(COALESCE(proposals_chosen, '{}'), ?1) IS NULL"
+            " OR julianday(json_extract(proposals_chosen, ?1)) <= julianday('now', ?5)) RETURNING id"
         )
         # One statement, so of two starts at the same moment only one gets the agreement.
         sql = (
@@ -185,7 +202,7 @@ async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False, chos
             " OR proposals_started_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)) RETURNING id"
         )
         if chosen:
-            statement = database.prepare(chosen_sql).bind(key, now_ms(), agreement_id, 1 if fresh else 0, key, window)
+            statement = database.prepare(chosen_sql).bind(path, moment, agreement_id, 1 if fresh else 0, window)
         else:
             statement = database.prepare(sql).bind(agreement_id, 1 if fresh else 0, window)
         if not await statement.first():
@@ -197,14 +214,17 @@ async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False, chos
     try:
         message: Row = {"proposal_agreement_id": agreement_id, "fresh": fresh}
         if chosen:
-            message.update(chosen_run_id=chosen["run_id"], test=bool(chosen["test"]), by=chosen["by"])
+            message.update(chosen_run_id=chosen["run_id"], test=bool(chosen["test"]), by=chosen["by"], at=moment)
         await env.RUNS.send(message)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "queue", "error": type(e).__name__}))
         try:
             # No job was started, so the next start must not be refused.
-            cleared = "proposals_chosen = NULL, proposals_chosen_at = NULL" if chosen else "proposals_started_at = NULL"
-            await database.prepare(f"UPDATE agreement SET {cleared} WHERE id = ?").bind(agreement_id).run()
+            if chosen:
+                sql = "UPDATE agreement SET proposals_chosen = json_remove(proposals_chosen, ?) WHERE id = ?"
+                await database.prepare(sql).bind(choice_path(chosen), agreement_id).run()
+            else:
+                await database.prepare("UPDATE agreement SET proposals_started_at = NULL WHERE id = ?").bind(agreement_id).run()
         except Exception as e:
             logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "clear_start", "error": type(e).__name__}))
         return "FAILED"
@@ -245,7 +265,7 @@ async def start_proposals(
     """Start the proposals job of an agreement: research, scoring, and one email with the services worth proposing. Without run_id it uses
     real models, which cost money. It sends a real email, in the preview as in production. Only an agreement that carries pipeline_test
     uses the stub and sends nothing."""
-    if test and not run_id:
+    if (test and not run_id) or run_id == "":
         return error(request, 400)
     try:
         found = await db(request).prepare("SELECT company_id FROM agreement WHERE id = ?").bind(agreement_id).first()
@@ -264,13 +284,14 @@ async def start_proposals(
         # When the job was started, and when its email was stored: none yet means it is still working.
         started: Row | None = None
         try:
-            column, kind = ("proposals_chosen_at", "CHOSEN_PROPOSALS") if chosen else ("proposals_started_at", "SERVICE_PROPOSALS")
+            column, kind = ("json_extract(a.proposals_chosen, ?2)", "CHOSEN_PROPOSALS") if chosen else ("a.proposals_started_at", "SERVICE_PROPOSALS")
             sql = (
-                f"SELECT a.{column} AS started_at, (SELECT max(n.created_at) FROM notification n"
-                f" WHERE n.agreement_id = a.id AND n.kind = '{kind}' AND julianday(n.created_at) >= julianday(a.{column}) - 1.0 / 86400) AS finished_at"
-                " FROM agreement a WHERE a.id = ?"
+                f"SELECT {column} AS started_at, (SELECT max(n.created_at) FROM notification n"
+                f" WHERE n.agreement_id = a.id AND n.kind = '{kind}' AND julianday(n.created_at) >= julianday({column}) - 1.0 / 86400) AS finished_at"
+                " FROM agreement a WHERE a.id = ?1"
             )
-            started = await db(request).prepare(sql).bind(agreement_id).first()
+            values = (agreement_id, choice_path(chosen)) if chosen else (agreement_id,)
+            started = await db(request).prepare(sql).bind(*values).first()
         except Exception as e:
             log_error(request, "load_proposals_start", e)
         times = {"started_at": started["started_at"] if started else None, "finished_at": started["finished_at"] if started else None}
@@ -386,7 +407,7 @@ async def fresh_scores(
         if skipped in SKIPS:
             await record_skip(env, scoring, skipped)
             # The facts are accepted all the same: their time keeps them behind newer ones.
-            await database.batch([*accept(), move_score_mark(database, company_id)])
+            await database.batch([*accept(), move_score_mark(database, company_id)])  # never empty: the mark moves
             return None, runs, True
     except Exception as e:
         cause = e.cause if isinstance(e, StepFailed) else e
@@ -398,13 +419,16 @@ async def fresh_scores(
 
 async def research_acceptance(database: Any, research: Row) -> Callable[[], list[Any]]:
     """The statements, made when asked for, that accept the facts of a research run."""
-    sql = "SELECT id, key, value FROM ai_run_fact WHERE ai_run_id = ? AND decision = 'PROPOSED'"
+    sql = "SELECT id, key, value, decision, kept_reason FROM ai_run_fact WHERE ai_run_id = ?"
     found = await database.prepare(sql).bind(research["id"]).all()
-    ids = undisputed(found["results"])
+    usable = set(undisputed(found["results"]))
+    ids = [row["id"] for row in found["results"] if row["id"] in usable and row["decision"] == "PROPOSED" and not row["kept_reason"]]
+    if not ids:
+        return lambda: []
     return lambda: [*accept_statements(database, research["company_id"], ids), fact_differences_entry(database, research)]
 
 
-async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test: bool, by: str | None) -> None:
+async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test: bool, by: str | None, chosen_at: str) -> None:
     """The proposals email of a scoring run that a person chose. With test it changes nothing. Pays no model."""
     database, agreement_id, company_id = env.DB, agreement["id"], agreement["company_id"]
     run = await database.prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run_id).first()
@@ -412,13 +436,12 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
         return proposal_log(agreement_id, "skipped", f"the chosen run {run_id} is not a finished scoring run of the company")
     tag = f"(from {run['model_label']}, {run['finished_at']})"
     # A message delivered again finds its own email, and does nothing twice.
-    since = agreement["proposals_chosen_at"]
-    since = f"{since[:19]}Z" if since else None
+    since = f"{chosen_at[:19]}Z"  # the moment of this start, which its message carries; the email's time is in whole seconds
     sql = (
         "SELECT 1 AS found FROM notification WHERE agreement_id = ? AND kind = 'CHOSEN_PROPOSALS' AND created_at >= ?"
         " AND instr(subject, ?) > 0 AND (instr(subject, 'TEST: ') > 0) = ?"
     )
-    if since and await database.prepare(sql).bind(agreement_id, since, tag, int(test)).first():
+    if await database.prepare(sql).bind(agreement_id, since, tag, int(test)).first():
         return proposal_log(agreement_id, "skipped", "the email of this start is stored")
     research = await database.prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run["input_run_id"]).first() if run["input_run_id"] else None
     runs = [{**used, "reused": True} for used in (research, run) if used]
@@ -431,7 +454,10 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
         request = job_request(env, "proposals")
         request.state.identity["id"] = by  # the person who chose it applies it
         try:
-            await apply_scoring(request, run, manual=True, also=await research_acceptance(database, research) if research else None)
+            accept = await research_acceptance(database, research) if research else None
+            # Not when a person has applied a result since this choice was made: this start's own apply, delivered
+            # again, or a later decision, which a message delivered again must not undo.
+            await apply_scoring(request, run, manual=True, also=accept, unless_since=chosen_at)
         except StepFailed as e:
             logger.error(json.dumps({"event": "carmen_error", "step": e.step, "error": type(e.cause).__name__, "description": str(e.cause), "agreement_id": agreement_id, "run_id": run_id}))
             note = "The chosen result could not be applied, so this list comes from the scores that are stored.\n\n"
@@ -468,7 +494,7 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, ch
     try:
         database = env.DB
         sql = (
-            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, a.proposals_chosen_at, a.pipeline_test, c.name AS company_name FROM agreement a"
+            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, a.pipeline_test, c.name AS company_name FROM agreement a"
             " JOIN company c ON c.id = a.company_id WHERE a.id = ?"
         )
         agreement = await database.prepare(sql).bind(agreement_id).first()
@@ -481,7 +507,7 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, ch
             return proposal_log(agreement_id, "skipped", "the setting digest.recipient is missing, so nothing is sent")
 
         if chosen:
-            return await chosen_job(env, agreement, recipient, chosen["run_id"], bool(chosen["test"]), chosen.get("by"))
+            return await chosen_job(env, agreement, recipient, chosen["run_id"], bool(chosen["test"]), chosen.get("by"), str(chosen.get("at") or now_ms()))
 
         if not fresh and agreement["proposals_started_at"]:
             sql = "SELECT created_at FROM notification WHERE agreement_id = ? AND kind = 'SERVICE_PROPOSALS' AND created_at >= ? LIMIT 1"

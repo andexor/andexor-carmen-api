@@ -212,8 +212,8 @@ async def start_runs(request: Request, company_id: str, body: dict[str, Any]) ->
                 " WHERE r.id = ? AND r.company_id = ? AND r.kind = 'RESEARCH' AND r.status = 'SUCCEEDED'"
             )
             source = await database.prepare(sql).bind(input_run_id, company_id).first()
-            # The stub's research is scored by the stub alone.
-            input_ok = bool(source) and not (source["provider"] == "STUB" and any(model["provider"] != "STUB" for model in models or []))
+            # The stub is never mixed with a real model, in either direction.
+            input_ok = bool(source) and all((model["provider"] == "STUB") == (source["provider"] == "STUB") for model in models or [])
         real_scorer, stub_scorer = await automatic_scorers(database) if kind == "RESEARCH" else (None, None)
     except Exception as e:
         return failed(request, "check_runs", e)
@@ -224,6 +224,8 @@ async def start_runs(request: Request, company_id: str, body: dict[str, Any]) ->
 
     # One model is a result to apply; several are a comparison, which applies nothing.
     auto = apply and len(models) == 1
+    if kind == "SCORING" and input_run_id is None and models[0]["provider"] == "STUB":
+        auto = False  # canned answers over a company's own facts never replace its answers by themselves
     runs = [new_run(request, company_id, kind, model, input_run_id, auto) for model in models]
     if kind == "SCORING":
         return await store_and_queue(request, runs, runs)
@@ -942,8 +944,13 @@ NEWER_APPLIED = (
 )
 PERSON_APPLIED = (
     "EXISTS (SELECT 1 FROM ai_run me JOIN ai_run o ON o.company_id = me.company_id AND o.applied_manually = 1"
-    " WHERE me.id = ?1 AND julianday(o.applied_at) > julianday(me.created_at))"
+    " WHERE me.id = ?1 AND julianday(o.applied_at) > julianday(CASE WHEN me.by_proposals = 1"
+    # A proposals job makes its scoring run only after its research, so it was asked for when the research was.
+    " THEN COALESCE((SELECT i.created_at FROM ai_run i WHERE i.id = me.input_run_id), me.created_at) ELSE me.created_at END))"
 )
+# A guard of a chosen result's apply: it fails when a person has applied a result to the company at or after the moment
+# of the choice, so that a message delivered again never undoes what was applied since.
+NOT_APPLIED_SINCE = "NOT EXISTS (SELECT 1 FROM ai_run WHERE company_id = ?1 AND applied_manually = 1 AND julianday(applied_at) >= julianday(?2))"
 SKIPS = {"NEWER_APPLIED": NEWER_APPLIED, "PERSON_APPLIED": PERSON_APPLIED}
 SKIP_WORDS = {
     "NEWER_APPLIED": "a newer result is already applied",
@@ -999,6 +1006,27 @@ async def read_to_apply(database: Any, run: Row) -> tuple[list[Row], list[Row], 
     )
 
 
+def by_the_facts(
+    criterion: Row, value: str, basis: str | None, own: dict[str, str], gone: set[str], key_types: dict[str, str]
+) -> tuple[str | None, str | None]:
+    """What the facts a person decided make of a run's answer: (the value to store, or None to store none; and, when
+    that is not the run's answer, what is stored in its place, or None when the run's answer stands). Pure."""
+    key = str(criterion.get("enrichment_key") or "")
+    if key in own:
+        stated = from_fact(criterion, own) if measured(criterion) else fact_answer(criterion, own, key_types)
+        if stated and str(stated["value"]) != str(value):
+            return str(stated["value"]), str(stated["value"])
+    elif key in gone and basis == "FACT":
+        return None, ""  # the answer rested on a fact whose key a person deleted
+    return value, None
+
+
+def decided_facts(own_rows: list[Row], gone_rows: list[Row], key_rows: list[Row]) -> tuple[dict[str, str], set[str], dict[str, str]]:
+    """(the person's current facts, the keys they deleted, the type of each well-known key), from rows."""
+    own = {row["key"]: row["value"] for row in own_rows if row["key"] not in CHECKER_FACTS}
+    return own, {row["key"] for row in gone_rows} - set(own), {row["key"]: row["value_type"] for row in key_rows}
+
+
 def plan_apply(criteria: list[Row], rows: list[list[Row]]) -> tuple[Row, Row, Row, dict[str, tuple[str, str]]]:
     """What applying a run would do, from the rows of read_to_apply after the company: (the answers now, the answers the
     run would store, each with its points, the answers afterwards, and each question where the run's answer is not
@@ -1010,9 +1038,7 @@ def plan_apply(criteria: list[Row], rows: list[list[Row]]) -> tuple[Row, Row, Ro
     now: Row = {row["criterion_id"]: row["value"] for row in stored}
     entered = {row["criterion_id"] for row in stored if row["source"] == "MANUAL"}
     cleared = {row["criterion_id"] for row in cleared_rows}
-    own = {row["key"]: row["value"] for row in own_rows if row["key"] not in CHECKER_FACTS}
-    gone = {row["key"] for row in gone_rows} - set(own)
-    key_types = {row["key"]: row["value_type"] for row in key_rows}
+    own, gone, key_types = decided_facts(own_rows, gone_rows, key_rows)
     new: Row = {}
     kept: dict[str, tuple[str, str]] = {}
     for row in given:
@@ -1025,15 +1051,13 @@ def plan_apply(criteria: list[Row], rows: list[list[Row]]) -> tuple[Row, Row, Ro
             if str(now[criterion_id]) != str(value):
                 kept[criterion_id] = ("ENTERED", str(now[criterion_id]))
             continue
-        key = str(criterion.get("enrichment_key") or "")
-        if key in own:
-            stated = from_fact(criterion, own) if measured(criterion) else fact_answer(criterion, own, key_types)
-            if stated and str(stated["value"]) != str(value):
-                kept[criterion_id] = ("FACT", str(stated["value"]))
-                value = stated["value"]
-        elif key in gone and row["basis"] == "FACT":
+        stored_value, instead = by_the_facts(criterion, value, row["basis"], own, gone, key_types)
+        if stored_value is None:
             kept[criterion_id] = ("FACT", str(now.get(criterion_id, "")))
             continue
+        if instead is not None:
+            kept[criterion_id] = ("FACT", instead)
+            value = stored_value
         # Points are computed again, in case the rubric changed since the run.
         earned = points(criterion, value)
         if earned is not None:
@@ -1041,8 +1065,13 @@ def plan_apply(criteria: list[Row], rows: list[list[Row]]) -> tuple[Row, Row, Ro
     return now, new, {**now, **{key: value for key, (value, _) in new.items()}}, kept
 
 
+async def applied_since(database: Any, company_id: str, moment: str) -> bool:
+    found = await database.prepare(f"SELECT {NOT_APPLIED_SINCE} AS none").bind(company_id, moment).first()
+    return bool(found) and not found["none"]
+
+
 async def apply_scoring(
-    request: Request, run: Row, manual: bool = False, also: Callable[[], list[Any]] | None = None
+    request: Request, run: Row, manual: bool = False, also: Callable[[], list[Any]] | None = None, unless_since: str | None = None
 ) -> tuple[Row, list[Row], str | None]:
     """Make a finished scoring run's answers the company's answers, and store the scores that follow.
     Returns the scores, the services, and why an automatic apply was skipped, or None. Raises StepFailed.
@@ -1058,8 +1087,9 @@ async def apply_scoring(
             if not manual:
                 applied, reason = await skip_reason(database, run_id)
                 if applied or reason:
-                    scores = score(criteria, {row["criterion_id"]: row["value"] for row in rows[1]}, services, thresholds)
-                    return scores, services, reason or "APPLIED"
+                    return scores_unchanged(criteria, rows, services, thresholds), services, reason or "APPLIED"
+            if unless_since and await applied_since(database, company_id, unless_since):
+                return scores_unchanged(criteria, rows, services, thresholds), services, "APPLIED"
         except Exception as e:
             raise StepFailed("load_run", e) from e
 
@@ -1077,6 +1107,9 @@ async def apply_scoring(
             scores = score(criteria, final, services, thresholds)
             prompts = {key: by_id[key]["prompt"] for key in before}
             statements: list[Any] = [] if manual else [database.prepare(STILL_TO_APPLY).bind(run_id)]
+            if unless_since:
+                guard = f"SELECT json_extract(CASE WHEN {NOT_APPLIED_SINCE} THEN '{{}}' ELSE '{{' END, '$')"
+                statements.append(database.prepare(guard).bind(company_id, unless_since))
             statements += await audit(request, "the answers", company_id, before, after, answer_subject(prompts, run["model_label"])) if after else []
             # The write holds the rule itself: it removes only the answers that this run replaces.
             removed = "DELETE FROM rubric_answer WHERE company_id = ? AND criterion_id IN (SELECT value FROM json_each(?))"
@@ -1099,18 +1132,20 @@ async def apply_scoring(
             statements += also() if also else []
             await database.batch(statements)
         except Exception as e:
-            if attempt + 1 < SCORE_TRIES:
+            # After any abort, read why. A skip or a lost race is never a failure, on the last try either.
+            try:
                 if not manual:
-                    try:
-                        applied, reason = await skip_reason(database, run_id)
-                    except Exception as inner:
-                        raise StepFailed("apply_run", inner) from e
+                    applied, reason = await skip_reason(database, run_id)
                     if applied or reason:
                         return scores_unchanged(criteria, rows, services, thresholds), services, reason or "APPLIED"
-                if await scores_moved(database, [company]):
-                    # Another writer was first: read again, and apply the run to what is stored now.
-                    logger.info(json.dumps({"event": "carmen_scores_again", "step": "apply_run", "company_id": company_id}))
-                    continue
+                if unless_since and await applied_since(database, company_id, unless_since):
+                    return scores_unchanged(criteria, rows, services, thresholds), services, "APPLIED"
+            except Exception as inner:
+                raise StepFailed("apply_run", inner) from e
+            if attempt + 1 < SCORE_TRIES and await scores_moved(database, [company]):
+                # Another writer was first: read again, and apply the run to what is stored now.
+                logger.info(json.dumps({"event": "carmen_scores_again", "step": "apply_run", "company_id": company_id}))
+                continue
             raise StepFailed("apply_run", e) from e
         return scores, services, None
     raise StepFailed("apply_run", RuntimeError("the scores kept changing"))  # not reached: the last try raises
