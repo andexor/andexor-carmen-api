@@ -2,7 +2,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins
 
-"""Unit tests for the scoring engine. Run with ./unit-test.sh."""
+"""Unit tests for the scoring engine. Run with ./test-unit.sh."""
 
 import json
 import pathlib

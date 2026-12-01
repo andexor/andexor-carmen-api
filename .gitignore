@@ -63,9 +63,6 @@ Thumbs.db
 python_modules/
 .venv-workers/
 
-# Test files
-test*.sh
-
 # Downloaded tools, never committed (the PlantUML jar from install-plantuml.sh)
 .tools/
 

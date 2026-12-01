@@ -4,7 +4,7 @@
 
 """Unit tests for the queue's run handler: what it reports when a failure cannot be recorded.
 Also for the record that a rescoring is waiting, for the start of a proposals job, and for the order in which an email is recorded and sent.
-Run with ./unit-test.sh."""
+Run with ./test-unit.sh."""
 
 import asyncio
 import json

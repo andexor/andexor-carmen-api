@@ -20,7 +20,7 @@ unset VIRTUAL_ENV
 cd "$(dirname "$0")"
 
 echo "Unit tests..."
-./unit-test.sh
+./test-unit.sh
 
 echo "Applying migrations to the preview database..."
 python3 tools/migrate.py prev

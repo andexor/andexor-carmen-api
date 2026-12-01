@@ -2,7 +2,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins
 
-"""Unit tests for the CSV import rules. Run with ./unit-test.sh."""
+"""Unit tests for the CSV import rules. Run with ./test-unit.sh."""
 
 import pathlib
 import sys

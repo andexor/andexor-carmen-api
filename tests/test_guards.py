@@ -6,6 +6,7 @@
 (specs/071-audit-quality-fixes/spec.md)."""
 
 import pathlib
+import re
 import sys
 import unittest
 
@@ -51,6 +52,21 @@ class Guards(unittest.TestCase):
             self.assertNotIn("int(settings", text, name)
             if name not in ("records.py", "pages.py"):  # the reader itself, and a Content-Length header
                 self.assertNotIn(".isdigit()", text, name)
+
+    def test_no_script_holds_a_secret(self):
+        # A secret is loaded from .env, which Git ignores. Every script on disk is read, so one that was
+        # never committed is caught too. A value given as ${NAME} or $(command) is not a secret.
+        secret = re.compile(r"""(?:TOKEN|SECRET|PASSWORD|API_KEY)\w*=["']?[A-Za-z0-9]|cf(?:at|ut|k|ast)_\w{20}|sk-ant-""")
+        for typed in ("CLOUDFLARE_API_TOKEN=abc123", 'ACCESS_CLIENT_SECRET="abc123"', "ACCESS_CLIENT_SECRET='abc123'"):
+            self.assertRegex(typed, secret)
+        for loaded in ('API_TOKEN="${OTHER}"', "API_TOKEN=$(cat file)", 'API_TOKEN=""', "API_TOKEN="):
+            self.assertNotRegex(loaded, secret)
+        scripts = [*ROOT.glob("*.sh"), *ROOT.glob("tools/*.sh")]
+        self.assertTrue(scripts)
+        found = [f"{path.name}:{number}" for path in scripts for number, line in enumerate(path.read_text().splitlines(), 1) if secret.search(line)]
+        self.assertEqual(found, [])  # names and line numbers only: the test never prints a secret
+        names = re.findall(r"^\s*(?:export\s+)?(CLOUDFLARE_\w+)=", (ROOT / ".env.example").read_text(), re.MULTILINE)
+        self.assertEqual(names, [])  # wrangler would read them from .env
 
     def test_a_deploy_by_hand_tests_the_preview_first(self):
         lines = (ROOT / "deploy-prod.sh").read_text().splitlines()
