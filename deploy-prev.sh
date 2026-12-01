@@ -253,10 +253,11 @@ fi
 echo "ok: two saves at the same moment left scores that follow from both answers"
 expect 200 '"fit_score":[0-9]' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${SECOND}\",\"value\":null}]}" "${BASE}/companies/${ID}/answers"
 expect 400 '"error":"BAD_REQUEST"' -X PUT "${JSON[@]}" -d "$(answer '"PERHAPS"')" "${BASE}/companies/${ID}/answers"
-expect 200 '"fit_score":null' -X PUT "${JSON[@]}" -d "$(answer null)" "${BASE}/companies/${ID}/answers"
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"prompt":"Smoke","config_json":"{not json"}' "${BASE}/rubric"
+# Run while this run's own company still has an answer: the check needs no data that an earlier run left.
 expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
 rescored
+expect 200 '"fit_score":null' -X PUT "${JSON[@]}" -d "$(answer null)" "${BASE}/companies/${ID}/answers"
 # A service id is in the form of a page name (specs/035-service-id-form/spec.md). A refusal adds nothing.
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"name":"Smoke","id":"smoke,test"}' "${BASE}/services"
 
