@@ -139,6 +139,8 @@ FRESH_OPTION = (
     "A testing option. A second start within the setting proposal.reuse_minutes of the last one is otherwise refused with 409 (the answer"
     " has started_at and finished_at). With true the job starts all the same, uses no earlier run again, and sends its email. It pays for"
     " new research and scoring and sends a real email, except for an agreement that carries pipeline_test. Default false."
+    " With or without it, a job never uses a comparison or any other run that was asked for: it uses again only a run that a proposals"
+    " job made."
 )
 
 
@@ -184,6 +186,7 @@ async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_r
         "ai_model_id": model["id"],
         "model_id_used": model["model_id"],
         "input_run_id": input_run_id,
+        "by_proposals": 1,  # the mark that lets a later job use this run again (recent_run)
     }
     await insert(env.DB, "ai_run", run).run()
     await process_run(env, run["id"], most_seconds)  # never raises: a failure is on the run
@@ -227,14 +230,16 @@ async def first_success(
 
 
 async def recent_run(database: Any, company_id: str, kind: str, models: list[Row], minutes: int, input_run_id: str | None = None) -> Row | None:
-    """The newest run of the company that one of the models finished in the last minutes, or None. A
+    """The newest run that a proposals job made for the company, with one of the models, and finished in
+    the last minutes, or None. Never a run that was asked for: that one may be a comparison
+    (specs/075-proposals-own-runs/spec.md). An empty requested_by does not tell them apart. A
     scoring run must have read the given research run. Such a run is used again and marked reused,
     so a job that is started twice, or delivered twice by the queue, pays once."""
     if minutes <= 0 or not models:
         return None
     # The ids are one JSON value: a statement takes at most 100 bound values, and the catalog has no limit.
     sql = (
-        f"{RUN_SELECT} WHERE r.company_id = ? AND r.kind = ? AND r.status = 'SUCCEEDED' AND r.ai_model_id IN (SELECT value FROM json_each(?))"
+        f"{RUN_SELECT} WHERE r.company_id = ? AND r.by_proposals = 1 AND r.kind = ? AND r.status = 'SUCCEEDED' AND r.ai_model_id IN (SELECT value FROM json_each(?))"
         " AND r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) AND (? IS NULL OR r.input_run_id = ?)"
         " ORDER BY r.finished_at DESC, r.id LIMIT 1"
     )

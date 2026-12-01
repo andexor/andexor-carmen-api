@@ -116,6 +116,7 @@ class AiRun(Row):
     created_at: str = Field(description="A time in UTC, ISO 8601")
     started_at: str | None = Field(description="A time in UTC, ISO 8601")
     finished_at: str | None = Field(description="A time in UTC, ISO 8601")
+    by_proposals: int = Field(description="0 or 1")
 
 
 class AiRunAnswer(Row):
