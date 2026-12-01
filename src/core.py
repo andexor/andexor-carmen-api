@@ -134,6 +134,33 @@ class IdentityBody(models.Row):
     machine: bool
 
 
+# What the query parameters that have no description of their own mean. A unit test fails for a parameter with
+# none (specs/073-no-approval/spec.md). A testing option gets its description on the parameter itself.
+PARAMETERS = {
+    "active": "Only the rows that are enabled (true) or disabled (false). Default: both.",
+    "agreement_id": "The id of an agreement: only what belongs to it, or what it is added to.",
+    "can_research": "Only the models that can research (true) or cannot (false). Default: both.",
+    "can_score": "Only the models that can score (true) or cannot (false). Default: both.",
+    "company_id": "Only the records of this company.",
+    "cursor": "Where the page starts: next_cursor of the page before. Default 0, the first page.",
+    "due_before": "Only the tasks due before this date, in ISO 8601 form.",
+    "engagement_model": "Only the agreements with this code of the SRT domain ENGAGEMENT_MODEL.",
+    "file_name": "The name the stored document gets.",
+    "kind": "Only the rows of this kind, a code of the record's SRT domain.",
+    "limit": "The most rows in one page, 1 to 200. Default 50.",
+    "owner_id": "Only the records that this user owns.",
+    "q": "Only the companies whose name or domain holds this text.",
+    "recommendation": "Only the companies with this code of the SRT domain RECOMMENDATION.",
+    "renewing_within_days": "Only the agreements whose renewal notice date comes within this many days.",
+    "run_ids": "The ids of the scoring runs to compare, separated by commas. Nothing is changed and nothing is paid.",
+    "sort": "The order of the list. Default: the company screen's order.",
+    "source": "Only the companies from this code of the SRT domain LEAD_SOURCE.",
+    "stage": "Only the records in this stage, a code of the record's SRT domain.",
+    "status": "Only the records with this code of the record's SRT domain.",
+    "type": "Only the agreements of this code of the SRT domain AGREEMENT_TYPE.",
+}
+
+
 def describe(schema: dict[str, Any], routes: list[Any]) -> None:
     """Make the generated specification say what the app does: the action each route needs, the
     errors it really answers, and that Cloudflare Access stands in front of all but the health check."""
@@ -150,6 +177,9 @@ def describe(schema: dict[str, Any], routes: list[Any]) -> None:
                 continue
             operation["tags"] = [route.path.removeprefix("/api/v1/").split("/")[0]]
             operation["x-carmen-action"] = needed
+            for parameter in operation.get("parameters", []):
+                if parameter["in"] == "query" and not parameter.get("description") and parameter["name"] in PARAMETERS:
+                    parameter["description"] = PARAMETERS[parameter["name"]]
             body: type[BaseModel] | None = getattr(route.endpoint, "body_model", None)
             if body is not None:
                 # The handler reads the body as a free object and checks it itself; the declared model says what it takes.
@@ -213,12 +243,20 @@ app = Api(
                 "**The preview works as production does:** research, scoring, and the proposals job use real models, which cost money, and every email is"
                 " real. A preview email comes from `Carmen PREV`, and its subject starts with `PREV: `. To pay nothing for a run, name the stub model"
                 " when you start it.\n\n"
-                "**Comparing models never changes a later proposal:** a proposals job uses again only runs that a proposals job made.\\n\\n"
-                "| To | Use | Cost and email |\n| --- | --- | --- |\n"
-                "| Run the proposals job again without waiting | `fresh=true` on the proposals call | New paid research and scoring, one real email |\n"
+                "**With no approval:** research with one model is accepted, scored, and applied to the company by itself. What you entered, changed, cleared,"
+                " or deleted stays, and each difference is recorded.\n\n"
+                "**Comparing models never changes a company, or a later proposal:** several models in one request apply nothing, and a proposals job"
+                " by itself uses again only runs that a proposals job made.\n\n"
+                "**The stub** is a free model with canned results. Its research is scored by the stub alone, and no real model is mixed with it.\n\n"
+                "| To | Use | Cost, email, and the company |\n| --- | --- | --- |\n"
+                "| Try one model and change nothing | `apply` false when you start it | The model's cost. No email. Nothing changes |\n"
+                "| Compare models | Name several research or scoring models in one start | Each model's cost. No email. Nothing changes |\n"
+                "| A/B test a proposal | `run_id` and `test=true` on the proposals call | Free. One real email marked `TEST:`. Nothing changes |\n"
+                "| Send a proposal from the result you chose | `run_id` on the proposals call | Free. One real email. The result is applied |\n"
+                "| Run the proposals job again without waiting | `fresh=true` on the proposals call | New paid research and scoring, one real email, applied |\n"
                 "| Send today's digest now | `digest_now=true` on the scheduler call | One real email, and whatever else the hourly run does |\n"
                 "| Run as the pipeline's smoke test does (preview only) | `pipeline_test` when an agreement is created, `pipeline=true` on the scheduler call"
-                " | No paid model and no email for the marked agreements |"
+                " | No paid model and no email for the marked agreements, whatever options a call gives |"
             ),
     dependencies=[Depends(authorize)],
     openapi_url=OPENAPI_PATH,
@@ -557,17 +595,44 @@ RUBRIC_ORDER = "ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c
 FACT_COLUMNS = "id, company_id, key, value, source, source_detail, notes, ai_run_id, observed_at, created_at"
 
 
-NEWEST_FACT = "observed_at DESC, created_at DESC, id"
+NEWEST_FACT = "julianday(observed_at) DESC, julianday(created_at) DESC, id"  # as moments: some are stored with milliseconds
 
 
-# The company's latest fact for each key.
-LATEST_FACTS = (
-    "SELECT key, value FROM (SELECT key, value, ROW_NUMBER() OVER (PARTITION BY key ORDER BY"
-    f" {NEWEST_FACT}) AS place FROM enrichment_fact WHERE company_id = ?) WHERE place = 1 ORDER BY key"
+# What only the uptime checker measures. A model's word for it is not used, and a person's does not outrank it.
+CHECKER_FACTS = frozenset({"uptime_percent"})
+_CHECKER_SQL = ", ".join(f"'{key}'" for key in sorted(CHECKER_FACTS))
+
+
+# Which fact of a key is current (specs/073-no-approval/spec.md). A person's fact comes before any other, however
+# new, and while a person's delete of the key is remembered no fact of another source is current. Every reader of
+# current facts uses both, in a statement that reads FROM enrichment_fact under that name.
+CURRENT_FACT_ORDER = f"(source = 'MANUAL' AND key NOT IN ({_CHECKER_SQL})) DESC, {NEWEST_FACT}"
+CURRENT_FACT_FILTER = (
+    f"(source = 'MANUAL' OR key IN ({_CHECKER_SQL}) OR NOT EXISTS (SELECT 1 FROM fact_cleared x"
+    " WHERE x.company_id = enrichment_fact.company_id AND x.key = enrichment_fact.key))"
 )
 
-# The latest fact for each key among those a person entered, or changed by hand.
-OWN_FACTS = LATEST_FACTS.replace("company_id = ?", "company_id = ? AND source = 'MANUAL'")
+
+def current_facts(columns: str, where: str = "company_id = ?") -> str:
+    """The current fact of each key among the rows that match, one row a key, in no order."""
+    return (
+        f"SELECT {columns} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY key ORDER BY {CURRENT_FACT_ORDER}) AS place"
+        f" FROM enrichment_fact WHERE {where} AND {CURRENT_FACT_FILTER}) WHERE place = 1"
+    )
+
+
+# The company's current fact for each key.
+LATEST_FACTS = current_facts("key, value") + " ORDER BY key"
+
+
+# The same among the facts that a person entered or changed.
+OWN_FACTS = current_facts("key, value", "company_id = ? AND source = 'MANUAL'") + " ORDER BY key"
+
+
+def move_score_mark(database: Any, company_id: str) -> Any:
+    """A statement that gives the company a new score mark, so that a writer of scores that read before
+    this batch fails and reads again. For a person's write of facts, which an apply must see."""
+    return database.prepare("UPDATE company SET score_token = ? WHERE id = ?").bind(str(uuid.uuid4()), company_id)
 
 def pipeline_allowed(env: Any) -> bool:
     """True where a call may say that it is the pipeline's own, which skips paid models and real email

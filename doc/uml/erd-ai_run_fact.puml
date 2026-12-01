@@ -21,6 +21,8 @@ entity ai_run_fact {
     source_url : TEXT
     notes : TEXT
   * decision : TEXT <<SRT PROPOSAL_STATUS>>
+    kept_reason : TEXT <<SRT KEPT_REASON>>
+    kept_value : TEXT
 }
 
 ai_run_fact }o--|| ai_run : ai_run_id

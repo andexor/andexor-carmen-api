@@ -306,7 +306,7 @@ class Routes(unittest.TestCase):
 
     def test_a_scheduler_run_with_no_database_fails_as_an_answer(self):
         answer = asyncio.run(scheduler.run_scheduler(SimpleNamespace(DB=None)))
-        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "digest": None, "failed": ["load_settings"]})
+        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "digest": None, "failed": ["load_settings"]})
 
     def test_only_health_is_public(self):
         routes = [r for r in core.app.routes if isinstance(r, APIRoute)]
@@ -969,17 +969,21 @@ class PipelineTest(unittest.TestCase):
         self.assertTrue(running)
         self.assertEqual([line for line in running if "scheduler/run?pipeline=true" not in line], [])
 
-    def test_every_switch_of_a_call_is_explained_in_the_api_document(self):
-        # A true-or-false query parameter changes what a call does, so it is never left as a bare name.
-        paths = api.app.openapi()["paths"]
+    def test_every_query_parameter_and_testing_field_is_explained_in_the_api_document(self):
+        document = api.app.openapi()
         bare = [
             f"{method} {path} {parameter['name']}"
-            for path, operations in paths.items()
+            for path, operations in document["paths"].items()
             for method, operation in operations.items()
             for parameter in operation.get("parameters", [])
-            if parameter["in"] == "query" and parameter["schema"].get("type") == "boolean" and not parameter.get("description")
+            if parameter["in"] == "query" and not parameter.get("description")
         ]
         self.assertEqual(bare, [])
+        schemas = document["components"]["schemas"]
+        for name in ("StartRunsBody", "ResearchAndScoreBody", "AnswerIn"):
+            self.assertEqual([field for field, own in schemas[name]["properties"].items() if not own.get("description")], [], name)
+        for option in ("`apply` false", "`test=true`", "`run_id`", "`fresh=true`", "`digest_now=true`", "`pipeline=true`"):
+            self.assertIn(option, document["info"]["description"], option)
         self.assertIn("Testing without surprises", api.app.openapi()["info"]["description"])
 
 

@@ -10,6 +10,8 @@
 # This script is the paid test: "run" calls the real provider and costs money. Run it when an
 # adapter, a prompt, or a model has changed, not on every pull request.
 #
+# A test run changes nothing on its company: it is started with apply false.
+#
 # Usage:
 #   ./ai-test.sh models                 List the models on the preview: id, provider, enabled, runnable.
 #   ./ai-test.sh enable <model id>      Enable a model on the preview.
@@ -88,7 +90,7 @@ case "${1:-}" in
         fi
         echo "The test company is ${COMPANY}. It stays on the preview."
 
-        IDS=$(call -X POST -d "{\"research_model_id\":\"${RESEARCHER}\",\"scoring_model_ids\":[\"${MODEL}\"]}" "${BASE}/companies/${COMPANY}/runs/research-and-score")
+        IDS=$(call -X POST -d "{\"research_model_id\":\"${RESEARCHER}\",\"scoring_model_ids\":[\"${MODEL}\"],\"apply\":false}" "${BASE}/companies/${COMPANY}/runs/research-and-score")
         RESEARCH=$(jq -r '.run_ids[0]' <<< "${IDS}")
         SCORING=$(jq -r '.run_ids[1]' <<< "${IDS}")
         echo "Research run ${RESEARCH}, then scoring run ${SCORING}. Waiting (up to 10 minutes)..."

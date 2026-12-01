@@ -107,7 +107,7 @@ class ModelCatalog(unittest.TestCase):
             ("can_research", [sonnet, gpt, glm, llama, haiku, deepseek]),
             ("can_score", ["jev-1.14.0", sonnet, gpt, glm, haiku, deepseek]),  # Jev before the default, which also researches
         ):
-            found = asyncio.run(proposals.proposal_models(database, model_uuid("01"), capability))
+            found = asyncio.run(runs.scoring_order(database, model_uuid("01"), capability))
             self.assertEqual([model["model_id"] for model in found], expected, capability)
         self.assertEqual(self.rows(database, "SELECT * FROM setting WHERE key = 'proposal.max_tries'"), [])
 
@@ -122,12 +122,12 @@ class ModelCatalog(unittest.TestCase):
             ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.14.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
         )
         for row in rows:
-            self.assertIsNone(proposals.ai.model_problem(row), row["model_id"])
+            self.assertIsNone(api.ai.model_problem(row), row["model_id"])
             if row["provider"] != "STUB":
                 self.assertIsNotNone(row["input_usd_per_mtok"], row["model_id"])
                 self.assertIsNotNone(row["output_usd_per_mtok"], row["model_id"])
         self.assertEqual([row["model_id"] for row in rows if row["can_research"] and not row["can_score"]], ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"])
-        self.assertEqual(set(proposals.ai.WORKERS_AI_CONTEXT), {row["model_id"] for row in rows if row["provider"] == "WORKERS_AI"})
+        self.assertEqual(set(api.ai.WORKERS_AI_CONTEXT), {row["model_id"] for row in rows if row["provider"] == "WORKERS_AI"})
 
     def test_the_list_prices_are_plain_dollars_for_one_million_tokens(self):
         prices = {row["label"]: (row["input_usd_per_mtok"], row["output_usd_per_mtok"]) for row in self.rows(Database(), "SELECT * FROM ai_model WHERE provider != 'STUB'")}
@@ -737,7 +737,7 @@ class Handlers(unittest.TestCase):
         self.assertEqual({row["criterion_id"]: row["value"] for row in shown["answers"]}, {asked[0]: "YES", asked[1]: None})
         left = next(row for row in shown["answers"] if row["value"] is None)
         self.assertEqual(left["rationale"], "weak No research report was scored, only the company's own facts.")
-        self.assertEqual([left[column] for column in runs.DETAIL_COLUMNS], [None, None, "WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
+        self.assertEqual([left[column] for column in runs.DETAIL_COLUMNS], [None, None, None, None, "WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
         self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [0, 0, 0, 1, 1, 0])
         status, compared = self.call(runs.compare_runs, company_id="c1", run_ids="r1")
         own = {row["criterion_id"]: row["runs"]["r1"] for row in compared["items"]}
@@ -820,14 +820,14 @@ class Handlers(unittest.TestCase):
         env = type("Env", (), {"DB": self.database})()
         settings = {"proposal.reuse_minutes": "60"}
 
-        problem, first = asyncio.run(proposals.fresh_scores(env, "a1", "c1", settings, stub=True))
+        problem, first, _ = asyncio.run(proposals.fresh_scores(env, "a1", "c1", settings, stub=True))
         self.assertIsNone(problem)
         made = {run["id"] for run in first}
         self.assertEqual(made & {"asked-r", "asked-s"}, set())
         self.assertEqual([(run["kind"], run["by_proposals"], run.get("reused")) for run in first], [("RESEARCH", 1, None), ("SCORING", 1, None)])
         self.assertEqual(self.get("SELECT applied_at FROM ai_run WHERE id = 'asked-s'"), [None])
         # A second delivery uses the job's own runs, and pays for none.
-        _, second = asyncio.run(proposals.fresh_scores(env, "a1", "c1", settings, stub=True))
+        _, second, _ = asyncio.run(proposals.fresh_scores(env, "a1", "c1", settings, stub=True))
         self.assertEqual(({run["id"] for run in second}, [run["reused"] for run in second]), (made, [True, True]))
 
     def test_what_carmen_knows_names_the_research_and_a_tied_fact(self):
@@ -855,8 +855,10 @@ class Handlers(unittest.TestCase):
             self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
         self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
         left = self.database.link.execute("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = 'c1'").fetchall()
-        # Replaced where the run has an answer. Where it has none, a person's and an earlier run's both stay.
-        self.assertEqual({row[0]: (row[1], row[2]) for row in left}, {one: ("NO", "MANUAL"), two: ("YES", "AI"), three: ("YES", "AI")})
+        # What a person set stays, also where the run answers otherwise, and the run says so. An earlier run's stays too.
+        self.assertEqual({row[0]: (row[1], row[2]) for row in left}, {one: ("NO", "MANUAL"), two: ("NO", "MANUAL"), three: ("YES", "AI")})
+        kept = self.database.link.execute("SELECT criterion_id, kept_reason, kept_value FROM ai_run_answer WHERE ai_run_id = 'r1'").fetchall()
+        self.assertEqual([tuple(row) for row in kept], [(two, "ENTERED", "NO")])
         self.assertEqual(self.call(api.model_stats)[0], 200)
 
     def test_only_a_model_of_the_adapter_that_searches_directly_has_web_search(self):

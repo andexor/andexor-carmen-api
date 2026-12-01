@@ -970,6 +970,7 @@ def compare(criteria: list[Row], in_effect: dict[str, Row], runs: dict[str, dict
                 "prompt": criterion["prompt"],
                 "answer_type": criterion["answer_type"],
                 "in_effect": effect["value"] if effect else None,
+                "in_effect_source": effect.get("source") if effect else None,
                 "runs": given,
                 "disagreement": len(values) > 1,
             }

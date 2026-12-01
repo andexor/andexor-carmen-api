@@ -63,6 +63,8 @@ class Agreement(Row):
     proposals_started_at: str | None = Field(description="A time in UTC, ISO 8601")
     renewal_day: int | None
     pipeline_test: int = Field(description="0 or 1")
+    proposals_chosen: str | None
+    proposals_chosen_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
 class AgreementService(Row):
@@ -117,6 +119,10 @@ class AiRun(Row):
     started_at: str | None = Field(description="A time in UTC, ISO 8601")
     finished_at: str | None = Field(description="A time in UTC, ISO 8601")
     by_proposals: int = Field(description="0 or 1")
+    auto_apply: int = Field(description="0 or 1")
+    applied_manually: int = Field(description="0 or 1")
+    applied_by: str | None
+    apply_skipped: str | None = Field(description="A code of the SRT domain APPLY_SKIP")
 
 
 class AiRunAnswer(Row):
@@ -133,6 +139,8 @@ class AiRunAnswer(Row):
     evidence_needed: float | None
     question: str | None
     research_value: str | None
+    kept_reason: str | None = Field(description="A code of the SRT domain KEPT_REASON")
+    kept_value: str | None
 
 
 class AiRunFact(Row):
@@ -144,6 +152,8 @@ class AiRunFact(Row):
     source_url: str | None
     notes: str | None
     decision: str = Field(description="A code of the SRT domain PROPOSAL_STATUS")
+    kept_reason: str | None = Field(description="A code of the SRT domain KEPT_REASON")
+    kept_value: str | None
 
 
 class AiRunService(Row):
@@ -309,6 +319,15 @@ class EnrichmentKey(Row):
     sort_order: int
 
 
+class FactCleared(Row):
+    """One row of the table fact_cleared."""
+
+    company_id: str
+    key: str
+    cleared_by: str | None
+    cleared_at: str = Field(description="A time in UTC, ISO 8601")
+
+
 class ImportBatch(Row):
     """One row of the table import_batch."""
 
@@ -353,6 +372,15 @@ class RubricAnswer(Row):
     ai_run_id: str | None
     answered_by: str | None
     answered_at: str = Field(description="A time in UTC, ISO 8601")
+
+
+class RubricCleared(Row):
+    """One row of the table rubric_cleared."""
+
+    company_id: str
+    criterion_id: str
+    cleared_by: str | None
+    cleared_at: str = Field(description="A time in UTC, ISO 8601")
 
 
 class RubricCriterion(Row):

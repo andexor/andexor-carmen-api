@@ -328,8 +328,8 @@ class Scores:
     def rows(self, sql: str) -> list[dict[str, Any]]:
         if sql.startswith("SELECT * FROM rubric_criterion"):
             return [QUESTION]
-        if sql.startswith("SELECT criterion_id, value FROM rubric_answer"):
-            return [{"criterion_id": "q1", "value": self.stored}] if self.stored else []
+        if sql.startswith("SELECT criterion_id, value, source FROM rubric_answer"):
+            return [{"criterion_id": "q1", "value": self.stored, "source": "AI"}] if self.stored else []
         if sql.startswith(scores.SCORED_COMPANY) and self.company:
             return [
                 {"id": f"c{number}", "fit_score": None, "need_score": None, "recommendation": None, "score_token": self.token}

@@ -104,6 +104,8 @@ class Answer(models.RubricCriterion):
     ai_run_id: str | None
     answered_by: str | None
     answered_at: str | None
+    cleared_by: str | None = Field(description="The person who cleared the question, which automation then does not fill")
+    cleared_at: str | None
 
 
 class FactKey(Row):
@@ -165,6 +167,8 @@ class RunAnswer(Row):
     rationale: str | None
     basis: str | None = Field(None, description="A code of the SRT domain ANSWER_BASIS, for an answer")
     research_value: str | None = Field(None, description="What the scored research said, when a fact that a person entered answered instead and the two differ")
+    kept_reason: str | None = Field(None, description="A code of the SRT domain KEPT_REASON, when applying the run kept what a person decided and the run's answer differs from it")
+    kept_value: str | None = Field(None, description="What was kept in place of the run's answer")
     reason: str | None = Field(None, description="A code of the SRT domain UNKNOWN_REASON, for a question left unknown")
     leaning: str | None = None
     leaning_probability: float | None = None
@@ -193,6 +197,8 @@ class CompareAnswer(Row):
     rationale: str | None
     basis: str | None = Field(None, description="A code of the SRT domain ANSWER_BASIS, for an answer")
     research_value: str | None = Field(None, description="What the scored research said, when a fact that a person entered answered instead and the two differ")
+    kept_reason: str | None = Field(None, description="A code of the SRT domain KEPT_REASON, when applying the run kept what a person decided and the run's answer differs from it")
+    kept_value: str | None = Field(None, description="What was kept in place of the run's answer")
     reason: str | None = Field(None, description="A code of the SRT domain UNKNOWN_REASON, for a question left unknown")
     leaning: str | None = None
     leaning_probability: float | None = None
@@ -208,6 +214,7 @@ class CompareItem(Row):
     prompt: str
     answer_type: str
     in_effect: str | None
+    in_effect_source: str | None = Field(None, description="Who gave the answer in effect: a code of the SRT domain ANSWER_SOURCE")
     runs: dict[str, CompareAnswer | None]
     disagreement: bool
 
@@ -360,6 +367,7 @@ class SchedulerRun(Row):
     runs_stopped: int
     imports_stopped: int
     alerts: int
+    applied: int  # scoring results that a cut-off delivery had left unapplied, and this run applied
     digest: str | None
     failed: list[str]
 
@@ -383,8 +391,19 @@ class FactsBody(FactIn):
 
 
 class AnswerIn(BaseModel):
-    criterion_id: str
-    value: str | int | float | None = None
+    criterion_id: str = Field(description="The rubric question")
+    value: str | int | float | None = Field(
+        None, description="The answer, which is then yours: no run replaces it. Null or empty removes an existing answer and keeps the question empty; for a question with no answer it does nothing"
+    )
+    clear: bool | None = Field(None, description="True keeps an unanswered question empty, so that no run fills it. Default false. Not with a value or automatic")
+    automatic: bool | None = Field(
+        None,
+        description="True hands the question back to automation: what you set or cleared is removed, and the answer of the newest applied run takes its place. Default false. Not with a value or clear. It pays nothing",
+    )
+
+
+class FactKeyBody(BaseModel):
+    key: str = Field(description="The fact key to hand back to automation")
 
 
 class AnswersBody(BaseModel):
@@ -416,15 +435,25 @@ class RenewalBody(BaseModel):
     end_date: str = Field(description="The agreement's end date as the caller saw it. A date, ISO 8601")
 
 
+APPLY_OPTION = (
+    "Default true: with one model of each part, the research facts are accepted and the scores applied to the company with no approval. With false, nothing is"
+    " changed on the company: use it to try a model. Several models are always a comparison, which changes nothing. It does not change the cost"
+)
+
+
 class StartRunsBody(BaseModel):
-    kind: str | None = None
-    ai_model_ids: list[str] | None = None
-    input_run_id: str | None = None
+    kind: str | None = Field(None, description="RESEARCH or SCORING. Each research run is scored by itself")
+    ai_model_ids: list[str] | None = Field(
+        None, description="The models. Real models cost money. The stub costs nothing, and its research is scored by the stub alone: a real model may not score it"
+    )
+    input_run_id: str | None = Field(None, description="For SCORING: the research run to score. Without it, the company's current facts are scored")
+    apply: bool | None = Field(None, description=APPLY_OPTION)
 
 
 class ResearchAndScoreBody(BaseModel):
-    research_model_id: str | None = None
-    scoring_model_ids: list[str] | None = None
+    research_model_id: str | None = Field(None, description="The research model. A real model costs money. The stub costs nothing and is never mixed with a real model")
+    scoring_model_ids: list[str] | None = Field(None, description="The scoring models. One is applied; several are a comparison, which changes nothing")
+    apply: bool | None = Field(None, description=APPLY_OPTION)
 
 
 class Decision(BaseModel):
