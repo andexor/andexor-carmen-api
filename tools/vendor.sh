@@ -11,9 +11,13 @@
 set -Eeuo pipefail
 trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 unset VIRTUAL_ENV
+# This script installs packages and needs no Cloudflare access, so a token it was given is dropped.
+unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 
 cd "$(dirname "$0")/.."
 
+# The export names every group only as preferred versions: pywrangler rewrites the file with what the
+# Worker needs, and no build or test tool is deployed.
 rm -f pylock.toml
 uv export --locked --all-groups --no-emit-project --quiet --format pylock.toml -o pylock.toml > /dev/null
 uv run pywrangler sync --force

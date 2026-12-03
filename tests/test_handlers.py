@@ -1146,6 +1146,36 @@ class Patterns(Harness):
         self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.auto'"), ["OFF"])
         self.assertEqual(self.get("SELECT done_at IS NOT NULL FROM job_claim"), [1])
 
+    def test_a_recompute_a_person_asks_for_runs_also_after_a_cut_off_job(self):
+        self.put("UPDATE setting SET value = '2026-12-01T00:00:00Z x' WHERE key = 'rescore.requested'")
+        self.put("UPDATE setting SET value = 'OFF' WHERE key = 'rescore.auto'")
+        asyncio.run(core.claim_job(self.database, scores.RESCORE_CLAIM, "dead", 20))
+        self.put("UPDATE job_claim SET claimed_at = '2026-01-01T00:00:00.000Z', asked = 1")
+        with unittest.mock.patch.object(scores.logger, "disabled", True):
+            self.assertIsNotNone(asyncio.run(scores.rescore_job(self.env(), "queue", True)))
+        self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.requested'"), [""])
+        self.assertEqual(self.get("SELECT asked FROM job_claim"), [0])
+
+    def test_a_recompute_asked_for_while_a_job_fails_is_queued_again(self):
+        self.put("UPDATE setting SET value = '2026-12-01T00:00:00Z x' WHERE key = 'rescore.requested'")
+        sent: list[Any] = []
+        env = self.env(sent)
+
+        async def fails(request: Any) -> int:
+            await core.claim_job(self.database, scores.RESCORE_CLAIM, "person", 20, ask=True)
+            raise RuntimeError("the database is away")
+
+        with unittest.mock.patch.object(scores, "rescore_all", fails), unittest.mock.patch.object(scores.logger, "disabled", True), unittest.mock.patch.object(outbox.logger, "disabled", True):
+            self.assertIsNone(asyncio.run(scores.rescore_job(env, "queue")))
+        self.assertEqual(sent, [{"rescore": True, "force": True}])
+        self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.failures'"), ["1"])  # the failure stays counted
+
+    def test_an_edit_that_comes_to_nothing_leaves_no_entry(self):
+        self.put("INSERT INTO agreement (id, company_id, type, status, terminated_at, owner_id) VALUES ('a1', 'c1', 'SOW', 'TERMINATED', '2026-11-01T00:00:00Z', 'u1')")
+        self.assertEqual(self.call(api.update_agreement, "u1", agreement_id="a1", body={"terminated_at": None})[0], 200)
+        self.assertEqual(self.entries(), [])
+        self.assertEqual(asyncio.run(core.audit(core.job_request(self.env(), "test"), "the agreement", "c1", {}, {})), [])
+
     def test_a_chosen_run_that_another_result_keeps_out_says_so(self):
         self.pipeline_agreement()
         model = self.get("SELECT id FROM ai_model WHERE provider = 'STUB'")[0]

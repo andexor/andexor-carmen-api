@@ -2040,6 +2040,8 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
             changed["terminated_at"] = None
         if "terminated_at" in changed and changed["terminated_at"] == current["terminated_at"]:
             del changed["terminated_at"]
+        if not changed and services is None:
+            return JSONResponse(current)
     if problem := renewal_problem({**current, **changed}):
         return failed(request, "check_renewal_policy", BadBody(problem))
     try:

@@ -21,7 +21,7 @@ Author: Ed Jenkins
 - **FR-001**: A proposals job claims its start in `job_claim` before it does anything. While one delivery holds a start, another does nothing. A repeated delivery of the same start takes it over, and so does any job after 16 minutes. A fresh or a chosen start is carried out once.
 - **FR-002**: The record of a proposals email holds its start (`notification.start_at`), and a start records one email of its kind. A run made by a job holds its start (`ai_run.proposals_start`), and a fresh job uses only the runs of its own start. Nothing decides from a time alone whose email or run it is.
 - **FR-003**: One rescore job works at a time. A forced job that finds it working marks the claim, and the working job queues the work again when a newer request waits. A claim that no job finished within 20 minutes counts as a failed rescoring (spec 054: no retry).
-- **FR-004**: A second message for a run that is being worked on does nothing. Only a repeated delivery of a message ends the run as interrupted.
+- **FR-003a**: A recompute that a person asks for is carried out. It marks a working job's claim in the claim's own transaction, and that job queues it also when it fails. It runs after a cut-off job is recorded as failed. A repeated delivery of its message is no new request.\n- **FR-004**: A second message for a run that is being worked on does nothing. Only a repeated delivery of a message ends the run as interrupted.
 - **FR-005**: A chosen proposals email says so when another result was applied instead of the chosen one.
 
 ### A delete holds all that it records
@@ -41,7 +41,7 @@ Author: Ed Jenkins
 - **FR-012**: A terminated agreement always has `terminated_at`, on create and on edit.
 - **FR-013**: An agreement is never its own ancestor; the database holds this.
 - **FR-014**: A model has only the capabilities its adapter has.
-- **FR-015**: The API document names 409 for every write and 413 for an upload.
+- **FR-014a**: Migration 0050 clears a capability that a stored model's adapter does not have.\n- **FR-014b**: An edit whose changes come to nothing writes no log line and no timeline entry.\n- **FR-015**: The API document names 409 for every write and 413 for an upload.
 
 ### The runtime's limits
 
@@ -51,7 +51,7 @@ Author: Ed Jenkins
 ### What reaches production is what was tested
 
 - **FR-018**: Before every deploy `tools/vendor.sh` makes pywrangler's lock file from `uv.lock` and fails when a version differs. The pipeline installs with `uv sync --locked`.
-- **FR-019**: A deploy by hand checks again, after the preview's smoke test, that it holds the current `main` with no local changes. Neither pipeline job loses a waiting run to a newer one. The Cloudflare token is given only to the steps that use it.
+- **FR-019**: A deploy by hand checks again, after the preview's smoke test, that it holds the current `main` with no local changes. Neither pipeline job loses a waiting run to a newer one. The Cloudflare token is given only to the steps that deploy, and the scripts that install packages drop it.
 - **FR-020**: A smoke test failure is always written to stderr, a wait for a run ends with a check of its status, and a scheduler call is checked for failed steps. A smoke test that stops halfway switches the stub model off. A local database that could not be built is removed. A smoke test call whose TLS handshake fails is made again, up to 3 times; no other failure is.
 - **FR-021**: The handler tests run on the schema with its triggers.
 

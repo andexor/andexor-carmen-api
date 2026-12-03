@@ -17,7 +17,8 @@ on:
 permissions:
   contents: read
 
-# The Cloudflare token is given only to the steps that use it, never to the ones that install packages.
+# The Cloudflare token is given only to the steps that deploy. test-unit.sh and tools/vendor.sh, which
+# install packages, drop it also when such a step calls them.
 jobs:
   preview:
     name: Preview and smoke test

@@ -158,6 +158,10 @@ class AuditSix(unittest.TestCase):
         self.assertEqual(check_locks.differences({"a": "2"}, {"a": "1"}), ["a: deployed 1, tested 2"])
         self.assertTrue(check_locks.differences({"a": "2"}, {}))
 
+    def test_what_installs_packages_drops_the_cloudflare_token(self):
+        for name in ("test-unit.sh", "vendor.sh"):
+            self.assertIn("\nunset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID\n", SCRIPTS[name], name)
+
     def test_every_path_to_production_has_the_same_guards(self):
         self.assertEqual(WORKFLOW.count("queue: max"), WORKFLOW.count("cancel-in-progress:"))
         self.assertNotIn("CLOUDFLARE_API_TOKEN", WORKFLOW.split("\njobs:\n")[0])

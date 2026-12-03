@@ -455,19 +455,24 @@ CLAIM_FREE = (
 )
 
 
-async def claim_job(database: Any, key: str, holder: str, minutes: int, once: bool = False, redelivered: bool = False) -> tuple[str, str]:
+async def claim_job(
+    database: Any, key: str, holder: str, minutes: int, once: bool = False, redelivered: bool = False, ask: bool = False
+) -> tuple[str, str]:
     """Claim a piece of queued work. Returns (outcome, mine): OURS, CUT_OFF (taken from a holder that
     never finished), BUSY (another holds it), or DONE (once: this start was carried out already).
-    mine is the claim's own moment, which finish_job needs."""
+    mine is the claim's own moment, which finish_job needs. With ask, a claim that another holds is
+    marked in the same transaction, so a holder that finishes at that moment still sees it."""
     mine = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     sql = (
         "INSERT INTO job_claim (key, holder, claimed_at) VALUES (?1, ?2, ?3) ON CONFLICT (key) DO UPDATE SET"
-        f" holder = ?2, claimed_at = ?3, done_at = NULL WHERE {CLAIM_FREE} RETURNING key"
+        f" holder = ?2, claimed_at = ?3, done_at = NULL, asked = 0 WHERE {CLAIM_FREE} RETURNING key"
     )
-    held, taken = await database.batch(
+    mark = "UPDATE job_claim SET asked = 1 WHERE key = ?1 AND ?3 = 1 AND done_at IS NULL AND holder <> ?2"
+    held, taken, _ = await database.batch(
         [
             database.prepare("SELECT holder, done_at FROM job_claim WHERE key = ?").bind(key),
             database.prepare(sql).bind(key, holder, mine, int(once), int(redelivered), f"-{minutes} minutes"),
+            database.prepare(mark).bind(key, holder, int(ask)),
         ]
     )
     before: Row | None = held["results"][0] if held["results"] else None
@@ -793,6 +798,9 @@ async def audit(
     only record of such a change.
     """
     body = describe_change(what, before, after, await link_names(request, before, after), subject)
+    if after is not None and not body:
+        # The changes came to nothing: no line, no entry (specs/078-audit6-patterns/spec.md). The guard stays.
+        return [edit_guard(db(request), guard[0], guard[1], before, after)] if guard and after else []
     old = before if after is None else {column: before.get(column) for column in after}
     log_change(request, body, company_id, {"before": old, "after": after})
     # A delete holds everything its entry says the record held, the owner and status it was allowed by

@@ -202,16 +202,16 @@ def rescore_due(settings: dict[str, str]) -> bool:
     return bool(settings.get(RESCORE)) and settings.get(RESCORE_AUTO) != "OFF" and not stopped
 
 
-async def process_rescore(env: Any, force: bool = False) -> None:
+async def process_rescore(env: Any, force: bool = False, redelivered: bool = False) -> None:
     """The queued rescoring, run by the queue handler. It never raises."""
-    await rescore_job(env, "queue", force)
+    await rescore_job(env, "queue", force, redelivered)
 
 
 RESCORE_CLAIM = "rescore"
 RESCORE_MINUTES = 20  # longer than a queue delivery may run
 
 
-async def rescore_job(env: Any, job: str, force: bool = False) -> int | None:
+async def rescore_job(env: Any, job: str, force: bool = False, redelivered: bool = False) -> int | None:
     """One attempt at the waiting rescoring, on the queue. It never raises. job names who runs it, for
     the log and the email; the scheduler never calls this, it only puts the job on the queue.
 
@@ -230,15 +230,16 @@ async def rescore_job(env: Any, job: str, force: bool = False) -> int | None:
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_error", "step": "read_rescore_settings", "error": type(e).__name__, "description": str(e)}))
         return None
-    if not settings.get(RESCORE) or (not force and settings.get(RESCORE_AUTO) == "OFF") or failures >= limit:
+    # A person's own message, not the queue's repeat of one whose job was cut off: that would be a retry.
+    asks = force and not redelivered
+    if not settings.get(RESCORE) or (not force and settings.get(RESCORE_AUTO) == "OFF") or (failures >= limit and not asks):
         return 0
     # One rescore job at a time: two would refuse each other's writes until one gave up and switched
     # rescoring OFF (specs/078-audit6-patterns/spec.md).
     try:
-        outcome, mine = await claim_job(database, RESCORE_CLAIM, str(uuid.uuid4()), RESCORE_MINUTES)
+        # When another job holds the claim, a person's request is marked on it, and that job queues the work.
+        outcome, mine = await claim_job(database, RESCORE_CLAIM, str(uuid.uuid4()), RESCORE_MINUTES, ask=asks)
         if outcome == "BUSY":
-            if force:  # the job that holds the claim queues this one's work when it is done
-                await database.prepare("UPDATE job_claim SET asked = 1 WHERE key = ?").bind(RESCORE_CLAIM).run()
             logger.info(json.dumps({"event": "carmen_rescore_busy", "job": job}))
             return 0
     except Exception as e:
@@ -248,20 +249,21 @@ async def rescore_job(env: Any, job: str, force: bool = False) -> int | None:
     if outcome == "CUT_OFF":
         # The platform ended the last job before it could record anything. That is a failure: with no
         # record of it, the scheduler would start the same work again every hour.
-        await rescore_failed(env, job, RuntimeError("the earlier rescore job was cut off before it finished"), settings, failures + 1, limit)
-    else:
+        failures += 1
+        await rescore_failed(env, job, RuntimeError("the earlier rescore job was cut off before it finished"), settings, failures, limit)
+    if outcome != "CUT_OFF" or asks:  # a person who asks now is not answered with the earlier job's failure
         try:
             count = await rescore_all(job_request(env, job))
         except Exception as e:
             await rescore_failed(env, job, e, settings, failures + 1, limit)
     try:
         asked = await finish_job(database, RESCORE_CLAIM, mine)
-        if count is not None:
-            # A change that came while this job worked left its own request.
+        # A change that came while this job worked left its own request. A person who asked meanwhile
+        # gets an attempt of their own, also when this job failed.
+        if asked or (count is not None and settings.get(RESCORE_AUTO) != "OFF"):
             left = await database.prepare("SELECT value FROM setting WHERE key = ?").bind(RESCORE).first()
-            if left and left["value"] and left["value"] != settings[RESCORE]:
-                if asked or settings.get(RESCORE_AUTO) != "OFF":
-                    await queue_rescore(env, asked)
+            if left and left["value"] and (left["value"] != settings[RESCORE] or (asked and count is None)):
+                await queue_rescore(env, asked)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_error", "step": "finish_rescore", "error": type(e).__name__, "description": str(e)}))
     if count is None:
