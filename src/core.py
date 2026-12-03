@@ -219,10 +219,30 @@ async def openapi_document(request: Request) -> JSONResponse:
     return JSONResponse(request.app.openapi())
 
 
+# The Swagger UI's files, at one version, each with the checksum a browser holds it to: a file that was
+# changed at the other end does not run on this origin (specs/082-docs-integrity/spec.md). A new version
+# needs new checksums: openssl dgst -sha384 -binary FILE | openssl base64 -A
+SWAGGER = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0"
+SWAGGER_FILES = {
+    f"{SWAGGER}/swagger-ui-bundle.js": "sha384-fUpRgC19yPykTqzdrUbdAg8NTiu16NEKf9U12J+IJWCg8/1mEI8f2+PEIz60Wyd+",
+    f"{SWAGGER}/swagger-ui.css": "sha384-z/AtSaOHGn5MJ5auAHXUypohywlIWLBZo1jeGmhdpVIbCnFhxAH92cwdV41oyINc",
+}
+
+
 @action(READ)
 async def swagger_ui(request: Request) -> HTMLResponse:
-    # No favicon is fetched from another site.
-    return get_swagger_ui_html(openapi_url=request.app.openapi_url, title=f"{request.app.title}: Swagger UI", swagger_favicon_url="data:,")
+    script, style = SWAGGER_FILES
+    page = get_swagger_ui_html(
+        openapi_url=request.app.openapi_url,
+        title=f"{request.app.title}: Swagger UI",
+        swagger_js_url=script,
+        swagger_css_url=style,
+        swagger_favicon_url="data:,",  # no favicon is fetched from another site
+    )
+    html = bytes(page.body).decode()
+    for address, checksum in SWAGGER_FILES.items():
+        html = html.replace(f'"{address}"', f'"{address}" integrity="{checksum}" crossorigin="anonymous"')
+    return HTMLResponse(html)
 
 
 class Api(FastAPI):

@@ -7,6 +7,7 @@
 import asyncio
 import json
 import pathlib
+import re
 import sys
 import tomllib
 import unittest
@@ -196,6 +197,15 @@ class Specification(unittest.TestCase):
         status, body = get(core.DOCS_PATH, signed_in(READER))
         self.assertEqual(status, 200)
         self.assertIn(f"url: '{core.OPENAPI_PATH}'".encode(), body)
+
+    def test_every_file_the_page_loads_from_elsewhere_has_a_version_and_a_checksum(self):
+        page = get(core.DOCS_PATH, signed_in(READER))[1].decode()
+        loaded = re.findall(r"<(?:script|link)\b[^>]*?(?:src|href)=\"(https?:[^\"]+)\"([^>]*)>", page)
+        self.assertEqual(len(loaded), page.count('="http'))  # nothing else names another site
+        self.assertEqual(len(loaded), 2)
+        for address, rest in loaded:
+            self.assertRegex(address, r"@\d+\.\d+\.\d+/", address)
+            self.assertRegex(rest, r'integrity="sha384-[A-Za-z0-9+/]{64}" crossorigin="anonymous"', address)
 
 
 if __name__ == "__main__":
