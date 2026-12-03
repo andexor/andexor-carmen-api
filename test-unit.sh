@@ -13,7 +13,8 @@
 # The type check is Pyright in strict mode (pyrightconfig.json), the checker behind Pylance, so the
 # command line and the editor agree. The version is pinned; raise it on purpose.
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 # A terminal may point VIRTUAL_ENV at another environment (an editor does that with .venv-workers).
 # uv uses this project's .venv either way and only warns, so the variable is cleared to keep the output quiet.
 unset VIRTUAL_ENV

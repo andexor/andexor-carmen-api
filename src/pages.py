@@ -16,6 +16,7 @@ import time
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urldefrag, urljoin, urlsplit
+from records import has_scheme
 
 from access import js_module
 
@@ -97,7 +98,7 @@ def site_url(website: object) -> str | None:
     text = str(website or "").strip()
     if not text:
         return None
-    url = text if "://" in text else f"https://{text}"
+    url = text if has_scheme(text) else f"https://{text}"
     try:
         parts = urlsplit(url)
         if not _plain(url):

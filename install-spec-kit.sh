@@ -5,6 +5,9 @@
 # NOTE: If you have not done so already, run install-uv.sh first.
 
 # Install Spec Kit.
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
+
 uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.4.5
 
 # Upgrade Spec Kit.
@@ -16,8 +19,6 @@ uv tool upgrade specify-cli
 specify init --here --force --non-interactive --script sh --integration claude
 
 # Add .claude to .gitignore
-cat >> .gitignore <<EOF
-
-# Claude
-.claude/
-EOF
+if ! grep -qxF '.claude/' .gitignore; then
+    printf '\n# Claude\n.claude/\n' >> .gitignore
+fi

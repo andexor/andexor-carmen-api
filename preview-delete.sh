@@ -27,15 +27,16 @@
 # Do not run this script unless you are sure you really need it.
 # Since this has already been run once,
 # it remains here for reference only.
-# Remove this exit to run it.
+# Remove these two lines to run it.
+echo "This script is disabled, so nothing was done. Read its header."
 exit 0
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 # A terminal may point VIRTUAL_ENV at another environment (an editor does that with .venv-workers).
 # uv uses this project's .venv either way and only warns, so the variable is cleared to keep the output quiet.
 unset VIRTUAL_ENV
 # Say where and why the script stops: under pipefail a command that fails inside a pipe ends it with no word.
-trap 'echo "FAILED at line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
 cd "$(dirname "$0")"
 

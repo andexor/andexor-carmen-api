@@ -66,6 +66,7 @@ company }o--o| app_user
 company }o--o| import_batch
 company_service }o--|| service
 company_service }o--|| company
+contact }o--o| import_batch
 contact }o--|| company
 deal }o--o| app_user
 deal }o--o| contact

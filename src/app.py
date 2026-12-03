@@ -48,6 +48,7 @@ import scheduler
 import uptime
 from contract import Items, Page, takes
 from core import (
+    Cursor,
     FACT_COLUMNS,
     MOVED,
     CHECKER_FACTS,
@@ -90,6 +91,7 @@ from core import (
     unknown_code,
     update,
     utc_now,
+    failed_delete,
 )
 from proposals import queue_proposals
 from records import (
@@ -189,7 +191,7 @@ async def list_companies(
     q: str | None = None,
     sort: Literal["name", "created", "fit", "need"] = "name",
     limit: int = Query(50, ge=1, le=200),
-    cursor: int = Query(0, ge=0),
+    cursor: Cursor = 0,
 ) -> JSONResponse:
     where = ["archived_at IS NOT NULL" if archived else "archived_at IS NULL"]
     params: list[Any] = []
@@ -351,9 +353,9 @@ async def delete_company(request: Request, company_id: str) -> Response:
         # audit names the owner and keeps the stored values in the line; with no company it gives no statement.
         await audit(request, company_label(row), None, {"id": company_id, **held(row, COMPANY_FIELDS)}, None)
         # Everything else under the company goes with it: the foreign keys cascade.
-        await db(request).prepare("DELETE FROM company WHERE id = ?").bind(company_id).run()
+        await db(request).batch([db(request).prepare("DELETE FROM company WHERE id = ?").bind(company_id)])
     except Exception as e:
-        return failed(request, "delete_company", e)
+        return failed_delete(request, "delete_company", e)
     return Response(status_code=204)
 
 
@@ -609,7 +611,7 @@ async def list_activities(
     company_id: str,
     kind: str | None = None,
     limit: int = Query(50, ge=1, le=200),
-    cursor: int = Query(0, ge=0),
+    cursor: Cursor = 0,
 ) -> JSONResponse:
     params: list[Any] = [company_id] if kind is None else [company_id, kind]
     sql = (
@@ -772,7 +774,7 @@ async def list_tasks(
     owner_id: str | None = None,
     due_before: str | None = None,
     limit: int = Query(50, ge=1, le=200),
-    cursor: int = Query(0, ge=0),
+    cursor: Cursor = 0,
 ) -> JSONResponse:
     try:
         due_before = iso_date(due_before) if due_before else None
@@ -1333,7 +1335,7 @@ async def list_facts(
     company_id: str,
     latest: bool = Query(False, description="With true, the list holds the current fact of each key: a person's before any other, and none from automation for a key a person deleted. Default false: every fact, newest first."),
     limit: int = Query(50, ge=1, le=200),
-    cursor: int = Query(0, ge=0),
+    cursor: Cursor = 0,
 ) -> JSONResponse:
     if latest:
         # The current fact of each key, by key.
@@ -1432,11 +1434,13 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
     if not current:
         return error(request, 404)
 
-    if "value" in values:
+    judged = bool({"key", "value"} & values.keys())
+    if judged:
+        # The value is checked against the key the fact will have, also when only one of the two is sent.
         key = values.get("key", current["key"])
         try:
             known = await db(request).prepare("SELECT value_type FROM enrichment_key WHERE key = ?").bind(key).first()
-            values["value"] = fact_value(values["value"], known["value_type"] if known else None)
+            values["value"] = fact_value(values.get("value", current["value"]), known["value_type"] if known else None)
         except Exception as e:
             return failed(request, "check_fact", e)
     changed = {column: value for column, value in values.items() if value != current[column]}
@@ -1452,6 +1456,8 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
             # A value that a person changes is theirs from then on (specs/072-add-ai-models/spec.md).
             update(db(request), "enrichment_fact", {**changed, "source": "MANUAL"} if {"key", "value"} & changed.keys() else changed, fact_id, stamp=False),
         ]
+        if judged:
+            statements.insert(0, edit_guard(db(request), "enrichment_fact", fact_id, current, {"key": None, "value": None}))
         written = len(statements) - 1  # the update
         if {"key", "value"} & changed.keys():
             sql = "DELETE FROM fact_cleared WHERE company_id = ? AND key = ?"
@@ -1665,7 +1671,7 @@ async def list_deals(
     owner_id: str | None = None,
     open: bool = Query(False, description="With true, the list holds only deals that are not won or lost. Default false: every deal."),
     limit: int = Query(50, ge=1, le=200),
-    cursor: int = Query(0, ge=0),
+    cursor: Cursor = 0,
 ) -> JSONResponse:
     where = ["d.stage NOT IN ('WON', 'LOST')" if open else "1 = 1"]
     params: list[Any] = []
@@ -1710,24 +1716,25 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
     values["name"] = values.get("name") or f"{company['name'] or company['domain'] or 'New'} deal"
     values.setdefault("owner_id", request.state.identity["id"])  # the creator owns it unless the body says otherwise
     statements = [insert(database, "deal", values), *service_links(database, "deal", values["id"], services)]
+    # The first deal means the company is in conversation. The change is on the timeline. Always added:
+    # the statements apply only to a lead, and the stage that was read may be old.
+    sql = f"UPDATE company SET stage = 'PROSPECT', updated_at = {NOW} WHERE id = ? AND stage = 'LEAD'"
+    statements.append(database.prepare(sql).bind(company_id))
+    moved = "The stage of this company has changed from LEAD to PROSPECT, because a deal was created."
     if company["stage"] == "LEAD":
-        # The first deal means the company is in conversation. The change is on the timeline.
-        sql = f"UPDATE company SET stage = 'PROSPECT', updated_at = {NOW} WHERE id = ? AND stage = 'LEAD'"
-        statements.append(database.prepare(sql).bind(company_id))
-        moved = "The stage of this company has changed from LEAD to PROSPECT, because a deal was created."
         log_change(request, moved, company_id)
-        entry = {
-            "id": str(uuid.uuid4()),
-            "company_id": company_id,
-            "deal_id": values["id"],
-            "kind": "STAGE_CHANGE",
-            "body": moved,
-            "created_by": request.state.identity["id"],
-        }
-        # Before the move, and only while the company is still a lead: two first deals leave one entry.
-        marks = ", ".join("?" * len(entry))
-        sql = f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} FROM company WHERE id = ? AND stage = 'LEAD'"
-        statements.insert(len(statements) - 1, database.prepare(sql).bind(*entry.values(), company_id))
+    entry = {
+        "id": str(uuid.uuid4()),
+        "company_id": company_id,
+        "deal_id": values["id"],
+        "kind": "STAGE_CHANGE",
+        "body": moved,
+        "created_by": request.state.identity["id"],
+    }
+    # Before the move, and only while the company is still a lead: two first deals leave one entry.
+    marks = ", ".join("?" * len(entry))
+    sql = f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} FROM company WHERE id = ? AND stage = 'LEAD'"
+    statements.insert(len(statements) - 1, database.prepare(sql).bind(*entry.values(), company_id))
     try:
         await database.batch(statements)
         # Read back: the database sets closed_at for a deal created as WON or LOST.
@@ -1837,7 +1844,7 @@ async def delete_deal(request: Request, deal_id: str) -> Response:
     current = with_services(found)
     kept = ("stage", "engagement_model", "one_time_value_cents", "monthly_value_cents", "currency")
     kept += ("expected_close_date", "closed_at", "lost_reason", "notes", "owner_id", "service_ids")
-    was = {column: current[column] for column in kept if current[column] not in (None, [])}
+    was = {column: current[column] for column in kept}
     try:
         # The record of what is deleted comes first, in the same transaction as the delete.
         statements = [
@@ -1893,7 +1900,7 @@ async def list_agreements(
     engagement_model: str | None = None,
     renewing_within_days: int | None = Query(None, ge=0, le=3650),
     limit: int = Query(50, ge=1, le=200),
-    cursor: int = Query(0, ge=0),
+    cursor: Cursor = 0,
 ) -> JSONResponse:
     where = ["1 = 1"]
     params: list[Any] = []
@@ -2065,11 +2072,15 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
             statements += company_stage_move(
                 request, company_id, company["stage"], "CUSTOMER", "an agreement became active", sure=company["stage"] != "CUSTOMER"
             )
+        if changed.get("status") == "COMPLETED":
+            # The proposals job is due, in the same transaction: the scheduler queues it if this request stops here.
+            sql = f"UPDATE agreement SET proposals_due_at = {NOW} WHERE id = ? AND status = 'COMPLETED' AND renewal_policy = 'ONE_TIME'"
+            statements.append(database.prepare(sql).bind(agreement_id))
         ended = "status" in changed and current["status"] == "ACTIVE"
-        if ended and company["stage"] == "CUSTOMER":
-            statements += company_stage_move(
-                request, company_id, "CUSTOMER", "FORMER", "the last active agreement ended", sure=not company["other_active"]
-            )
+        if ended:
+            # Always added: the statements decide, and the stage that was read may be old.
+            sure = company["stage"] == "CUSTOMER" and not company["other_active"]
+            statements += company_stage_move(request, company_id, "CUSTOMER", "FORMER", "the last active agreement ended", sure=sure)
         await database.batch(statements)
         row = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(agreement_id).first()
     except Exception as e:
@@ -2178,17 +2189,15 @@ async def delete_agreement(request: Request, agreement_id: str) -> Response:
         return error(request, 409)  # only a draft with no children can be deleted
 
     current = with_services(found)
-    was = {**held(current, AGREEMENT_FIELDS), **({"service_ids": current["service_ids"]} if current["service_ids"] else {})}
+    was = {**held(current, AGREEMENT_FIELDS), "service_ids": current["service_ids"]}
     try:
         statements = [
-            # Deleted only while it is still a draft: one that became active in between is read again and refused.
-            edit_guard(database, "agreement", agreement_id, found, {"status": "DRAFT"}),
             *await audit(request, agreement_label(current), current["company_id"], was, None, guard=("agreement", agreement_id)),
             database.prepare("DELETE FROM agreement WHERE id = ?").bind(agreement_id),
         ]
         await database.batch(statements)
     except Exception as e:
-        return failed(request, "delete_agreement", e)
+        return failed_delete(request, "delete_agreement", e)
     return Response(status_code=204)
 
 
@@ -2348,7 +2357,7 @@ async def delete_document(request: Request, document_id: str) -> Response:
     if not may_delete(request, row["uploaded_by"]):
         return error(request, 403)
 
-    was = {column: row[column] for column in ("content_type", "size_bytes", "sha256", "agreement_id") if row[column] is not None}
+    was = {column: row[column] for column in ("content_type", "size_bytes", "sha256", "agreement_id")}
     try:
         statements = [
             *await audit(request, f"the document {row['file_name']}", row["company_id"], was, None, guard=("document", document_id)),

@@ -20,7 +20,8 @@
 #
 # Requires: curl, jq.
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 
 cd "$(dirname "$0")"
 
@@ -48,7 +49,7 @@ BODY=$(mktemp)
 trap 'rm -f "${BODY}"' EXIT
 
 for ((i = 1; i <= TRIES; i++)); do
-    STATUS=$(curl -s -o "${BODY}" --write-out '%{http_code}' \
+    STATUS=$(curl -sS -o "${BODY}" --write-out '%{http_code}' \
         -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" \
         "${URL}" || true)

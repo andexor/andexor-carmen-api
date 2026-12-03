@@ -230,6 +230,13 @@ def iso(column: str, text: str) -> str:
     return text
 
 
+# A number from a caller is bounded: the database holds 64 bits, and a count of months or days goes into
+# date arithmetic, which ends at the year 9999. A new column of that kind is added to RANGES.
+MOST_NUMBER = 10**15
+MOST_NOTICE_DAYS = 3650
+RANGES: dict[str, tuple[int, int]] = {"term_months": (1, 1200), "renewal_notice_days": (0, MOST_NOTICE_DAYS)}
+
+
 def clean(body: Values, fields: dict[str, type]) -> Values:
     """The writable keys of a request body. Unknown keys are dropped, a blank string becomes None, and
     a date is put in ISO 8601 form. Raises BadBody for a wrong type or a date that is not understood."""
@@ -248,6 +255,10 @@ def clean(body: Values, fields: dict[str, type]) -> Values:
             value = int(value)
         elif value is not None and (type(value) is not kind or kind is bool):
             raise BadBody(f"{key} must be {kind.__name__}")
+        if kind in (int, float) and value is not None:
+            least, most = RANGES.get(key, (-MOST_NUMBER, MOST_NUMBER))
+            if not least <= cast(float, value) <= most:  # also refuses a number that is none (NaN)
+                raise BadBody(f"{key} must be from {least} to {most}")
         values[key] = value
     return values
 
@@ -386,7 +397,7 @@ def describe_change(
     currency = (after or {}).get("currency") or before.get("currency")
     if after is None:
         kept = ", ".join(
-            f"{field_label(column)} {shown(column, value, names, currency)}" for column, value in before.items() if value is not None
+            f"{field_label(column)} {shown(column, value, names, currency)}" for column, value in before.items() if value not in (None, [])
         )
         return f"{what[:1].upper()}{what[1:]} has been deleted. It held: {kept}."
     sentences: list[str] = []
@@ -408,6 +419,11 @@ def describe_change(
 SHARED_HOSTS = "facebook.com,fb.com,instagram.com,linkedin.com,x.com,twitter.com,youtube.com,tiktok.com,yelp.com,linktr.ee,nextdoor.com,pinterest.com,google.com"
 
 
+def has_scheme(text: str) -> bool:
+    """True when an address starts with a scheme. A "://" later on belongs to its path or query."""
+    return re.match(r"[a-z][a-z0-9+.-]*://", text, re.IGNORECASE) is not None
+
+
 def derive_domain(website: str | None, shared: str = SHARED_HOSTS) -> str | None:
     """The website's host: lowercase, with no scheme, no "www.", no port, and no path. None for a page
     of a shared site (shared: host names separated by commas), which would match another business."""
@@ -415,9 +431,9 @@ def derive_domain(website: str | None, shared: str = SHARED_HOSTS) -> str | None
         return None
     text = website.strip()
     try:
-        # The same reading as pages.site_url: a scheme only before "://", so "acme.com/a//b" is the
+        # The same reading as pages.site_url: a scheme only at the start, before "://", so "acme.com/a//b" is the
         # host acme.com, and "https:/acme.com", which is no address, gives no host with a dot.
-        host = urlsplit(text if "://" in text else "//" + text.lstrip("/")).hostname
+        host = urlsplit(text if has_scheme(text) else "//" + text.lstrip("/")).hostname
     except ValueError:
         return None
     # A name may be written with a dot at its end (acme.com.). It is the same site.
@@ -571,7 +587,7 @@ def setting_problem(key: str, value: object) -> str | None:
     elif key == "proposal.reuse_minutes":
         ok, wanted = _whole(text, 0), "a whole number of minutes"
     elif key == "renewal.default_notice_days":
-        ok, wanted = _whole(text, 0), "a whole number of days"
+        ok, wanted = _whole(text, 0, MOST_NOTICE_DAYS), f"a whole number of days, at most {MOST_NOTICE_DAYS}"
     elif key == "uptime.sites_per_run":
         ok, wanted = _whole(text, 1, 100), "a whole number from 1 to 100"  # each site is a request of one run of the scheduler
     elif key == "ai.research.max_searches":

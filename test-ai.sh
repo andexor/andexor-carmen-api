@@ -27,7 +27,8 @@
 #
 # Requires: curl, jq, and the Cloudflare Access service token in .env (see .env.example).
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 
 cd "$(dirname "$0")"
 
@@ -43,7 +44,7 @@ BASE="https://${HOST%%/*}/api/v1"
 call() {
     local body status
     body=$(mktemp)
-    status=$(curl -s -o "${body}" --write-out '%{http_code}' \
+    status=$(curl -sS -o "${body}" --write-out '%{http_code}' \
         -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" \
         -H "Content-Type: application/json" "$@")

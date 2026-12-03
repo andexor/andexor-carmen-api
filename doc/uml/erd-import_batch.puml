@@ -18,6 +18,12 @@ entity company {
     import_batch_id : TEXT <<FK>>
 }
 
+entity contact {
+  * id : TEXT <<PK>>
+  --
+    import_batch_id : TEXT <<FK>>
+}
+
 entity import_batch {
   * id : TEXT <<PK>>
   --
@@ -34,5 +40,6 @@ entity import_batch {
 }
 
 company }o--o| import_batch : import_batch_id
+contact }o--o| import_batch : import_batch_id
 import_batch }o--o| app_user : created_by
 @enduml

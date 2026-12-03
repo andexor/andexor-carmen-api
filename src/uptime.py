@@ -99,7 +99,7 @@ def uptime_writes(database: Any, company: Row, check: Row, due: tuple[int, str] 
     condition, held_by = "1 = 1", ()
     if due:
         condition, held_by = STILL_DUE, (company_id, company["website"], company_id, due[0], company_id, due[1])
-    sql = f"INSERT INTO uptime_check ({', '.join(columns)}) SELECT {', '.join('?' * len(columns))} WHERE {condition}"
+    sql = f"INSERT INTO uptime_check ({', '.join(columns)}) SELECT {', '.join('?' * len(columns))} WHERE {condition} RETURNING id"
     return [
         database.prepare(sql).bind(*values, *held_by),
         database.prepare(UPTIME_FACT).bind(str(uuid.uuid4()), check_id, company_id, company_id),
@@ -120,8 +120,8 @@ async def uptime_checks(env: Any, settings: dict[str, str]) -> int:
     statements: list[Any] = []
     for (company, _), check in zip(due, checks):
         statements += uptime_writes(database, company, check, (days, wait))
-    await database.batch(statements)
-    return len(due)
+    results = await database.batch(statements)
+    return sum(1 for insert_check in results[::2] if insert_check["results"])  # what was stored, not what was due
 
 
 async def uptime_company(request: Request, company_id: str) -> Row | None:

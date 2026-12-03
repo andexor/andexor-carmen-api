@@ -71,7 +71,24 @@ class Guards(unittest.TestCase):
     def test_a_deploy_by_hand_tests_the_preview_first(self):
         lines = (ROOT / "deploy-prod.sh").read_text().splitlines()
         self.assertLess(lines.index("./deploy-prev.sh"), lines.index("python3 tools/migrate.py prod"))
-        self.assertIn("set -euo pipefail", lines)  # so a failed preview stops the script
+        self.assertIn("set -Eeuo pipefail", lines)  # so a failed preview stops the script
+        text = "\n".join(lines)
+        self.assertLess(text.index("git ls-remote origin refs/heads/main"), text.index("./deploy-prev.sh\n"))  # only what main holds
+
+    def test_every_script_stops_at_a_failed_command_and_says_where(self):
+        scripts = [*ROOT.glob("*.sh"), *ROOT.glob("tools/*.sh")]
+        trap = """trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR"""
+        self.assertEqual([path.name for path in scripts if f"set -Eeuo pipefail\n{trap}\n" not in path.read_text()], [])
+        # curl -s alone fails with no word.
+        self.assertEqual([path.name for path in scripts if re.search(r"\bcurl -s ", path.read_text())], [])
+
+    def test_a_waiting_run_of_the_preview_job_is_not_cancelled_by_a_newer_one(self):
+        job = (ROOT / ".github" / "workflows" / "ci.yml").read_text().split("\n  production:\n")[0]
+        self.assertRegex(job, r"group: preview-environment\n\s+cancel-in-progress: false\n\s+queue: max")
+
+    def test_an_address_is_judged_by_how_it_starts(self):
+        found = [path.name for path in (ROOT / "src").glob("*.py") if '"://" in ' in path.read_text()]
+        self.assertEqual(found, [])  # records.has_scheme
 
     def test_production_is_deployed_one_at_a_time_and_only_from_the_head_of_main(self):
         job = (ROOT / ".github" / "workflows" / "ci.yml").read_text().split("\n  production:\n")[1]

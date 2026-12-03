@@ -199,32 +199,41 @@ async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False, chos
         # One statement, so of two starts at the same moment only one gets the agreement.
         sql = (
             f"UPDATE agreement SET proposals_started_at = {NOW} WHERE id = ? AND (? = 1 OR proposals_started_at IS NULL"
-            " OR proposals_started_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)) RETURNING id"
+            " OR proposals_started_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)) RETURNING proposals_started_at"
         )
+        # What the record held, to put back when no job can be queued.
+        read = "SELECT proposals_started_at, json_extract(proposals_chosen, ?) AS choice FROM agreement WHERE id = ?"
+        before = await database.prepare(read).bind(path or "$", agreement_id).first()
         if chosen:
             statement = database.prepare(chosen_sql).bind(path, moment, agreement_id, 1 if fresh else 0, window)
         else:
             statement = database.prepare(sql).bind(agreement_id, 1 if fresh else 0, window)
-        if not await statement.first():
+        claimed = await statement.first()
+        if not claimed:
             proposal_log(agreement_id, "recent", f"a job was started in the last {minutes} minutes, so none is started")
             return "RECENT"
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "record_start", "error": type(e).__name__}))
         return "FAILED"
     try:
-        message: Row = {"proposal_agreement_id": agreement_id, "fresh": fresh}
+        # at says which start this is, so a delivery that comes a second time is told from a new start.
+        message: Row = {"proposal_agreement_id": agreement_id, "fresh": fresh, "at": moment}
         if chosen:
-            message.update(chosen_run_id=chosen["run_id"], test=bool(chosen["test"]), by=chosen["by"], at=moment)
+            message.update(chosen_run_id=chosen["run_id"], test=bool(chosen["test"]), by=chosen["by"])
         await env.RUNS.send(message)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "queue", "error": type(e).__name__}))
         try:
             # No job was started, so the next start must not be refused.
+            # Only while the record still holds this start: an earlier or later start keeps its own.
             if chosen:
-                sql = "UPDATE agreement SET proposals_chosen = json_remove(proposals_chosen, ?) WHERE id = ?"
-                await database.prepare(sql).bind(choice_path(chosen), agreement_id).run()
+                earlier = before and before["choice"]
+                restore = "json_set(proposals_chosen, ?1, ?2)" if earlier else "json_remove(proposals_chosen, ?1, ?2)"
+                sql = f"UPDATE agreement SET proposals_chosen = {restore} WHERE id = ?3 AND json_extract(proposals_chosen, ?1) = ?4"
+                await database.prepare(sql).bind(path, earlier or "$.none", agreement_id, moment).run()
             else:
-                await database.prepare("UPDATE agreement SET proposals_started_at = NULL WHERE id = ?").bind(agreement_id).run()
+                sql = "UPDATE agreement SET proposals_started_at = ? WHERE id = ? AND proposals_started_at IS ?"
+                await database.prepare(sql).bind(before and before["proposals_started_at"], agreement_id, claimed["proposals_started_at"]).run()
         except Exception as e:
             logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "clear_start", "error": type(e).__name__}))
         return "FAILED"
@@ -344,7 +353,9 @@ async def first_success(
     return None
 
 
-async def recent_run(database: Any, company_id: str, kind: str, models: list[Row], minutes: int, input_run_id: str | None = None) -> Row | None:
+async def recent_run(
+    database: Any, company_id: str, kind: str, models: list[Row], minutes: int, input_run_id: str | None = None, after: str | None = None
+) -> Row | None:
     """The newest run that a proposals job made for the company, with one of the models, and finished in
     the last minutes, or None. Never a run that was asked for: that one may be a comparison
     (specs/075-proposals-own-runs/spec.md). An empty requested_by does not tell them apart. A
@@ -355,16 +366,16 @@ async def recent_run(database: Any, company_id: str, kind: str, models: list[Row
     # The ids are one JSON value: a statement takes at most 100 bound values, and the catalog has no limit.
     sql = (
         f"{RUN_SELECT} WHERE r.company_id = ? AND r.by_proposals = 1 AND r.kind = ? AND r.status = 'SUCCEEDED' AND r.ai_model_id IN (SELECT value FROM json_each(?))"
-        " AND r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) AND (? IS NULL OR r.input_run_id = ?)"
+        " AND r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) AND (? IS NULL OR r.input_run_id = ?) AND (? IS NULL OR julianday(r.finished_at) >= julianday(?))"
         " ORDER BY r.finished_at DESC, r.id LIMIT 1"
     )
     ids = json.dumps([model["id"] for model in models])
-    row = await database.prepare(sql).bind(company_id, kind, ids, f"-{minutes} minutes", input_run_id, input_run_id).first()
+    row = await database.prepare(sql).bind(company_id, kind, ids, f"-{minutes} minutes", input_run_id, input_run_id, after, after).first()
     return {**row, "reused": True} if row else None
 
 
 async def fresh_scores(
-    env: Any, agreement_id: str, company_id: str, settings: dict[str, str], stub: bool, fresh: bool = False
+    env: Any, agreement_id: str, company_id: str, settings: dict[str, str], stub: bool, fresh: bool = False, own_since: str | None = None
 ) -> tuple[str | None, list[Row], bool]:
     """Research the company, score it, accept the research facts, and apply the scores. Returns why it failed, in words
     that are safe to show, or None; every run that was made or used again; and whether another applied result is kept, so
@@ -386,9 +397,10 @@ async def fresh_scores(
     else:
         found = await database.prepare("SELECT * FROM ai_model WHERE provider = 'STUB' ORDER BY sort_order LIMIT 1").all()
         researchers = scorers = cast(list[Row], found["results"])
-    minutes = 0 if fresh else whole_setting(settings.get("proposal.reuse_minutes"), PROPOSAL_REUSE)
-    research = await recent_run(database, company_id, "RESEARCH", researchers, minutes)
-    scoring = await recent_run(database, company_id, "SCORING", scorers, minutes, research["id"]) if research else None
+    # A fresh job uses no earlier run, only what an earlier delivery of its own start made.
+    minutes = (10**5 if own_since else 0) if fresh else whole_setting(settings.get("proposal.reuse_minutes"), PROPOSAL_REUSE)
+    research = await recent_run(database, company_id, "RESEARCH", researchers, minutes, after=own_since)
+    scoring = await recent_run(database, company_id, "SCORING", scorers, minutes, research["id"], own_since) if research else None
     for run in (research, scoring):
         if run:
             runs.append(run)
@@ -490,11 +502,12 @@ async def send_proposals(
     proposal_log(agreement["id"], "finished", f"{len(runs)} runs, {len(items)} services, email {stored['status'] if stored else 'already recorded'}")
 
 
-async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, chosen: Row | None = None) -> None:
+async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, chosen: Row | None = None, at: str | None = None) -> None:
     """The proposals job of one agreement: fresh research and scoring, then one email with the other
     services worth proposing. Never raises. With real, a person asked for the default models and real
     email, whatever the environment says. With fresh, a person asked for a job that uses no earlier
-    run again. Any other job that the queue delivers a second time sends no second email."""
+    run again; at is the moment of that start. A job that the queue delivers a second time sends no
+    second email, and uses again what its first delivery made."""
     try:
         database = env.DB
         sql = (
@@ -513,14 +526,19 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, ch
         if chosen:
             return await chosen_job(env, agreement, recipient, chosen["run_id"], bool(chosen["test"]), chosen.get("by"), str(chosen.get("at") or now_ms()))
 
-        if not fresh and agreement["proposals_started_at"]:
+        # The job is under way, so it is no longer waiting to be queued (the scheduler's queue_due_proposals).
+        await database.prepare("UPDATE agreement SET proposals_due_at = NULL WHERE id = ?").bind(agreement_id).run()
+
+        # A fresh job counts from its own start, any other from the last start of the agreement.
+        started = (at and f"{at[:19]}Z") if fresh else agreement["proposals_started_at"]
+        if started:
             sql = "SELECT created_at FROM notification WHERE agreement_id = ? AND kind = 'SERVICE_PROPOSALS' AND created_at >= ? LIMIT 1"
-            sent = await database.prepare(sql).bind(agreement_id, agreement["proposals_started_at"]).first()
+            sent = await database.prepare(sql).bind(agreement_id, started).first()
             if sent:
                 return proposal_log(agreement_id, "skipped", f"the email of this start was stored at {sent['created_at']}")
 
         pipeline = bool(agreement["pipeline_test"])
-        problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh)
+        problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh, started if fresh else None)
         proposals = await proposals_of(database, agreement["company_id"], agreement_id)
         if proposals is None:
             return proposal_log(agreement_id, "skipped", "the company is gone")
@@ -532,7 +550,7 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, ch
         elif kept_newer:
             note = "Another result has been applied to the company and is kept. This list comes from the scores that are stored, not only from the runs below.\n\n"
         # A second delivery of this start that got this far at the same moment sends no second email.
-        since = None if fresh else agreement["proposals_started_at"]
+        since = started
         await send_proposals(env, agreement, recipient, runs, proposals["items"], note, since, "SERVICE_PROPOSALS")
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "error", "error": type(e).__name__, "detail": str(e)[:300]}))

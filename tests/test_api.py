@@ -26,6 +26,9 @@ from starlette.exceptions import HTTPException  # noqa: E402
 import access  # noqa: E402
 import app as api  # noqa: E402
 import contract  # noqa: E402
+import ai  # noqa: E402
+import pages  # noqa: E402
+import scoring  # noqa: E402
 import core  # noqa: E402
 import proposals  # noqa: E402
 import scheduler  # noqa: E402
@@ -308,7 +311,7 @@ class Routes(unittest.TestCase):
 
     def test_a_scheduler_run_with_no_database_fails_as_an_answer(self):
         answer = asyncio.run(scheduler.run_scheduler(SimpleNamespace(DB=None)))
-        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "digest": None, "failed": ["load_settings"]})
+        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "digest": None, "failed": ["load_settings"]})
 
     def test_only_health_is_public(self):
         routes = [r for r in core.app.routes if isinstance(r, APIRoute)]
@@ -713,8 +716,10 @@ class Records(unittest.TestCase):
 
         before = {"city": "Atlanta", "phone": None, "service_ids": ["s1"], "name": "Acme"}
         sql, values = core.edit_guard(Kept(), "company", "c1", before, {"city": "Boston", "phone": "555", "service_ids": ["s2"]})
-        self.assertEqual(sql, "SELECT CASE WHEN EXISTS (SELECT 1 FROM company WHERE id = ? AND city IS ? AND phone IS ?) THEN 1 ELSE abs(-9223372036854775808) END")
-        self.assertEqual(values, ("c1", "Atlanta", None))  # the services are no column, and name does not change
+        services = "SELECT COUNT(*) FROM company_service WHERE company_id = ?"
+        held = f" AND ({services}) = ? AND ({services} AND service_id IN (SELECT value FROM json_each(?))) = ?"
+        self.assertEqual(sql, f"SELECT CASE WHEN EXISTS (SELECT 1 FROM company WHERE id = ? AND city IS ? AND phone IS ?{held}) THEN 1 ELSE abs(-9223372036854775808) END")
+        self.assertEqual(values, ("c1", "Atlanta", None, "c1", 1, "c1", '["s1"]', 1))  # name does not change
         # With a company, audit puts the guard before the entry; with no guard it gives the entry alone.
         request = core.job_request(SimpleNamespace(DB=Kept()), "test")
         with self.assertLogs(core.logger, "INFO"):
@@ -995,6 +1000,48 @@ class PipelineTest(unittest.TestCase):
         for option in ("`apply` false", "`test=true`", "`run_id`", "`fresh=true`", "`digest_now=true`", "`pipeline=true`"):
             self.assertIn(option, document["info"]["description"], option)
         self.assertIn("Testing without surprises", api.app.openapi()["info"]["description"])
+
+
+class Bounds(unittest.TestCase):
+    """Input from a caller is bounded (specs/077-audit5-classes/spec.md)."""
+
+    def test_every_whole_number_in_an_address_has_an_upper_bound(self):
+        found: list[str] = []
+        paths: dict[str, dict[str, dict[str, Any]]] = api.app.openapi()["paths"]
+        for path, operations in paths.items():
+            for method, operation in operations.items():
+                for parameter in cast(list[dict[str, Any]], operation.get("parameters", [])):
+                    if parameter["schema"].get("type") == "integer" and "maximum" not in parameter["schema"]:
+                        found.append(f"{method} {path} {parameter['name']}")
+        self.assertEqual(found, [])
+
+    def test_a_number_out_of_range_and_a_hostile_configuration_are_refused(self):
+        fields = records.AGREEMENT_FIELDS
+        for body in ({"term_months": 100000}, {"term_months": 0}, {"renewal_notice_days": 10**7}, {"renewal_notice_days": -1}, {"amount_cents": 10**20}):
+            with self.assertRaises(records.BadBody, msg=str(body)):
+                records.clean(body, fields)
+        self.assertEqual(records.clean({"term_months": 12, "renewal_notice_days": 0}, fields), {"term_months": 12, "renewal_notice_days": 0})
+        self.assertIsNotNone(records.setting_problem("renewal.default_notice_days", "10000000"))
+        for text in ("[" * 100000, '{"yes_at": 1' + "0" * 400 + "}"):
+            self.assertFalse(scoring.valid_config("YES_NO", text))
+
+    def test_an_address_with_another_address_in_its_query_is_still_read(self):
+        website = "acme.com/?ref=https://x.example"
+        self.assertEqual(records.derive_domain(website), "acme.com")
+        self.assertIsNotNone(pages.site_url(website))
+
+    def test_an_error_page_that_is_no_json_keeps_its_status(self):
+        class Reply:
+            def __init__(self, status: int) -> None:
+                self.status = status
+
+            async def json(self) -> object:
+                raise ValueError("<html>")
+
+        with self.assertLogs("carmen", level="ERROR"):
+            self.assertEqual(asyncio.run(ai.read_reply(Reply(429), "e", "Claude")), (429, {}))
+            with self.assertRaises(ai.RunError):
+                asyncio.run(ai.read_reply(Reply(200), "e", "Claude"))
 
 
 if __name__ == "__main__":

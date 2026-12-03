@@ -8,7 +8,8 @@
 # on main are kept as they are), then regenerate the entity-relationship diagrams in doc/uml/.
 # Run from the repo root.
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 
 python3 tools/build_schema.py
 python3 tools/gen_erd.py

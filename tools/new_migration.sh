@@ -7,7 +7,8 @@
 # Create the next numbered migration file. Usage: ./tools/new_migration.sh short_name
 # Run from the repo root.
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 
 name=${1:?usage: ./tools/new_migration.sh short_name}
 [[ $name =~ ^[a-z0-9_]+$ ]] || { echo "Use lowercase letters, digits, and underscores only." >&2; exit 1; }

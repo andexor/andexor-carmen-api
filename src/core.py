@@ -12,9 +12,9 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Query, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -457,13 +457,19 @@ class RecordMoved(Exception):
 
 def edit_guard(database: Any, table: str, row_id: str, before: Row, after: Values) -> Any:
     """A statement that fails unless the record is still there and each column in after still holds
-    its value in before. A value that is a list is no column (the services of a deal), and is left
-    out. A record deleted in between fails it too, so the second read answers 404 and no entry is
-    written for an edit that did not happen."""
-    columns = [column for column in after if column in before and not isinstance(before[column], (list, dict))]
+    its value in before. The services of a deal or an agreement (service_ids) are no column: their
+    rows must still be exactly the ones in before. A record deleted in between fails it too, so the
+    second read answers 404 and no entry is written for an edit that did not happen."""
+    columns = [column for column in after if column in before and column != "service_ids"]
     same = "".join(f" AND {column} IS ?" for column in columns)
+    values: list[Any] = [before[column] for column in columns]
+    if "service_ids" in after and "service_ids" in before:
+        linked = f"SELECT COUNT(*) FROM {table}_service WHERE {table}_id = ?"
+        same += f" AND ({linked}) = ? AND ({linked} AND service_id IN (SELECT value FROM json_each(?))) = ?"
+        ids = cast(list[str], before["service_ids"] or [])
+        values += [row_id, len(ids), row_id, json.dumps(ids), len(ids)]
     sql = f"SELECT CASE WHEN EXISTS (SELECT 1 FROM {table} WHERE id = ?{same}) THEN 1 ELSE abs(-9223372036854775808) END"
-    return database.prepare(sql).bind(row_id, *(before[column] for column in columns))
+    return database.prepare(sql).bind(row_id, *values)
 
 
 def still_proposed(database: Any, fact_ids: list[str]) -> Any:
@@ -503,6 +509,15 @@ def failed(request: Request, step: str, e: Exception) -> JSONResponse:
     return error(request, db_status(e))
 
 
+def failed_delete(request: Request, step: str, e: Exception) -> JSONResponse:
+    """failed, for a delete that other records can block. One that arrived after the check is held by
+    the foreign key: a conflict, not a bad request, and the log takes back the line that came before."""
+    if "FOREIGN KEY constraint failed" not in str(e):
+        return failed(request, step, e)
+    log_error(request, f"{step}: nothing was deleted, because a record was added under it meanwhile", e)
+    return error(request, 409)
+
+
 def insert(database: Any, table: str, values: Values) -> Any:
     """An INSERT statement. A None value is left out, so the column takes its default."""
     given = {column: value for column, value in values.items() if value is not None}
@@ -526,6 +541,10 @@ async def unknown_code(database: Any, values: Values, codes: dict[str, str]) -> 
             if not await database.prepare(sql).bind(domain, values[column]).first():
                 return column
     return None
+
+
+# The cursor of a list: bounded, because the database refuses a number over 64 bits.
+Cursor = Annotated[int, Query(ge=0, le=10**9)]
 
 
 def page(result: Any, limit: int, cursor: int) -> JSONResponse:
@@ -668,8 +687,9 @@ def answer_subject(prompts: dict[str, str], model: str | None = None) -> Callabl
 
 
 def held(row: Row, fields: dict[str, type]) -> Row:
-    """What a record holds, for the record of its deletion: its writable columns that have a value."""
-    return {column: row[column] for column in fields if row.get(column) is not None}
+    """What a record holds, for the record of its deletion: its writable columns, also the empty ones,
+    because the delete is written only while all of them are still so."""
+    return {column: row.get(column) for column in fields}
 
 
 async def link_names(request: Request, before: Values, after: Values | None) -> dict[str, str]:
@@ -737,8 +757,9 @@ async def audit(
         "body": body,
         "created_by": request.state.identity["id"],
     }
-    # For a delete the guard only holds that the record is still there: a second delete writes no second entry.
-    held_still = [edit_guard(db(request), guard[0], guard[1], before, after or {})] if guard else []
+    # A delete holds everything its entry says the record held, the owner and status it was allowed by
+    # among them, so before names every such column, also an empty one (specs/077-audit5-classes/spec.md).
+    held_still = [edit_guard(db(request), guard[0], guard[1], before, before if after is None else after)] if guard else []
     return [*held_still, insert(db(request), "activity", entry)]
 
 

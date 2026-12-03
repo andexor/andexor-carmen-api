@@ -31,6 +31,7 @@ entity contact {
     notes : TEXT
   * created_at : TEXT
   * updated_at : TEXT
+    import_batch_id : TEXT <<FK>>
 }
 
 entity deal {
@@ -39,7 +40,12 @@ entity deal {
     primary_contact_id : TEXT <<FK>>
 }
 
+entity import_batch {
+  * id : TEXT <<PK>>
+}
+
 activity }o--o| contact : contact_id
+contact }o--o| import_batch : import_batch_id
 contact }o--|| company : company_id
 deal }o--o| contact : primary_contact_id
 @enduml

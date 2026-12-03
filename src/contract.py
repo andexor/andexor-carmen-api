@@ -368,6 +368,7 @@ class SchedulerRun(Row):
     imports_stopped: int
     alerts: int
     applied: int  # scoring results that a cut-off delivery had left unapplied, and this run applied
+    proposals: int  # proposals jobs that a completed agreement made due and that this run put on the queue
     digest: str | None
     failed: list[str]
 

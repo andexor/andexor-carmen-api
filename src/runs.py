@@ -22,6 +22,7 @@ import contract
 import models
 from contract import Items, Page, takes
 from core import (
+    Cursor,
     CHECKER_FACTS,
     LATEST_FACTS,
     OWN_FACTS,
@@ -535,12 +536,12 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     return statements, {**output, **scores}, said
 
 
-async def fail_run(env: Any, run: Row, message: str) -> None:
+async def fail_run(env: Any, run: Row, message: str) -> bool:
     """Mark the run FAILED, and with it every run that was waiting to score its dossier.
 
     All three statements hold only while the run is still QUEUED or RUNNING, the run's own update
     last, so a run that finished or was failed a moment ago gets no second entry and loses no
-    waiting run (specs/064-audit3-scheduler-runs/spec.md).
+    waiting run (specs/064-audit3-scheduler-runs/spec.md). True when this call failed the run.
     """
     database, now = env.DB, now_ms()
     run_log(run["id"], "failed", message)
@@ -551,11 +552,11 @@ async def fail_run(env: Any, run: Row, message: str) -> None:
     statements = [
         database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {open_still}").bind(*entry.values(), run["id"]),
         database.prepare(waiting).bind("The research run it was to score failed", now, run["id"], run["id"]),
-        database.prepare("UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ? AND status IN ('QUEUED', 'RUNNING')").bind(
+        database.prepare("UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ? AND status IN ('QUEUED', 'RUNNING') RETURNING id").bind(
             message, now, run["id"]
         ),
     ]
-    await database.batch(statements)
+    return bool((await database.batch(statements))[-1]["results"])
 
 
 UNREAD_RUN = "The run could not be read from the database and was stopped; see the Worker log"
@@ -616,9 +617,10 @@ async def stop_stuck_runs(env: Any, settings: dict[str, str]) -> int:
     # Never under STUCK_RUN_FLOOR: a run may work for some minutes, and one that is stopped while it works is lost.
     age = f"-{whole_setting(settings.get(STUCK_RUN_SETTING), STUCK_RUN_MINUTES, STUCK_RUN_FLOOR)} minutes"
     found = await env.DB.prepare(STUCK_RUNS).bind(age, age).all()
+    stopped = 0
     for run in found["results"]:
-        await fail_run(env, run, STUCK_RUN)
-    return len(found["results"])
+        stopped += await fail_run(env, run, STUCK_RUN)
+    return stopped
 
 
 async def start_waiting(env: Any, run_id: str) -> None:
@@ -675,6 +677,9 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None) ->
             return True
         if run["status"] != "QUEUED":
             run_log(run_id, "skipped", f"status {run['status']}")
+            if run["status"] == "SUCCEEDED" and run["kind"] == "RESEARCH":
+                stored = True
+                await start_waiting(env, run_id)  # a cut-off delivery may have left them; each is claimed once
             return True
         if run["provider"] not in ai.ADAPTERS:
             await fail_run(env, run, "The model's provider has no adapter")
@@ -754,7 +759,7 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None) ->
 @app.get("/api/v1/companies/{company_id}/runs", response_model=Page[contract.RunOut])
 @action(READ)
 async def list_runs(
-    request: Request, company_id: str, limit: int = Query(50, ge=1, le=200), cursor: int = Query(0, ge=0)
+    request: Request, company_id: str, limit: int = Query(50, ge=1, le=200), cursor: Cursor = 0
 ) -> JSONResponse:
     sql = f"{RUN_SELECT} WHERE r.company_id = ? ORDER BY r.created_at DESC, r.id LIMIT ? OFFSET ?"
     try:

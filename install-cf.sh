@@ -6,7 +6,8 @@
 
 # Installs or upgrades the Cloudflare CLI (cf) with npm. Requires Node.js (see setup.md).
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 
 npm install -g cf@latest
 

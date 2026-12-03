@@ -12,7 +12,8 @@
 #
 # Requires: uv, cf (logged in), python3, and what health.sh requires.
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 # A terminal may point VIRTUAL_ENV at another environment (an editor does that with .venv-workers).
 # uv uses this project's .venv either way and only warns, so the variable is cleared to keep the output quiet.
 unset VIRTUAL_ENV
@@ -51,7 +52,7 @@ restore() {
     local body='{"rescore.auto":"ON"'
     [[ -n "${MINC:-}" ]] && body+=",\"score.min_confidence\":\"${MINC}\""
     [[ -n "${ROWS:-}" ]] && body+=",\"import.max_rows\":\"${ROWS}\""
-    curl -s --fail -o /dev/null -X PATCH -H 'Content-Type: application/json' -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
+    curl -sS --fail -o /dev/null -X PATCH -H 'Content-Type: application/json' -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" -d "${body}}" "${BASE}/settings" \
         || echo "The settings could not be put back: check score.min_confidence, import.max_rows, and rescore.auto on the preview."
 }
@@ -61,7 +62,7 @@ trap 'code=$?; [[ ${code} -ne 0 && -n "${BASE:-}" ]] && restore; rm -f "${BODY}"
 expect() {
     local want=$1 text=$2 status
     shift 2
-    status=$(curl -s -o "${BODY}" -D "${HEAD}" --write-out '%{http_code}' \
+    status=$(curl -sS -o "${BODY}" -D "${HEAD}" --write-out '%{http_code}' \
         -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" "$@")
     if [[ "${status}" != "${want}" ]] || { [[ -n "${text}" ]] && ! grep -q "${text}" "${BODY}"; }; then
@@ -112,7 +113,7 @@ expect 200 'swagger-ui' "${ROOT_URL}/docs"
 expect 404 '"error":"NOT_FOUND"' "${ROOT_URL}/redoc"
 # With no credentials, Cloudflare Access answers before the Worker does, and never with the document.
 for path in openapi.json docs; do
-    if ! bare=$(curl -s -o "${BODY}" --write-out '%{http_code}' "${ROOT_URL}/${path}"); then
+    if ! bare=$(curl -sS -o "${BODY}" --write-out '%{http_code}' "${ROOT_URL}/${path}"); then
         echo "FAILED: ${ROOT_URL}/${path} could not be reached"
         exit 1
     fi
@@ -213,7 +214,7 @@ expect 200 '"kind":"SCORE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=SCOR
 expect 200 '"score_token":"' "${BASE}/companies/${ID}"
 MARK=$(jq -r '.score_token' "${BODY}")
 save() {
-    curl -s -o /dev/null --write-out '%{http_code}' -X PUT "${JSON[@]}" -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
+    curl -sS -o /dev/null --write-out '%{http_code}' -X PUT "${JSON[@]}" -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" -d "$1" "${BASE}/companies/${ID}/answers"
 }
 save "$(answer '"NO"')" > "${FILE}.a" &
@@ -293,7 +294,7 @@ expect 200 "The city of the company Smoke Test ${RUN} has been set to "'\\"Atlan
 # Two edits of one field at the same moment (specs/060-true-old-value/spec.md): both are stored, and
 # only one of the two entries says that it replaced Atlanta; the other names the first one's value.
 edit() {
-    curl -s -o /dev/null --write-out '%{http_code}' -X PATCH "${JSON[@]}" -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
+    curl -sS -o /dev/null --write-out '%{http_code}' -X PATCH "${JSON[@]}" -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" -d "$1" "${BASE}/companies/${ID}"
 }
 edit '{"city":"Boston"}' > "${FILE}.a" &
@@ -313,7 +314,7 @@ echo "ok: two edits at the same moment left entries that name the values they re
 # and the city as they are stored, as a screen that sends its whole form does, changes only the phone.
 expect 200 '"stage":"' "${BASE}/companies/${ID}"
 WHOLE_FORM=$(jq -c '{phone: "555-0100", stage, city}' "${BODY}")
-ENTRIES=$(curl -s -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" "${BASE}/companies/${ID}/activities?limit=200" | jq '.items | length')
+ENTRIES=$(curl -sS -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" "${BASE}/companies/${ID}/activities?limit=200" | jq '.items | length')
 expect 200 '"phone":"555-0100"' -X PATCH "${JSON[@]}" -d "${WHOLE_FORM}" "${BASE}/companies/${ID}"
 expect 200 '"kind":"SYSTEM"' "${BASE}/companies/${ID}/activities?limit=200"
 if [[ "$(jq '.items | length' "${BODY}")" != "$((ENTRIES + 1))" ]]; then
