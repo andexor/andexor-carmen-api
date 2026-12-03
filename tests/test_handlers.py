@@ -31,6 +31,7 @@ import scheduler  # noqa: E402
 import scores  # noqa: E402
 import uptime  # noqa: E402
 import gen_models  # noqa: E402
+import models  # noqa: E402
 import records  # noqa: E402
 import pages  # noqa: E402
 import notify  # noqa: E402
@@ -1214,6 +1215,12 @@ class Patterns(Harness):
         self.put("UPDATE agreement SET parent_agreement_id = 'a3' WHERE id = 'a2'")
         with unittest.mock.patch.object(core.logger, "disabled", True):
             self.assertEqual(self.call(api.update_agreement, "u1", agreement_id="a3", body={"parent_agreement_id": "a1"})[0], 400)
+
+    # ---- A column the contract names is one the answer holds ----
+
+    def test_a_run_is_read_with_every_column_its_model_names(self):
+        selected = {column[0] for column in self.database.link.execute(runs.RUN_SELECT + " LIMIT 0").description}
+        self.assertEqual(sorted(set(models.AiRun.model_fields) - selected), [])
 
     # ---- The runtime's limits ----
 
