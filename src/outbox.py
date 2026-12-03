@@ -33,10 +33,13 @@ async def notification(
     since: str | None = None,
     task: Values | None = None,
     holds: tuple[str, tuple[object, ...]] | None = None,
+    start: str | None = None,
 ) -> Row | None:
     """Record one message, send it, and record what happened (specs/037-record-email-first/spec.md).
     Returns the row as it is stored, or None when nothing was sent: with since, a message of the same
     kind, agreement, and subject that was recorded at or after that moment means another run has this one.
+    start names the start of a job: only one message of a kind is recorded for it
+    (specs/078-audit6-patterns/spec.md).
     holds is a condition and its values: the message is recorded only while it is true.
 
     The record comes first, as QUEUED, so a message is never sent twice because its record could not
@@ -53,13 +56,15 @@ async def notification(
     # One statement decides and records, so of two runs at the same moment only one sends.
     condition, values = holds or ("1 = 1", ())
     sql = (
-        "INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, status)"
-        " SELECT ?, ?, ?, ?, ?, ?, 'QUEUED' WHERE (? IS NULL OR NOT EXISTS"
+        "INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, start_at, status)"
+        " SELECT ?, ?, ?, ?, ?, ?, ?, 'QUEUED' WHERE (? IS NULL OR NOT EXISTS"
         " (SELECT 1 FROM notification WHERE kind = ? AND agreement_id IS ? AND created_at >= ? AND subject = ?))"
+        " AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM notification WHERE kind = ? AND agreement_id IS ? AND start_at = ?))"
         f" AND {condition} RETURNING *"
     )
     # The same message has the same subject: an alert for another end date of the agreement is another message.
-    statements = [database.prepare(sql).bind(row_id, kind, recipient, subject, body, agreement_id, since, kind, agreement_id, since, subject, *values)]
+    same = (since, kind, agreement_id, since, subject, start, kind, agreement_id, start)
+    statements = [database.prepare(sql).bind(row_id, kind, recipient, subject, body, agreement_id, start, *same, *values)]
     if task:
         given = {column: value for column, value in task.items() if value is not None}
         marks = ", ".join("?" * len(given))

@@ -243,7 +243,7 @@ class QueueMessageTest(unittest.TestCase):
         calls: list[str] = []
         done: list[str] = []
 
-        async def run(_: object, run_id: str) -> bool:
+        async def run(_: object, run_id: str, redelivered: bool = False) -> bool:
             calls.append(run_id)
             return handled
 
@@ -339,6 +339,8 @@ class Scores:
         return []
 
     async def batch(self, statements: list[Statement]) -> list[dict[str, Any]]:
+        if "FROM job_claim" in statements[0].sql:  # the claim is free; its own tests run on the real schema
+            return [{"results": []}, {"results": [{"key": "rescore"}]}]
         if statements[0].sql.startswith("SELECT * FROM rubric_criterion"):
             self.reads += 1  # one read of the rubric, the answers, and the mark together
             return [{"results": self.rows(statement.sql)} for statement in statements]

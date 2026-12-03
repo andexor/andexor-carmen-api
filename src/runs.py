@@ -658,7 +658,7 @@ async def run_seconds(database: Any, run_id: str) -> int:
     return min(600, whole_setting(found["value"] if found else None, RUN_SECONDS, 30))
 
 
-async def process_run(env: Any, run_id: str, most_seconds: int | None = None) -> bool:
+async def process_run(env: Any, run_id: str, most_seconds: int | None = None, redelivered: bool = False) -> bool:
     """Carry out one queued run. Never raises: a failure is recorded on the run. False when the failure
     could not be recorded, so that the queue delivers the message again and the run is then marked
     as interrupted, not left RUNNING."""
@@ -672,6 +672,11 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None) ->
             run_log(run_id, "skipped", "no such run")
             return True
         if run["status"] == "RUNNING":
+            if not redelivered:
+                # Another message for a run that is being worked on. One that nothing finishes is ended
+                # by stop_stuck_runs (specs/078-audit6-patterns/spec.md).
+                run_log(run_id, "skipped", "another delivery has the run")
+                return True
             # Delivered a second time: the first attempt was cut off before it could finish.
             await fail_run(env, run, "The run was interrupted and did not finish")
             return True
@@ -679,7 +684,7 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None) ->
             run_log(run_id, "skipped", f"status {run['status']}")
             if run["status"] == "SUCCEEDED" and run["kind"] == "RESEARCH":
                 stored = True
-                await start_waiting(env, run_id)  # a cut-off delivery may have left them; each is claimed once
+                await start_waiting(env, run_id)  # a cut-off delivery may have left them; a second message skips a claimed run
             return True
         if run["provider"] not in ai.ADAPTERS:
             await fail_run(env, run, "The model's provider has no adapter")

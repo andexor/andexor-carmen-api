@@ -19,18 +19,26 @@ unset VIRTUAL_ENV
 
 cd "$(dirname "$0")"
 
-# Production gets only what main holds now, as the pipeline does (specs/077-audit5-classes/spec.md).
-if ! head=$(git ls-remote origin refs/heads/main); then
-    echo "FAILED: main could not be read from origin" >&2
-    exit 1
-fi
-if [[ -n "$(git status --porcelain)" || "${head%%[[:space:]]*}" != "$(git rev-parse HEAD)" ]]; then
-    echo "FAILED: check out the current main with no local changes before a production deploy" >&2
-    exit 1
-fi
+# Production gets only what main holds now, as the pipeline does (specs/077-audit5-classes/spec.md). Asked
+# before the preview, and again after it: the smoke test takes minutes (specs/078-audit6-patterns/spec.md).
+only_main() {
+    local head
+    if ! head=$(git ls-remote origin refs/heads/main); then
+        echo "FAILED: main could not be read from origin" >&2
+        exit 1
+    fi
+    if [[ -n "$(git status --porcelain)" || "${head%%[[:space:]]*}" != "$(git rev-parse HEAD)" ]]; then
+        echo "FAILED: check out the current main with no local changes before a production deploy" >&2
+        exit 1
+    fi
+}
+
+only_main
 
 echo "Deploying and smoke testing the preview..."
 ./deploy-prev.sh
+
+only_main
 
 echo "Applying migrations to the production database..."
 python3 tools/migrate.py prod

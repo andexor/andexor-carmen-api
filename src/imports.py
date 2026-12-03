@@ -15,7 +15,7 @@ import csv
 import io
 from typing import cast
 
-from records import SHARED_HOSTS, BadBody, Values, derive_domain, fact_key, fact_value
+from records import COMPANY_FIELDS, CONTACT_FIELDS, SHARED_HOSTS, BadBody, Values, clean, derive_domain, fact_key, fact_value
 
 COMPANY_TARGETS = (
     "name",
@@ -115,6 +115,9 @@ def row_values(
     company: Values = {}
     contact: Values = {}
     facts: list[tuple[str, str]] = []
+    if any(cell.strip() for cell in cells[len(headers) :]):
+        # Most often an unquoted comma: every value after it would land in the wrong column.
+        raise BadBody("The row has more values than the file has headers")
     for header, cell in zip(headers, cells):  # a short row simply has no value for its last columns
         value, target = cell.strip(), mapping.get(header)
         if not value or not target:
@@ -139,7 +142,9 @@ def row_values(
             company["employee_count"] = int(str(company["employee_count"]).replace(",", ""))
         except ValueError as e:
             raise BadBody("The employee count is not a whole number") from e
+    company.update(clean(company, COMPANY_FIELDS))  # the bounds of every other door
     company["domain"] = derive_domain(company.get("website"), shared)
     if not (contact.get("name") or contact.get("email")):
         contact = {}  # a contact needs a name or an email; a title or a phone alone is dropped
+    contact.update(clean(contact, CONTACT_FIELDS))
     return company, contact, facts

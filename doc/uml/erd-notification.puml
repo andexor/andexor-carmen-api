@@ -26,6 +26,7 @@ entity notification {
     error : TEXT
   * created_at : TEXT
     sent_at : TEXT
+    start_at : TEXT
 }
 
 notification }o--o| agreement : agreement_id

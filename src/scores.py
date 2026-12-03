@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import Request
 
 import notify
-from core import NOW, db, insert, job_request, log_change, log_error, logger
+from core import NOW, claim_job, db, finish_job, insert, job_request, log_change, log_error, logger
 from outbox import notification
 from records import whole_setting
 from scoring import Row, notable, points, score
@@ -207,6 +207,10 @@ async def process_rescore(env: Any, force: bool = False) -> None:
     await rescore_job(env, "queue", force)
 
 
+RESCORE_CLAIM = "rescore"
+RESCORE_MINUTES = 20  # longer than a queue delivery may run
+
+
 async def rescore_job(env: Any, job: str, force: bool = False) -> int | None:
     """One attempt at the waiting rescoring, on the queue. It never raises. job names who runs it, for
     the log and the email; the scheduler never calls this, it only puts the job on the queue.
@@ -228,10 +232,39 @@ async def rescore_job(env: Any, job: str, force: bool = False) -> int | None:
         return None
     if not settings.get(RESCORE) or (not force and settings.get(RESCORE_AUTO) == "OFF") or failures >= limit:
         return 0
+    # One rescore job at a time: two would refuse each other's writes until one gave up and switched
+    # rescoring OFF (specs/078-audit6-patterns/spec.md).
     try:
-        count = await rescore_all(job_request(env, job))
+        outcome, mine = await claim_job(database, RESCORE_CLAIM, str(uuid.uuid4()), RESCORE_MINUTES)
+        if outcome == "BUSY":
+            if force:  # the job that holds the claim queues this one's work when it is done
+                await database.prepare("UPDATE job_claim SET asked = 1 WHERE key = ?").bind(RESCORE_CLAIM).run()
+            logger.info(json.dumps({"event": "carmen_rescore_busy", "job": job}))
+            return 0
     except Exception as e:
-        await rescore_failed(env, job, e, settings, failures + 1, limit)
+        logger.error(json.dumps({"event": "carmen_error", "step": "claim_rescore", "error": type(e).__name__, "description": str(e)}))
+        return None
+    count: int | None = None
+    if outcome == "CUT_OFF":
+        # The platform ended the last job before it could record anything. That is a failure: with no
+        # record of it, the scheduler would start the same work again every hour.
+        await rescore_failed(env, job, RuntimeError("the earlier rescore job was cut off before it finished"), settings, failures + 1, limit)
+    else:
+        try:
+            count = await rescore_all(job_request(env, job))
+        except Exception as e:
+            await rescore_failed(env, job, e, settings, failures + 1, limit)
+    try:
+        asked = await finish_job(database, RESCORE_CLAIM, mine)
+        if count is not None:
+            # A change that came while this job worked left its own request.
+            left = await database.prepare("SELECT value FROM setting WHERE key = ?").bind(RESCORE).first()
+            if left and left["value"] and left["value"] != settings[RESCORE]:
+                if asked or settings.get(RESCORE_AUTO) != "OFF":
+                    await queue_rescore(env, asked)
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_error", "step": "finish_rescore", "error": type(e).__name__, "description": str(e)}))
+    if count is None:
         return None
     logger.info(json.dumps({"event": "carmen_rescored", "job": job, "companies": count}))
     if failures:

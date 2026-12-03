@@ -28,6 +28,7 @@ import app as api  # noqa: E402
 import contract  # noqa: E402
 import ai  # noqa: E402
 import pages  # noqa: E402
+import imports  # noqa: E402
 import scoring  # noqa: E402
 import core  # noqa: E402
 import proposals  # noqa: E402
@@ -1042,6 +1043,37 @@ class Bounds(unittest.TestCase):
             self.assertEqual(asyncio.run(ai.read_reply(Reply(429), "e", "Claude")), (429, {}))
             with self.assertRaises(ai.RunError):
                 asyncio.run(ai.read_reply(Reply(200), "e", "Claude"))
+
+
+class EveryDoor(unittest.TestCase):
+    """Input is bounded at every door (specs/078-audit6-patterns/spec.md)."""
+
+    def test_every_text_field_has_a_length_limit(self):
+        found: dict[str, dict[str, type]] = {name: cast("dict[str, type]", fields) for name, fields in vars(records).items() if name.endswith("_FIELDS") and isinstance(fields, dict)}
+        self.assertTrue(found)
+        for name, fields in found.items():
+            for field, kind in fields.items():
+                if kind is str:
+                    with self.assertRaises(records.BadBody, msg=f"{name}.{field}"):
+                        records.clean({field: "1" * (records.MOST_TEXT + 1)}, {field: str})
+
+    def test_a_date_stays_where_date_arithmetic_works(self):
+        for text in ("9999-06-30", "0001-01-01", "3000-01-01"):
+            with self.assertRaises(records.BadBody):
+                records.iso_date(text)
+
+    def test_an_import_row_meets_the_same_bounds(self):
+        mapping = {"Company": "company.name", "Staff": "company.employee_count"}
+        for cells in (["Acme", "99999999999999999999"], ["Acme", "5", "acme.com"], ["x" * 100_001, "5"]):
+            with self.assertRaises(records.BadBody):
+                imports.row_values(["Company", "Staff"], cells, mapping, {})
+        self.assertEqual(imports.row_values(["Company", "Staff"], ["Acme", "5", " "], mapping, {})[0]["employee_count"], 5)
+
+    def test_the_contract_names_a_conflict_for_every_write_and_a_large_upload(self):
+        paths = api.app.openapi()["paths"]
+        missing = [f"{method} {path}" for path, operations in paths.items() for method, operation in operations.items() if method in ("patch", "put") and "409" not in operation["responses"]]
+        self.assertEqual(missing, [])
+        self.assertTrue(any("413" in operation["responses"] for operations in paths.values() for operation in operations.values()))
 
 
 if __name__ == "__main__":

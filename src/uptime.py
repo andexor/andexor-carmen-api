@@ -106,6 +106,9 @@ def uptime_writes(database: Any, company: Row, check: Row, due: tuple[int, str] 
     ]
 
 
+FETCHES_AT_ONCE = 6  # Cloudflare Workers: simultaneous open connections
+
+
 async def uptime_checks(env: Any, settings: dict[str, str]) -> int:
     """The scheduler's step: check every site that is due, and store the checks in one batch.
     Returns how many sites were checked."""
@@ -116,7 +119,15 @@ async def uptime_checks(env: Any, settings: dict[str, str]) -> int:
     due = [(company, url) for company in found["results"] if (url := pages.site_url(company["website"]))][:sites]
     if not due:
         return 0
-    checks = await asyncio.gather(*(pages.check_site(url) for _, url in due))  # check_site never raises
+    # A Worker sends only so many requests at once and queues the rest, whose time limit would already
+    # be running: a healthy site would count as down behind dead ones (specs/078-audit6-patterns/spec.md).
+    free = asyncio.Semaphore(FETCHES_AT_ONCE)
+
+    async def measure(url: str) -> Row:
+        async with free:
+            return await pages.check_site(url)  # never raises
+
+    checks = await asyncio.gather(*(measure(url) for _, url in due))
     statements: list[Any] = []
     for (company, _), check in zip(due, checks):
         statements += uptime_writes(database, company, check, (days, wait))

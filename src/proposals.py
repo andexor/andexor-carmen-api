@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 
 import contract
 import notify
-from core import LATEST_FACTS, OWN_FACTS, NOW, StepFailed, app, db, error, failed, insert, job_request, log_error, logger, move_score_mark
+from core import LATEST_FACTS, OWN_FACTS, StepFailed, app, claim_job, db, error, failed, finish_job, insert, job_request, log_error, logger, move_score_mark
 from outbox import notification
 from records import whole_setting
 from roles import MANAGE, READ, action
@@ -198,7 +198,7 @@ async def queue_proposals(env: Any, agreement_id: str, fresh: bool = False, chos
         )
         # One statement, so of two starts at the same moment only one gets the agreement.
         sql = (
-            f"UPDATE agreement SET proposals_started_at = {NOW} WHERE id = ? AND (? = 1 OR proposals_started_at IS NULL"
+            f"UPDATE agreement SET proposals_started_at = {NOW_MS} WHERE id = ? AND (? = 1 OR proposals_started_at IS NULL"
             " OR proposals_started_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)) RETURNING proposals_started_at"
         )
         # What the record held, to put back when no job can be queued.
@@ -310,7 +310,11 @@ async def start_proposals(
     return JSONResponse({"queued": True}, status_code=202)
 
 
-async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_run_id: str | None, most_seconds: int) -> Row:
+NOW_MS = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"  # two starts in the same second are still two
+PROPOSALS_MINUTES = 16  # longer than a queue delivery may run
+
+
+async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_run_id: str | None, most_seconds: int, start: str | None) -> Row:
     """Carry out one run inside the job, and return it as it was stored."""
     run: Row = {
         "id": str(uuid.uuid4()),
@@ -320,6 +324,7 @@ async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_r
         "model_id_used": model["model_id"],
         "input_run_id": input_run_id,
         "by_proposals": 1,  # the mark that lets a later job use this run again (recent_run)
+        "proposals_start": start,  # the start it was made for: a fresh job uses only its own
         "created_at": now_ms(),  # a run's moment orders the results (apply_scoring)
     }
     await insert(env.DB, "ai_run", run).run()
@@ -335,7 +340,7 @@ SHORTEST_TRY = 60  # with less time than this left, no further model is tried
 
 
 async def first_success(
-    env: Any, agreement_id: str, company_id: str, kind: str, models: list[Row], runs: list[Row], ends: float, input_run_id: str | None = None
+    env: Any, agreement_id: str, company_id: str, kind: str, models: list[Row], runs: list[Row], ends: float, input_run_id: str | None = None, start: str | None = None
 ) -> Row | None:
     """Try the models in order until a run succeeds. Each try is a run of its own, with its own model,
     so runs stay comparable per model. Every run is logged and added to runs. ends is the moment, on
@@ -345,7 +350,7 @@ async def first_success(
         if left < SHORTEST_TRY:
             proposal_log(agreement_id, "out_of_time", f"{kind}: {left} seconds left, so {model['label']} and any after it were not tried")
             return None
-        run = await proposal_run(env, company_id, kind, model, input_run_id, left)
+        run = await proposal_run(env, company_id, kind, model, input_run_id, left, start)
         runs.append(run)
         proposal_log(agreement_id, "run", f"{kind} with {run['model_label']}: {run['status']} {run['error'] or ''}")
         if run["status"] == "SUCCEEDED":
@@ -354,7 +359,7 @@ async def first_success(
 
 
 async def recent_run(
-    database: Any, company_id: str, kind: str, models: list[Row], minutes: int, input_run_id: str | None = None, after: str | None = None
+    database: Any, company_id: str, kind: str, models: list[Row], minutes: int, input_run_id: str | None = None, own: str | None = None
 ) -> Row | None:
     """The newest run that a proposals job made for the company, with one of the models, and finished in
     the last minutes, or None. Never a run that was asked for: that one may be a comparison
@@ -366,16 +371,16 @@ async def recent_run(
     # The ids are one JSON value: a statement takes at most 100 bound values, and the catalog has no limit.
     sql = (
         f"{RUN_SELECT} WHERE r.company_id = ? AND r.by_proposals = 1 AND r.kind = ? AND r.status = 'SUCCEEDED' AND r.ai_model_id IN (SELECT value FROM json_each(?))"
-        " AND r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) AND (? IS NULL OR r.input_run_id = ?) AND (? IS NULL OR julianday(r.finished_at) >= julianday(?))"
+        " AND r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) AND (? IS NULL OR r.input_run_id = ?) AND (? IS NULL OR r.proposals_start = ?)"
         " ORDER BY r.finished_at DESC, r.id LIMIT 1"
     )
     ids = json.dumps([model["id"] for model in models])
-    row = await database.prepare(sql).bind(company_id, kind, ids, f"-{minutes} minutes", input_run_id, input_run_id, after, after).first()
+    row = await database.prepare(sql).bind(company_id, kind, ids, f"-{minutes} minutes", input_run_id, input_run_id, own, own).first()
     return {**row, "reused": True} if row else None
 
 
 async def fresh_scores(
-    env: Any, agreement_id: str, company_id: str, settings: dict[str, str], stub: bool, fresh: bool = False, own_since: str | None = None
+    env: Any, agreement_id: str, company_id: str, settings: dict[str, str], stub: bool, fresh: bool = False, start: str | None = None
 ) -> tuple[str | None, list[Row], bool]:
     """Research the company, score it, accept the research facts, and apply the scores. Returns why it failed, in words
     that are safe to show, or None; every run that was made or used again; and whether another applied result is kept, so
@@ -398,17 +403,18 @@ async def fresh_scores(
         found = await database.prepare("SELECT * FROM ai_model WHERE provider = 'STUB' ORDER BY sort_order LIMIT 1").all()
         researchers = scorers = cast(list[Row], found["results"])
     # A fresh job uses no earlier run, only what an earlier delivery of its own start made.
-    minutes = (10**5 if own_since else 0) if fresh else whole_setting(settings.get("proposal.reuse_minutes"), PROPOSAL_REUSE)
-    research = await recent_run(database, company_id, "RESEARCH", researchers, minutes, after=own_since)
-    scoring = await recent_run(database, company_id, "SCORING", scorers, minutes, research["id"], own_since) if research else None
+    own = start if fresh else None
+    minutes = (10**5 if own else 0) if fresh else whole_setting(settings.get("proposal.reuse_minutes"), PROPOSAL_REUSE)
+    research = await recent_run(database, company_id, "RESEARCH", researchers, minutes, own=own)
+    scoring = await recent_run(database, company_id, "SCORING", scorers, minutes, research["id"], own) if research else None
     for run in (research, scoring):
         if run:
             runs.append(run)
             proposal_log(agreement_id, "reused", f"{run['kind']} with {run['model_label']}, finished {run['finished_at']}")
-    research = research or await first_success(env, agreement_id, company_id, "RESEARCH", researchers, runs, ends - SCORING_SECONDS)
+    research = research or await first_success(env, agreement_id, company_id, "RESEARCH", researchers, runs, ends - SCORING_SECONDS, start=start)
     if not research:
         return "No model could do the research", runs, False
-    scoring = scoring or await first_success(env, agreement_id, company_id, "SCORING", scorers, runs, ends, research["id"])
+    scoring = scoring or await first_success(env, agreement_id, company_id, "SCORING", scorers, runs, ends, research["id"], start)
     if not scoring:
         return "No model could do the scoring", runs, False
     if scoring.get("reused") and scoring["applied_at"]:
@@ -452,12 +458,9 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
         return proposal_log(agreement_id, "skipped", f"the chosen run {run_id} is not a finished scoring run of the company")
     tag = f"(from {run['model_label']}, {run['finished_at']})"
     # A message delivered again finds its own email, and does nothing twice.
-    since = f"{chosen_at[:19]}Z"  # the moment of this start, which its message carries; the email's time is in whole seconds
-    sql = (
-        "SELECT 1 AS found FROM notification WHERE agreement_id = ? AND kind = 'CHOSEN_PROPOSALS' AND created_at >= ?"
-        " AND instr(subject, ?) > 0 AND (instr(subject, 'TEST: ') > 0) = ?"
-    )
-    if await database.prepare(sql).bind(agreement_id, since, tag, int(test)).first():
+    start = f"{chosen_at} {run_id} {int(test)}"
+    sql = "SELECT 1 AS found FROM notification WHERE agreement_id = ? AND kind = 'CHOSEN_PROPOSALS' AND start_at = ?"
+    if await database.prepare(sql).bind(agreement_id, start).first():
         return proposal_log(agreement_id, "skipped", "the email of this start is stored")
     research = await database.prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run["input_run_id"]).first() if run["input_run_id"] else None
     runs = [{**used, "reused": True} for used in (research, run) if used]
@@ -473,7 +476,11 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
             accept = await research_acceptance(database, research) if research else None
             # Not when a person has applied a result since this choice was made: this start's own apply, delivered
             # again, or a later decision, which a message delivered again must not undo.
-            await apply_scoring(request, run, manual=True, also=accept, unless_since=chosen_at)
+            skipped = (await apply_scoring(request, run, manual=True, also=accept, unless_since=chosen_at))[2]
+            if skipped:
+                own = "SELECT 1 AS found FROM ai_run WHERE id = ? AND julianday(applied_at) >= julianday(?)"
+                if not await database.prepare(own).bind(run_id, chosen_at).first():  # not this start's own apply
+                    note = "Another result has been applied to the company and is kept. This list comes from the scores that are stored.\n\n"
         except StepFailed as e:
             logger.error(json.dumps({"event": "carmen_error", "step": e.step, "error": type(e.cause).__name__, "description": str(e.cause), "agreement_id": agreement_id, "run_id": run_id}))
             note = "The chosen result could not be applied, so this list comes from the scores that are stored.\n\n"
@@ -483,11 +490,11 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
             return proposal_log(agreement_id, "skipped", "the company is gone")
         planned = cast(list[Row], stored_list["items"])
     items = planned
-    await send_proposals(env, agreement, recipient, runs, items, note, since, "CHOSEN_PROPOSALS", f"{'TEST: ' if test else ''}", f" {tag}")
+    await send_proposals(env, agreement, recipient, runs, items, note, start, "CHOSEN_PROPOSALS", f"{'TEST: ' if test else ''}", f" {tag}")
 
 
 async def send_proposals(
-    env: Any, agreement: Row, recipient: str, runs: list[Row], items: list[Row], note: str, since: str | None, kind: str, before: str = "", after: str = ""
+    env: Any, agreement: Row, recipient: str, runs: list[Row], items: list[Row], note: str, start: str | None, kind: str, before: str = "", after: str = ""
 ) -> None:
     subject, body = notify.render(
         "proposals",
@@ -498,16 +505,23 @@ async def send_proposals(
         sections=notify.proposal_sections(items) or notify.NO_PROPOSALS,
     )
     provider = notify.PROVIDERS["STUB"] if agreement["pipeline_test"] else notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    stored = await notification(env, provider, kind, recipient, f"{before}{subject}{after}", body, agreement["id"], since)
+    stored = await notification(env, provider, kind, recipient, f"{before}{subject}{after}", body, agreement["id"], start=start)
     proposal_log(agreement["id"], "finished", f"{len(runs)} runs, {len(items)} services, email {stored['status'] if stored else 'already recorded'}")
 
 
-async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, chosen: Row | None = None, at: str | None = None) -> None:
+async def process_proposals(
+    env: Any, agreement_id: str, fresh: bool = False, chosen: Row | None = None, at: str | None = None, redelivered: bool = False
+) -> None:
     """The proposals job of one agreement: fresh research and scoring, then one email with the other
     services worth proposing. Never raises. With real, a person asked for the default models and real
     email, whatever the environment says. With fresh, a person asked for a job that uses no earlier
     run again; at is the moment of that start. A job that the queue delivers a second time sends no
-    second email, and uses again what its first delivery made."""
+    second email, and uses again what its first delivery made. One delivery at a time works on a start
+    (specs/078-audit6-patterns/spec.md)."""
+    # A fresh or a chosen start is carried out once. Any other job of the agreement may run again later.
+    moment = str((chosen.get("at") if chosen else at) or now_ms())
+    key = f"proposals:{agreement_id}" + (f":{chosen['run_id']}:{int(bool(chosen['test']))}:{moment}" if chosen else f":{moment}" if fresh else "")
+    mine = ""
     try:
         database = env.DB
         sql = (
@@ -523,22 +537,27 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, ch
         if not recipient:
             return proposal_log(agreement_id, "skipped", "the setting digest.recipient is missing, so nothing is sent")
 
+        outcome, claimed = await claim_job(database, key, moment, PROPOSALS_MINUTES, once=bool(chosen) or fresh, redelivered=redelivered)
+        if outcome in ("BUSY", "DONE"):
+            return proposal_log(agreement_id, "skipped", "another delivery works on it" if outcome == "BUSY" else "this start was carried out")
+        mine = claimed
+
         if chosen:
-            return await chosen_job(env, agreement, recipient, chosen["run_id"], bool(chosen["test"]), chosen.get("by"), str(chosen.get("at") or now_ms()))
+            return await chosen_job(env, agreement, recipient, chosen["run_id"], bool(chosen["test"]), chosen.get("by"), moment)
 
         # The job is under way, so it is no longer waiting to be queued (the scheduler's queue_due_proposals).
         await database.prepare("UPDATE agreement SET proposals_due_at = NULL WHERE id = ?").bind(agreement_id).run()
 
-        # A fresh job counts from its own start, any other from the last start of the agreement.
-        started = (at and f"{at[:19]}Z") if fresh else agreement["proposals_started_at"]
+        # A fresh job is its own start, any other belongs to the last start of the agreement.
+        started = moment if fresh else agreement["proposals_started_at"]
         if started:
-            sql = "SELECT created_at FROM notification WHERE agreement_id = ? AND kind = 'SERVICE_PROPOSALS' AND created_at >= ? LIMIT 1"
+            sql = "SELECT created_at FROM notification WHERE agreement_id = ? AND kind = 'SERVICE_PROPOSALS' AND start_at = ? LIMIT 1"
             sent = await database.prepare(sql).bind(agreement_id, started).first()
             if sent:
                 return proposal_log(agreement_id, "skipped", f"the email of this start was stored at {sent['created_at']}")
 
         pipeline = bool(agreement["pipeline_test"])
-        problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh, started if fresh else None)
+        problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh, started)
         proposals = await proposals_of(database, agreement["company_id"], agreement_id)
         if proposals is None:
             return proposal_log(agreement_id, "skipped", "the company is gone")
@@ -549,8 +568,13 @@ async def process_proposals(env: Any, agreement_id: str, fresh: bool = False, ch
             note = f"Fresh research and scoring failed. {problem}. {age}\n\n"
         elif kept_newer:
             note = "Another result has been applied to the company and is kept. This list comes from the scores that are stored, not only from the runs below.\n\n"
-        # A second delivery of this start that got this far at the same moment sends no second email.
-        since = started
-        await send_proposals(env, agreement, recipient, runs, proposals["items"], note, since, "SERVICE_PROPOSALS")
+        # The record of the email holds the start, so a start never sends two.
+        await send_proposals(env, agreement, recipient, runs, proposals["items"], note, started, "SERVICE_PROPOSALS")
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "error", "error": type(e).__name__, "detail": str(e)[:300]}))
+    finally:
+        if mine:
+            try:
+                await finish_job(env.DB, key, mine)
+            except Exception as e:
+                logger.error(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": "finish_claim", "error": type(e).__name__, "detail": str(e)[:300]}))

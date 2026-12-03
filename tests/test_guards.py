@@ -12,8 +12,10 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tools"))
 
 import app as api  # noqa: E402
+import check_locks  # noqa: E402
 import core  # noqa: E402
 from fastapi import Request  # noqa: E402
 from fastapi.routing import APIRoute  # noqa: E402
@@ -73,7 +75,7 @@ class Guards(unittest.TestCase):
         self.assertLess(lines.index("./deploy-prev.sh"), lines.index("python3 tools/migrate.py prod"))
         self.assertIn("set -Eeuo pipefail", lines)  # so a failed preview stops the script
         text = "\n".join(lines)
-        self.assertLess(text.index("git ls-remote origin refs/heads/main"), text.index("./deploy-prev.sh\n"))  # only what main holds
+        self.assertLess(text.index("\nonly_main\n"), text.index("./deploy-prev.sh\n"))  # only what main holds
 
     def test_every_script_stops_at_a_failed_command_and_says_where(self):
         scripts = [*ROOT.glob("*.sh"), *ROOT.glob("tools/*.sh")]
@@ -95,6 +97,59 @@ class Guards(unittest.TestCase):
         self.assertIn("group: production-environment", job)
         self.assertIn("cancel-in-progress: false", job)
         self.assertLess(job.index("git ls-remote origin refs/heads/main"), job.index("migrate.py prod"))
+
+
+SCRIPTS = {path.name: path.read_text() for path in [*ROOT.glob("*.sh"), *ROOT.glob("tools/*.sh")]}
+WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+
+
+class AuditSix(unittest.TestCase):
+    """The patterns of the sixth audit (specs/078-audit6-patterns/spec.md)."""
+
+    def test_every_queue_message_kind_claims_its_work(self):
+        claims = {
+            "import_id": ("csv_import.py", "async def process_import(", "started_at"),
+            "proposal_agreement_id": ("proposals.py", "async def process_proposals(", "claim_job("),
+            "rescore": ("scores.py", "async def rescore_job(", "claim_job("),
+            "run_id": ("runs.py", "async def process_run(", "status = 'QUEUED' RETURNING id"),
+        }
+        kinds = set(re.findall(r'field\(message\.body, "(\w+)"\)', SOURCES["worker.py"])) - {"chosen_run_id", "test", "by", "at", "fresh", "force"}
+        self.assertEqual(kinds, set(claims))  # a new kind of message says here how it is claimed
+        for kind, (module, function, claim) in claims.items():
+            body = SOURCES[module].split(function)[1].split("\nasync def ")[0]
+            self.assertIn(claim, body, kind)
+
+    def test_a_failed_smoke_call_is_read_also_when_its_answer_is_not(self):
+        body = SCRIPTS["deploy-prev.sh"].split("\nexpect() {")[1].split("\n}")[0]
+        failing = body.split("then\n")[1].split("exit 1")[0]
+        self.assertEqual([line for line in failing.splitlines() if line.strip().startswith(("echo", "cat")) and ">&2" not in line], [])
+
+    def test_a_scheduler_run_is_checked_for_failed_steps(self):
+        for name, text in SCRIPTS.items():
+            lines = text.splitlines()
+            for number, line in enumerate(lines):
+                if "/scheduler/run" in line and not line.lstrip().startswith("#"):
+                    self.assertRegex("\n".join(lines[number : number + 7]), r"failed", f"{name}:{number + 1}")
+
+    def test_a_wait_for_a_run_ends_with_a_check_of_its_status(self):
+        lines = SCRIPTS["deploy-prev.sh"].splitlines()
+        for number, line in enumerate(lines):
+            if line.startswith('    [[ "${STATUS}" == "SUCCEEDED"'):
+                self.assertIn('"status":"SUCCEEDED"', "\n".join(lines[number : number + 6]), f"line {number + 1}")
+
+    def test_what_is_deployed_is_what_was_tested(self):
+        self.assertNotRegex(WORKFLOW, r"uv sync(?! --locked)")
+        for name, text in {**SCRIPTS, "ci.yml": WORKFLOW}.items():
+            if "pywrangler deploy" in text and name != "deploy-prod.sh":  # it runs deploy-prev.sh first
+                self.assertLess(text.index("./tools/vendor.sh"), text.index("pywrangler deploy"), name)
+        self.assertEqual(check_locks.differences({"a": "2"}, {"a": "1"}), ["a: deployed 1, tested 2"])
+        self.assertTrue(check_locks.differences({"a": "2"}, {}))
+
+    def test_every_path_to_production_has_the_same_guards(self):
+        self.assertEqual(WORKFLOW.count("queue: max"), WORKFLOW.count("cancel-in-progress:"))
+        self.assertNotIn("CLOUDFLARE_API_TOKEN", WORKFLOW.split("\njobs:\n")[0])
+        between = SCRIPTS["deploy-prod.sh"].split("\n./deploy-prev.sh\n")[1].split("migrate.py prod")[0]
+        self.assertIn("\nonly_main\n", between)
 
 
 if __name__ == "__main__":

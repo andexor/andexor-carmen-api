@@ -124,6 +124,7 @@ class AiRun(Row):
     applied_manually: int = Field(description="0 or 1")
     applied_by: str | None
     apply_skipped: str | None = Field(description="A code of the SRT domain APPLY_SKIP")
+    proposals_start: str | None
 
 
 class AiRunAnswer(Row):
@@ -346,6 +347,16 @@ class ImportBatch(Row):
     finished_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
+class JobClaim(Row):
+    """One row of the table job_claim."""
+
+    key: str
+    holder: str
+    claimed_at: str = Field(description="A time in UTC, ISO 8601")
+    done_at: str | None = Field(description="A time in UTC, ISO 8601")
+    asked: int = Field(description="0 or 1")
+
+
 class Notification(Row):
     """One row of the table notification."""
 
@@ -361,6 +372,7 @@ class Notification(Row):
     error: str | None
     created_at: str = Field(description="A time in UTC, ISO 8601")
     sent_at: str | None = Field(description="A time in UTC, ISO 8601")
+    start_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
 class RubricAnswer(Row):
