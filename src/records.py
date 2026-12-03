@@ -177,6 +177,14 @@ def fixed_moment(text: str) -> datetime | None:
 YEARS = (1000, 2999)
 
 
+def in_years[Moment: date](moment: Moment) -> Moment:
+    """The date, read or computed, when it is one Carmen reads: what it stores it must read again, and
+    date arithmetic ends at the year 9999. Raises BadBody for any other."""
+    if not YEARS[0] <= moment.year <= YEARS[1]:
+        raise BadBody("a date is too far away")
+    return moment
+
+
 def parse_moment(text: str) -> datetime:
     """The date or date and time the text states. Raises BadBody when it is not one of the forms in
     DATE_FORMATS and TIME_FORMATS, or ISO 8601.
@@ -187,9 +195,7 @@ def parse_moment(text: str) -> datetime:
     """
     moment = fixed_moment(text)
     if moment:
-        if not YEARS[0] <= moment.year <= YEARS[1]:  # date arithmetic ends at the year 9999
-            raise BadBody("a date is too far away")
-        return moment
+        return in_years(moment)
     raise BadBody("a date is not understood")  # the text itself is not logged: it is the caller's data
 
 
@@ -207,7 +213,7 @@ def iso_timestamp(text: str) -> str:
             moment = moment.astimezone(UTC)
     except OverflowError as e:  # the last hours of the year 9999 in a zone behind UTC
         raise BadBody("a date is too far away") from e
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return in_years(moment).strftime("%Y-%m-%dT%H:%M:%SZ")  # a zone can move it into another year
 
 
 def local_date(zone: str | None, now: datetime | None = None) -> tuple[str, str]:
@@ -447,9 +453,13 @@ def derive_domain(website: str | None, shared: str = SHARED_HOSTS) -> str | None
     except ValueError:
         return None
     # A name may be written with a dot at its end (acme.com.). It is the same site.
-    host = (host or "").rstrip(".").removeprefix("www.")
-    if "." not in host:
-        return None  # a single word is not the name of a site
+    host = (host or "").lower().rstrip(".")  # the parser keeps the case of what follows a "%"
+    if any(character.isspace() or character in '%<>"' for character in host):
+        return None  # not a host name
+    while host.startswith("www."):  # all of them: what is derived from a domain is that domain
+        host = host.removeprefix("www.")
+    if "." not in host or "" in host.split("."):
+        return None  # a single word, or a name with an empty part, is not the name of a site
     for name in shared.lower().split(","):
         if name.strip() and (host == name.strip() or host.endswith("." + name.strip())):
             return None
@@ -497,7 +507,7 @@ def add_months(day: str, months: int, keep: int | None = None) -> str:
     """
     start = date.fromisoformat(day)
     year, month = divmod(start.year * 12 + start.month - 1 + months, 12)
-    return start.replace(year=year, month=month + 1, day=min(keep or start.day, calendar.monthrange(year, month + 1)[1])).isoformat()
+    return in_years(start.replace(year=year, month=month + 1, day=min(keep or start.day, calendar.monthrange(year, month + 1)[1]))).isoformat()
 
 
 # ---- Settings ------------------------------------------------------------------------------------

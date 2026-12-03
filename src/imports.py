@@ -73,7 +73,7 @@ def parse(text: str) -> tuple[list[str], list[tuple[int, list[str]]]]:
     if not lines:
         raise BadBody("the file is empty")
     headers = [header.strip() for header in lines[0]]
-    if not all(headers) or len(set(headers)) != len(headers):
+    if not headers or not all(headers) or len(set(headers)) != len(headers):
         raise BadBody("every column needs a header, and no two columns may share one")
     rows = [(number, cells) for number, cells in enumerate(lines[1:], start=2) if any(cell.strip() for cell in cells)]
     return headers, rows
