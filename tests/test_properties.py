@@ -1,0 +1,275 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Andexor Network, Inc.
+# Author: Ed Jenkins
+
+"""Hypothesis makes inputs for the pure code and looks for one that breaks a rule that must always hold
+(specs/080-hypothesis/spec.md). The same inputs are made on every run.
+"""
+
+import pathlib
+import sys
+import json
+import unittest
+from datetime import date
+from typing import Any, cast
+from urllib.parse import urlsplit
+
+from hypothesis import HealthCheck, example, given, settings
+from hypothesis import strategies as st
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+import ai  # noqa: E402
+import imports  # noqa: E402
+import pages  # noqa: E402
+import records  # noqa: E402
+import scoring  # noqa: E402
+
+settings.register_profile(
+    "carmen", max_examples=300, derandomize=True, database=None, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much]
+)
+CARMEN = settings.get_profile("carmen")
+
+text = st.text(max_size=60)
+# Text that looks like what the code reads, so that the inputs get past the first check.
+pieces = st.sampled_from(
+    ["http", "https", "://", ":", "/", "\\", "@", ".", "www.", "acme", "com", " ", "-", "_", "[", "]", "?", "#", "%", "1", "9", "0", "2", "T", "+14:00", "-12:00", "{{", "}}", "<", ">", "pages", "\n", ",", '"', "é", "²", "\x00"]
+)
+likely = st.lists(pieces, max_size=14).map("".join)
+words = st.one_of(text, likely)
+leaves = st.one_of(st.none(), st.booleans(), st.integers(), st.floats(), words, st.sampled_from(["YES", "NO", "5", "-1", "1e999", "2027-01-15", "NaN"]))
+KEYS = ("criterion_id", "value", "key", "probability", "rationale", "source_url", "notes", "bands", "choices", "min", "max", "points", "code", "yes_at", "invert", "measured", "noul", "probabilities", "content", "type", "text", "message", "finish_reason", "stop_reason", "refusal", "c1", "c1.answerable")
+anything: st.SearchStrategy[Any] = st.recursive(
+    leaves, lambda inner: st.one_of(st.lists(inner, max_size=4), st.dictionaries(st.one_of(st.sampled_from(KEYS), text), inner, max_size=5)), max_leaves=20
+)
+objects: st.SearchStrategy[dict[str, Any]] = st.dictionaries(st.one_of(st.sampled_from(KEYS), text), anything, max_size=6)
+FIRST, LAST = date(1000, 1, 1), date(2999, 12, 31)  # the ends of the years Carmen reads (records.YEARS)
+days = st.one_of(st.sampled_from([FIRST, LAST]), st.dates(min_value=FIRST, max_value=LAST))
+moments = st.one_of(
+    words,
+    st.tuples(days.map(date.isoformat), st.sampled_from(["", "T00:00:00", "T00:00+14:00", "T23:59:59-12:00", "T10:30:00Z", " 3pm"])).map("".join),
+)
+FIELDS: list[dict[str, type]] = [cast("dict[str, type]", value) for name, value in vars(records).items() if name.endswith("_FIELDS") and isinstance(value, dict)]
+ANSWER_TYPES = ("YES_NO", "RATING", "NUMBER", "CHOICE", "OTHER")
+
+
+def criteria() -> st.SearchStrategy[dict[str, Any]]:
+    row = st.fixed_dictionaries({"points": st.one_of(st.floats(0, 1), leaves), "code": leaves, "min": leaves, "max": leaves})
+    config = st.fixed_dictionaries({}, optional={"bands": st.lists(row, max_size=3), "choices": st.lists(row, max_size=3), "invert": leaves, "yes_at": leaves})
+    return st.fixed_dictionaries(
+        {
+            "id": st.sampled_from(["c1", "c2", "c3"]),
+            "prompt": text,
+            "answer_type": st.sampled_from(ANSWER_TYPES),
+            "section": st.sampled_from(["FIT", "NEED"]),
+            "service_id": st.sampled_from(["s1", "s2"]),
+            "weight": st.floats(0.01, 100),
+            "active": st.sampled_from([0, 1]),
+            "enrichment_key": st.sampled_from([None, "k"]),
+            "config_json": st.one_of(st.none(), text, config.map(json.dumps)),
+        }
+    )
+
+
+class Records(unittest.TestCase):
+    @CARMEN
+    @given(st.sampled_from(FIELDS), st.data())
+    def test_a_body_is_cleaned_or_refused_and_never_breaks(self, fields: dict[str, type], data: st.DataObject) -> None:
+        body = data.draw(st.dictionaries(st.sampled_from(sorted(fields)), st.one_of(anything, moments), max_size=5))
+        try:
+            clean = records.clean(body, fields)
+        except records.BadBody:
+            return
+        self.assertEqual(records.clean(clean, fields), clean)  # what is stored is accepted as it is
+
+    @CARMEN
+    @given(moments)
+    @example("1000-01-01T00:00+01:00")  # inputs that broke a rule once are tried on every run
+    @example("2999-12-31T23:00-02:00")
+    def test_a_date_that_is_stored_is_read_again_the_same(self, given_text: str) -> None:
+        for read in (records.iso_date, records.iso_timestamp):
+            try:
+                stored = read(given_text)
+            except records.BadBody:
+                continue
+            self.assertEqual(read(stored), stored)
+
+    @CARMEN
+    @given(days, st.integers(1, 1200), st.one_of(st.none(), st.integers(1, 31)))
+    @example(LAST, 1, None)
+    def test_a_later_month_is_later_and_a_date_carmen_reads(self, day: date, months: int, keep: int | None) -> None:
+        try:
+            later = records.add_months(day.isoformat(), months, keep)
+        except records.BadBody:
+            return
+        self.assertGreater(later, day.isoformat())
+        self.assertEqual(records.iso_date(later), later)
+
+    @CARMEN
+    @given(words)
+    @example("%.A")
+    @example("https:// .acme.com")
+    @example("https://www.www.acme.com")
+    @example("https://www.www..acme.com")
+    def test_a_domain_is_derived_once_and_stays(self, website: str) -> None:
+        domain = records.derive_domain(website)
+        if domain is not None:
+            self.assertIn(".", domain)
+            self.assertEqual(domain, domain.lower())
+            self.assertEqual(records.derive_domain(domain), domain)
+
+    @CARMEN
+    @given(st.tuples(st.sampled_from(["", "https://", "www.", "https://www.www."]), words).map("".join))
+    def test_a_domain_behind_any_start_stays(self, website: str) -> None:
+        domain = records.derive_domain(website + ".acme.com")
+        if domain is not None:
+            self.assertEqual(records.derive_domain(domain), domain)
+
+    @CARMEN
+    @given(words)
+    def test_keys_names_and_values_are_made_once(self, value: str) -> None:
+        for make in (records.fact_key, records.slug, records.file_name_of):
+            self.assertEqual(make(make(value)), make(value))
+        for value_type in ("YES_NO", "DATE", None):
+            try:
+                made = records.fact_value(value, value_type)
+            except records.BadBody:
+                continue
+            self.assertEqual(records.fact_value(made, value_type), made)
+        records.mailbox(value)
+        records.whole_setting(value, 1)
+        records.download_header(records.file_name_of(value)).encode("ascii")
+
+    @CARMEN
+    @given(words, leaves)
+    def test_a_setting_is_judged_and_never_breaks(self, key: str, value: object) -> None:
+        for name in (key, "digest.days", "digest.recipient", "digest.time_zone", "digest.hour_local", "company.shared_hosts", "proposal.reuse_minutes"):
+            records.setting_problem(name, value)
+
+    @CARMEN
+    @given(words)
+    def test_a_filled_value_is_never_read_again(self, value: str) -> None:
+        self.assertEqual(records.fill("a {{x}} b", {"x": value}), f"a {value} b")
+
+
+class Scoring(unittest.TestCase):
+    @CARMEN
+    @given(criteria(), anything)
+    def test_points_are_from_0_to_1_or_none(self, criterion: dict[str, Any], value: Any) -> None:
+        earned = scoring.points(criterion, value)
+        self.assertTrue(earned is None or 0 <= earned <= 1, earned)
+        scoring.valid_config(criterion["answer_type"], criterion["config_json"])
+        scoring.fact_answer(criterion, {"k": value}, {"k": "YES_NO"})
+        scoring.from_fact(criterion, {"k": value})
+
+    @CARMEN
+    @given(st.lists(criteria(), max_size=5, unique_by=lambda row: row["id"]), st.dictionaries(st.sampled_from(["c1", "c2", "c3"]), leaves))
+    def test_scores_stay_in_range(self, rows: list[dict[str, Any]], answers: dict[str, Any]) -> None:
+        services = [{"id": "s1", "offered": 1, "active": 1}, {"id": "s2", "offered": 0, "active": 1}]
+        result = scoring.score(rows, answers, services, {})
+        for value in (result["fit_score"], result["need_score"], result["confidence"]):
+            self.assertTrue(value is None or 0 <= value <= 100, value)
+        self.assertIsNone(scoring.score(rows, {}, services, {})["recommendation"])  # nothing known recommends nothing
+
+
+class Imports(unittest.TestCase):
+    @CARMEN
+    @given(st.lists(st.one_of(words, st.sampled_from(["Company,Website\n", "a,b\r\n", '"'])), max_size=4).map("".join))
+    @example("\n")
+    def test_a_file_is_read_or_refused(self, content: str) -> None:
+        try:
+            headers, rows = imports.parse(content)
+            mapping = imports.check_mapping(headers, {headers[0]: "company.name"})
+            for _, cells in rows:
+                imports.row_values(headers, cells, mapping, {})
+        except records.BadBody:
+            return
+
+    @CARMEN
+    @given(st.lists(words, min_size=6, max_size=6))
+    def test_a_row_is_stored_or_refused(self, cells: list[str]) -> None:
+        headers = ["Company", "Website", "Staff", "Contact", "Email", "Since"]
+        targets = ["company.name", "company.website", "company.employee_count", "contact.name", "contact.email", "fact"]
+        try:
+            company, contact, _ = imports.row_values(headers, cells, dict(zip(headers, targets)), {"since": "DATE"})
+        except records.BadBody:
+            return
+        self.assertTrue(company.get("name") or company.get("website"))
+        self.assertTrue(not contact or contact.get("name") or contact.get("email"))
+
+    @CARMEN
+    @given(anything)
+    def test_a_mapping_is_checked_or_refused(self, mapping: Any) -> None:
+        try:
+            imports.check_mapping(["a", "b"], mapping)
+        except records.BadBody:
+            return
+
+
+class OutsideText(unittest.TestCase):
+    @CARMEN
+    @given(words)
+    def test_no_tag_survives(self, value: str) -> None:
+        cleaned = ai.untag(value, "pages|material")
+        self.assertNotRegex(cleaned.lower(), r"<\s*/?\s*(pages|material)\b")
+        self.assertEqual(len(cleaned), len(value))
+        self.assertNotIn("\n", ai.one_line(value))
+
+    @CARMEN
+    @given(words, words)
+    def test_a_fact_cannot_add_a_line_to_the_material(self, key: str, value: str) -> None:
+        made = ai.material({"name": value}, [{"key": key, "value": value}])
+        self.assertEqual(len(made.split("\n")), 5)  # the two headings, the name, the blank line, and the fact
+        ai.material_parts(made)
+
+    @CARMEN
+    @given(words)
+    def test_a_page_and_an_address_are_read_or_left(self, value: str) -> None:
+        _, links = pages.read(f"<p>{value}</p><a href=\"{value}\">about</a>")
+        for url in pages.pick_links("https://acme.com", [*links, (value, "about")], 5):
+            self.assertEqual((urlsplit(url).hostname or "").rstrip(".").removeprefix("www."), "acme.com")
+        address = pages.site_url(value)
+        if address is not None:
+            self.assertIn(urlsplit(address).scheme, ("http", "https"))
+
+
+class ModelReplies(unittest.TestCase):
+    @CARMEN
+    @given(anything)
+    def test_whatever_a_model_returns_is_cleaned(self, raw: Any) -> None:
+        facts = ai.clean_facts(raw, {"k": "DATE", "key": "YES_NO"})
+        self.assertEqual(ai.clean_facts(facts, {"k": "DATE", "key": "YES_NO"}), facts)
+        ai.clean_answers(raw, [{"id": "c1", "answer_type": "YES_NO", "config_json": None}])
+
+    @CARMEN
+    @given(objects)
+    def test_a_reply_is_read_or_fails_the_run(self, reply: dict[str, Any]) -> None:
+        for read in (lambda: ai.claude_check(200, reply), lambda: ai.claude_check(500, reply), lambda: ai.claude_text(reply), lambda: ai.workers_ai_text(reply)):
+            try:
+                read()
+            except ai.RunError:
+                pass
+        ai.claude_usage([reply])
+        ai.claude_searches([reply])
+        ai.workers_ai_usage([reply])
+
+    @CARMEN
+    @given(objects, st.sampled_from(["YES_NO", "RATING", "CHOICE", "NUMBER"]))
+    def test_a_judgment_is_kept_only_when_it_can_be_read(self, replies: dict[str, Any], kind: str) -> None:
+        criterion = {"id": "c1", "prompt": "Good?", "answer_type": kind, "config_json": None}
+        answers, _ = ai.typesafe_answers([criterion], replies, {})
+        for answer in answers:
+            self.assertTrue(0 <= answer["probability"] <= 1)
+
+    @CARMEN
+    @given(words)
+    def test_text_that_is_not_the_asked_shape_is_bad_output(self, value: str) -> None:
+        try:
+            ai.json_list(value, "facts")
+        except ai.BadOutput:
+            pass
+
+
+if __name__ == "__main__":
+    unittest.main()
