@@ -5,9 +5,12 @@
 """Guardrails that read the source and the deploy files, so that a class of fault cannot come back
 (specs/071-audit-quality-fixes/spec.md)."""
 
+import os
 import pathlib
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -123,6 +126,16 @@ class AuditSix(unittest.TestCase):
         body = SCRIPTS["deploy-prev.sh"].split("\nexpect() {")[1].split("\n}")[0]
         failing = body.split("then\n")[1].split("exit 1")[0]
         self.assertEqual([line for line in failing.splitlines() if line.strip().startswith(("echo", "cat")) and ">&2" not in line], [])
+
+    def test_only_a_call_that_sent_nothing_is_made_again(self):
+        script = SCRIPTS["deploy-prev.sh"]
+        wrapper = script[script.index("\ncurl() {") : script.index("\n}", script.index("\ncurl() {")) + 3]
+        for exit_code, tries in ((35, 4), (56, 1), (0, 1)):
+            stand_in = f'command() {{ echo call >> "$LOG"; return {exit_code}; }}'
+            with tempfile.TemporaryDirectory() as folder:
+                log = pathlib.Path(folder) / "log"
+                done = subprocess.run(["bash", "-c", f"{stand_in}\n{wrapper}\ncurl x"], env={"LOG": str(log), "PATH": os.environ["PATH"]}, capture_output=True, timeout=30)
+                self.assertEqual((done.returncode, len(log.read_text().split())), (exit_code, tries))
 
     def test_a_scheduler_run_is_checked_for_failed_steps(self):
         for name, text in SCRIPTS.items():

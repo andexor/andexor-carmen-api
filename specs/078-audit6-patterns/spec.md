@@ -52,7 +52,7 @@ Author: Ed Jenkins
 
 - **FR-018**: Before every deploy `tools/vendor.sh` makes pywrangler's lock file from `uv.lock` and fails when a version differs. The pipeline installs with `uv sync --locked`.
 - **FR-019**: A deploy by hand checks again, after the preview's smoke test, that it holds the current `main` with no local changes. Neither pipeline job loses a waiting run to a newer one. The Cloudflare token is given only to the steps that use it.
-- **FR-020**: A smoke test failure is always written to stderr, a wait for a run ends with a check of its status, and a scheduler call is checked for failed steps. A smoke test that stops halfway switches the stub model off. A local database that could not be built is removed.
+- **FR-020**: A smoke test failure is always written to stderr, a wait for a run ends with a check of its status, and a scheduler call is checked for failed steps. A smoke test that stops halfway switches the stub model off. A local database that could not be built is removed. A smoke test call whose TLS handshake fails is made again, up to 3 times; no other failure is.
 - **FR-021**: The handler tests run on the schema with its triggers.
 
 ## Not changed

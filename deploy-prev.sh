@@ -65,6 +65,21 @@ restore() {
 }
 trap 'code=$?; [[ ${code} -ne 0 && -n "${BASE:-}" ]] && restore; rm -f "${BODY}" "${HEAD}" "${FILE}" "${CALLS}" "${SPEC}"' EXIT
 
+# A TLS handshake that fails (curl exit 35) sent nothing, so the call is made again, also when it
+# writes. Seen from the pipeline during a network problem at one Cloudflare data center. Every other
+# failure stands (specs/078-audit6-patterns/spec.md).
+curl() {
+    local out code try
+    for try in 1 2 3 4; do
+        code=0
+        out=$(command curl "$@") || code=$?
+        ((code == 35 && try < 4)) || break
+        echo "the TLS handshake failed, so nothing was sent: try $((try + 1))" >&2
+    done
+    printf '%s' "${out}"
+    return "${code}"
+}
+
 # expect <status> <text the body must contain, or '' for any body> <curl arguments, the URL last>
 expect() {
     local want=$1 text=$2 status
