@@ -81,7 +81,7 @@ def stub_answer(criterion: Row) -> str | None:
             config: Any = json.loads(criterion.get("config_json") or "{}")
             choices: list[Any] = config.get("choices") or []
             return str(choices[seed % len(choices)]["code"]) if choices else None
-        except (ValueError, AttributeError, KeyError, TypeError):
+        except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
             return None
     return None
 
@@ -144,7 +144,7 @@ def untag(value: str, tags: str) -> str:
 
 def company_text(company: Row) -> str:
     """The company as data for a prompt: the same fields a scoring model is given."""
-    return "\n".join(f"{column}: {company[column]}" for column in COMPANY_FACTS if company.get(column) is not None)
+    return "\n".join(f"{column}: {one_line(company[column])}" for column in COMPANY_FACTS if company.get(column) is not None)
 
 
 def keys_text(keys: list[Row]) -> str:
@@ -163,7 +163,7 @@ def criteria_text(criteria: list[Row]) -> str:
                 config: Any = json.loads(criterion.get("config_json") or "{}")
                 choices: list[Any] = config.get("choices") or []
                 item["choices"] = [{"code": choice["code"], "label": choice.get("label")} for choice in choices]
-            except (ValueError, AttributeError, KeyError, TypeError):
+            except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
                 item["choices"] = []
         lines.append(json.dumps(item))
     return "\n".join(lines)
@@ -262,6 +262,9 @@ def claude_check(status: int, reply: Row) -> None:
         raise RunError("Claude declined the request")
     if reason == "max_tokens":
         raise RunError("Claude's answer was cut off at the token limit")
+    # Only a reason that is known to mean a complete answer, or a pause, counts (specs/078-audit6-patterns/spec.md).
+    if reason not in ("end_turn", "stop_sequence", "pause_turn"):
+        raise RunError(f"Claude's answer is not complete (stop reason {str(reason)[:60]})")
 
 
 def claude_text(reply: Row) -> str:
@@ -315,7 +318,7 @@ def json_list(text: str, key: str) -> list[Any]:
     try:
         data: Any = json.loads(text)
         found: Any = data[key]
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, RecursionError) as e:
         raise BadOutput(f"the reply is not the JSON that was asked for: {type(e).__name__}") from e
     if not isinstance(found, list):
         raise BadOutput(f"{key} is not a list")
@@ -484,8 +487,11 @@ def workers_ai_text(reply: Row) -> str:
     message: Any = first.get("message") if isinstance(first.get("message"), dict) else {}
     if message.get("refusal"):
         raise RunError("The model declined the request")
-    if first.get("finish_reason") == "length":
+    reason = first.get("finish_reason")
+    if reason == "length":
         raise RunError("The model's answer was cut off at the token limit")
+    if reason != "stop":
+        raise RunError(f"The model's answer is not complete (finish reason {str(reason)[:60]})")
     content = message.get("content")
     return content.strip() if isinstance(content, str) else ""
 
@@ -634,7 +640,7 @@ def _choices(criterion: Row) -> dict[str, str]:
         config: Any = json.loads(criterion.get("config_json") or "{}")
         choices: list[Any] = config.get("choices") or []
         return {str(choice["code"]): str(choice.get("label") or choice["code"]) for choice in choices}
-    except (ValueError, AttributeError, KeyError, TypeError):
+    except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
         return {}
 
 
@@ -744,8 +750,11 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
         chances: Any = reply.get("probabilities")
         if not isinstance(chances, dict) or not chances:
             continue  # no judgment came back, so there is nothing to note; every judgment that did is in the log
+        read = {str(name): _chance(chance) for name, chance in cast(dict[Any, Any], chances).items()}
+        if any(chance is None for chance in read.values()):
+            continue  # one unreadable chance leaves the pick unknown: a missing number is not zero
         # The most likely level or option. A rating's average is not used: it is pulled to the middle.
-        ranked = {str(name): _chance(chance) or 0.0 for name, chance in cast(dict[Any, Any], chances).items()}
+        ranked = {name: cast(float, chance) for name, chance in read.items()}
         top = max(ranked, key=lambda name: ranked[name])
         if answerable is None or answerable < ANSWERABLE_AT:
             leave(criterion, "WEAK_EVIDENCE", top, ranked[top], answerable)
@@ -813,6 +822,8 @@ class TypeSafe:
             # The reply names the version that answered. It is the pinned one: see specs/027-pin-jev-version/spec.md.
             tokens["model_id_used"] = _text(reply.get("model"), 200)
         answers, unknown = typesafe_answers(criteria, judged, parts)
+        if questions and not answers and not unknown:
+            raise RunError("Jev's reply holds no judgment that can be read")
         # Kept apart from the answers: a model's own output can never say what an answer rests on.
         marks = {answer["criterion_id"]: {"basis": answer["basis"], "evidence": answer["evidence"], "evidence_needed": ANSWERABLE_AT} for answer in answers}
         return {"answers": answers, "marks": marks, "unknown": unknown, **tokens}
@@ -829,6 +840,10 @@ def model_problem(model: Row) -> str | None:
         return "the provider has no adapter"
     if model.get("provider") == "WORKERS_AI" and model.get("model_id") not in WORKERS_AI_CONTEXT:
         return "this Workers AI model has no context size in the code"
+    if model.get("provider") == "TYPESAFE" and model.get("can_research"):
+        return "this provider only scores"
+    if model.get("provider") == "WORKERS_AI" and model.get("web_search"):
+        return "this provider has no web search"
     return None
 
 
@@ -844,6 +859,12 @@ def _text(value: object, limit: int) -> str | None:
 
 def _count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _web_address(value: object) -> str | None:
+    """A source that a screen may link to: a web address, never another scheme."""
+    text = _text(value, 2000)
+    return text if text and text.lower().startswith(("http://", "https://")) else None
 
 
 NO_VALUE = ("not provided", "not found", "not available", "not specified", "not stated", "not mentioned", "unknown", "n/a", "none", "null")
@@ -870,7 +891,7 @@ def clean_facts(raw: object, key_types: dict[str, str]) -> list[Row]:
             {
                 "key": key,
                 "value": value,
-                "source_url": _text(fact.get("source_url"), 2000),
+                "source_url": _web_address(fact.get("source_url")),
                 "notes": _text(fact.get("notes"), 2000),
             }
         )

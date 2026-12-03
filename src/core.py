@@ -7,11 +7,13 @@ database writes and their guards, the change log, and queries that more than one
 """
 
 import functools
+import inspect
 import json
 import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import Query, Depends, FastAPI, Request
@@ -166,7 +168,7 @@ def describe(schema: dict[str, Any], routes: list[Any]) -> None:
     errors it really answers, and that Cloudflare Access stands in front of all but the health check."""
     refusal = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}}
     found: dict[str, Any] = {}
-    reasons = {"400": "The request is not valid", "401": "No valid Cloudflare Access token", "403": "The caller's role may not do this", "404": "No such record"}
+    reasons = {"400": "The request is not valid", "401": "No valid Cloudflare Access token", "403": "The caller's role may not do this", "404": "No such record", "409": "The request conflicts with what is stored", "413": "The upload is too large"}
     for route in routes:
         if not isinstance(route, APIRoute) or not route.include_in_schema:
             continue
@@ -194,6 +196,9 @@ def describe(schema: dict[str, Any], routes: list[Any]) -> None:
                 operation["security"] = []
                 continue
             wanted = ["401", "403"] + (["400"] if invalid else []) + (["404"] if "{" in route.path else [])
+            # Any write can be refused as a conflict: a duplicate, a record that moved, or one still in use.
+            wanted += ["409"] if needed != READ and (route.methods or set()) - {"GET"} else []
+            wanted += ["413"] if "413" in inspect.getsource(inspect.unwrap(route.endpoint)) else []
             for status in sorted(wanted):
                 operation["responses"][status] = {"description": reasons[status], **refusal}
     components: dict[str, Any] = schema.setdefault("components", {})
@@ -439,6 +444,53 @@ def db_status(e: Exception) -> int:
     if "constraint failed" in text or "SRT violation" in text or "task link outside" in text:
         return 400
     return 500
+
+
+# Work from the queue that costs money or collides with itself is claimed in one statement
+# (specs/078-audit6-patterns/spec.md). key names the work, holder the start of it: a delivery of the
+# same start that the queue repeats takes the claim over, any other waits until it is done or old.
+CLAIM_FREE = (
+    "(done_at IS NOT NULL AND (?4 = 0 OR holder <> ?2)) OR (done_at IS NULL AND ((?5 = 1 AND holder = ?2)"
+    " OR julianday(claimed_at) <= julianday('now', ?6)))"
+)
+
+
+async def claim_job(
+    database: Any, key: str, holder: str, minutes: int, once: bool = False, redelivered: bool = False, ask: bool = False
+) -> tuple[str, str]:
+    """Claim a piece of queued work. Returns (outcome, mine): OURS, CUT_OFF (taken from a holder that
+    never finished), BUSY (another holds it), or DONE (once: this start was carried out already).
+    mine is the claim's own moment, which finish_job needs. With ask, a claim that another holds is
+    marked in the same transaction, so a holder that finishes at that moment still sees it."""
+    mine = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    sql = (
+        "INSERT INTO job_claim (key, holder, claimed_at) VALUES (?1, ?2, ?3) ON CONFLICT (key) DO UPDATE SET"
+        f" holder = ?2, claimed_at = ?3, done_at = NULL, asked = 0 WHERE {CLAIM_FREE} RETURNING key"
+    )
+    mark = "UPDATE job_claim SET asked = 1 WHERE key = ?1 AND ?3 = 1 AND done_at IS NULL AND holder <> ?2"
+    held, taken, _ = await database.batch(
+        [
+            database.prepare("SELECT holder, done_at FROM job_claim WHERE key = ?").bind(key),
+            database.prepare(sql).bind(key, holder, mine, int(once), int(redelivered), f"-{minutes} minutes"),
+            database.prepare(mark).bind(key, holder, int(ask)),
+        ]
+    )
+    before: Row | None = held["results"][0] if held["results"] else None
+    if taken["results"]:
+        return ("CUT_OFF" if before and not before["done_at"] else "OURS"), mine
+    return ("DONE" if once and before and before["done_at"] and before["holder"] == holder else "BUSY"), mine
+
+
+async def finish_job(database: Any, key: str, mine: str) -> bool:
+    """Mark a claim's work as done, and say whether a person asked for it again meanwhile. A claim
+    that another has taken over is left alone."""
+    held, _ = await database.batch(
+        [
+            database.prepare("SELECT asked FROM job_claim WHERE key = ? AND claimed_at = ?").bind(key, mine),
+            database.prepare(f"UPDATE job_claim SET done_at = {NOW}, asked = 0 WHERE key = ? AND claimed_at = ?").bind(key, mine),
+        ]
+    )
+    return bool(held["results"] and held["results"][0]["asked"])
 
 
 # An edit is written only while every field it changes still holds the value the edit read
@@ -741,15 +793,22 @@ async def audit(
     company's timeline. The caller puts that statement first in the same transaction as the change,
     so the change cannot happen without its record.
 
-    The result is a list of statements. It is empty when there is no company (a service, a rubric
-    question, a task with no company): the timeline belongs to a company, so the Worker log is the
+    The result is a list of statements. With no company (a service, a rubric question, a task with no
+    company) it holds only the guard: the timeline belongs to a company, so the Worker log is the
     only record of such a change.
     """
     body = describe_change(what, before, after, await link_names(request, before, after), subject)
+    if after is not None and not body:
+        # The changes came to nothing: no line, no entry (specs/078-audit6-patterns/spec.md). The guard stays.
+        return [edit_guard(db(request), guard[0], guard[1], before, after)] if guard and after else []
     old = before if after is None else {column: before.get(column) for column in after}
     log_change(request, body, company_id, {"before": old, "after": after})
+    # A delete holds everything its entry says the record held, the owner and status it was allowed by
+    # among them, so before names every such column, also an empty one (specs/077-audit5-classes/spec.md).
+    # It holds them also with no company, where there is no entry (specs/078-audit6-patterns/spec.md).
+    held_still = [edit_guard(db(request), guard[0], guard[1], before, before if after is None else after)] if guard else []
     if company_id is None:
-        return []
+        return held_still
     entry = {
         "id": str(uuid.uuid4()),
         "company_id": company_id,
@@ -757,9 +816,6 @@ async def audit(
         "body": body,
         "created_by": request.state.identity["id"],
     }
-    # A delete holds everything its entry says the record held, the owner and status it was allowed by
-    # among them, so before names every such column, also an empty one (specs/077-audit5-classes/spec.md).
-    held_still = [edit_guard(db(request), guard[0], guard[1], before, before if after is None else after)] if guard else []
     return [*held_still, insert(db(request), "activity", entry)]
 
 

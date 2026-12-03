@@ -29,6 +29,7 @@ entity enrichment_fact
 entity enrichment_key
 entity fact_cleared
 entity import_batch
+entity job_claim
 entity notification
 entity rubric_answer
 entity rubric_cleared

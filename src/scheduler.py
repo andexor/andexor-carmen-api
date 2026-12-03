@@ -73,6 +73,8 @@ ALERTS_DUE = (
 STAMP = "'%Y-%m-%dT%H:%M:%SZ'"
 
 
+# Each unsent message is named in one digest only, so this list is not cut like the others.
+UNSENT_ROWS = 500
 UNSENT = (
     "SELECT kind, subject, status, created_at FROM notification WHERE status IN ('QUEUED', 'FAILED')"
     f" AND created_at <= strftime({STAMP}, 'now', '-1 hour') AND created_at > coalesce((SELECT strftime({STAMP}, max(created_at), '-1 hour')"
@@ -217,14 +219,14 @@ async def daily_digest(
             database.prepare(TODAY_TASKS.format("<")).bind(date, DIGEST_ROWS + 1),
             database.prepare(TODAY_RENEWING).bind(notice_days, notice_days, date, DIGEST_ROWS + 1),
             database.prepare(TODAY_UNSCORED).bind(DIGEST_ROWS + 1),
-            database.prepare(UNSENT).bind(DIGEST_ROWS + 1),
+            database.prepare(UNSENT).bind(UNSENT_ROWS + 1),
         ]
     )
     # A day with nothing to report still gets its digest, which says so (specs/023-weekday-digest/spec.md).
     lists: dict[str, list[Row]] = {name: result["results"] for name, result in zip(names, results, strict=True)}
     if settings.get(RESCORE_AUTO) == "OFF" and settings.get(RESCORE):
         lists["rescoring_off"] = [{"requested": settings[RESCORE]}]  # so the switch is not left OFF unnoticed
-    sections = notify.digest_sections(lists, DIGEST_ROWS)  # one row more was read, to know whether a list was cut
+    sections = notify.digest_sections(lists, DIGEST_ROWS, {"unsent": UNSENT_ROWS})  # one row more was read, to know whether a list was cut
     sections = sections or notify.NOTHING
     subject, body = notify.render("digest", date=date, sections=sections)
     # Another run at the same moment may have made today's digest since the check above.

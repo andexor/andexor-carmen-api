@@ -174,6 +174,9 @@ def fixed_moment(text: str) -> datetime | None:
     return None
 
 
+YEARS = (1000, 2999)
+
+
 def parse_moment(text: str) -> datetime:
     """The date or date and time the text states. Raises BadBody when it is not one of the forms in
     DATE_FORMATS and TIME_FORMATS, or ISO 8601.
@@ -184,6 +187,8 @@ def parse_moment(text: str) -> datetime:
     """
     moment = fixed_moment(text)
     if moment:
+        if not YEARS[0] <= moment.year <= YEARS[1]:  # date arithmetic ends at the year 9999
+            raise BadBody("a date is too far away")
         return moment
     raise BadBody("a date is not understood")  # the text itself is not logged: it is the caller's data
 
@@ -232,6 +237,9 @@ def iso(column: str, text: str) -> str:
 
 # A number from a caller is bounded: the database holds 64 bits, and a count of months or days goes into
 # date arithmetic, which ends at the year 9999. A new column of that kind is added to RANGES.
+# Text is bounded too: the database refuses a value of 2,000,000 bytes, and a timeline entry holds the
+# old and the new value in one (specs/078-audit6-patterns/spec.md).
+MOST_TEXT = 100_000
 MOST_NUMBER = 10**15
 MOST_NOTICE_DAYS = 3650
 RANGES: dict[str, tuple[int, int]] = {"term_months": (1, 1200), "renewal_notice_days": (0, MOST_NOTICE_DAYS)}
@@ -248,6 +256,8 @@ def clean(body: Values, fields: dict[str, type]) -> Values:
         if isinstance(value, str) and kind is str:
             value = value.strip() or None
             if value:
+                if len(value) > MOST_TEXT:
+                    raise BadBody(f"{key} is longer than {MOST_TEXT} characters")
                 value = iso(key, value)
         elif kind is float and type(value) is int and abs(value) < 10**15:  # 2 is a number of dollars too
             value = float(value)

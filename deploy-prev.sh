@@ -27,6 +27,7 @@ echo "Applying migrations to the preview database..."
 python3 tools/migrate.py prev
 
 echo "Deploying the preview..."
+./tools/vendor.sh
 uv run pywrangler deploy --env preview
 
 echo "Health check..."
@@ -52,11 +53,32 @@ restore() {
     local body='{"rescore.auto":"ON"'
     [[ -n "${MINC:-}" ]] && body+=",\"score.min_confidence\":\"${MINC}\""
     [[ -n "${ROWS:-}" ]] && body+=",\"import.max_rows\":\"${ROWS}\""
+    # The stub model that a run switched on is switched off, as in production.
+    if [[ -n "${STUB:-}" ]]; then
+        curl -sS --fail -o /dev/null -X PATCH -H 'Content-Type: application/json' -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
+            -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" -d '{"active":false}' "${BASE}/ai/models/${STUB}" \
+            || echo "The stub model could not be switched off on the preview."
+    fi
     curl -sS --fail -o /dev/null -X PATCH -H 'Content-Type: application/json' -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" -d "${body}}" "${BASE}/settings" \
         || echo "The settings could not be put back: check score.min_confidence, import.max_rows, and rescore.auto on the preview."
 }
 trap 'code=$?; [[ ${code} -ne 0 && -n "${BASE:-}" ]] && restore; rm -f "${BODY}" "${HEAD}" "${FILE}" "${CALLS}" "${SPEC}"' EXIT
+
+# A TLS handshake that fails (curl exit 35) sent nothing, so the call is made again, also when it
+# writes. Seen from the pipeline during a network problem at one Cloudflare data center. Every other
+# failure stands (specs/078-audit6-patterns/spec.md).
+curl() {
+    local out code try
+    for try in 1 2 3 4; do
+        code=0
+        out=$(command curl "$@") || code=$?
+        ((code == 35 && try < 4)) || break
+        echo "the TLS handshake failed, so nothing was sent: try $((try + 1))" >&2
+    done
+    printf '%s' "${out}"
+    return "${code}"
+}
 
 # expect <status> <text the body must contain, or '' for any body> <curl arguments, the URL last>
 expect() {
@@ -66,9 +88,10 @@ expect() {
         -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" "$@")
     if [[ "${status}" != "${want}" ]] || { [[ -n "${text}" ]] && ! grep -q "${text}" "${BODY}"; }; then
-        echo "FAILED: curl $* returned ${status}, expected ${want} with ${text}"
-        cat "${BODY}"
-        echo
+        # To stderr: many calls send their output to /dev/null, and a failure must still be read.
+        echo "FAILED: curl $* returned ${status}, expected ${want} with ${text}" >&2
+        cat "${BODY}" >&2
+        echo >&2
         exit 1
     fi
     record "${status}" "$@"
@@ -440,6 +463,7 @@ for attempt in $(seq 1 60); do
     [[ "${STATUS}" == "SUCCEEDED" || "${STATUS}" == "FAILED" ]] && break
     sleep 2
 done
+expect 200 '"status":"SUCCEEDED"' "${BASE}/runs/${TRIED_SCORING}"
 expect 200 '"applied_at":null' "${BASE}/runs/${TRIED_SCORING}"
 expect 200 '"decision":"PROPOSED"' "${BASE}/runs/${TRIED}"
 expect 200 '"decision":"ACCEPTED"' -X POST "${JSON[@]}" -d '{"all":"ACCEPTED"}' "${BASE}/runs/${TRIED}/facts/decide"
@@ -463,6 +487,7 @@ for attempt in $(seq 1 60); do
     [[ "${STATUS}" == "SUCCEEDED" || "${STATUS}" == "FAILED" ]] && break
     sleep 2
 done
+expect 200 '"status":"SUCCEEDED"' "${BASE}/runs/${MEASURED}"
 expect 200 'Measured, not judged: the fact pagespeed_mobile is 95, and 90 or more is YES.' "${BASE}/runs/${MEASURED}"
 # The stub is switched off again, as it is in production: the preview's settings must not drift away
 # from production's because a test ran.
@@ -753,6 +778,7 @@ rescored
 expect 200 '"key":"rescore.auto","value":"OFF"' "${PATCH[@]}" -d '{"rescore.auto":"OFF"}' "${BASE}/settings"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":$((MINC > 0 ? MINC - 1 : 1))}" "${BASE}/settings"
 expect 200 '"rescored":0' -X POST "${BASE}/scheduler/run?pipeline=true"
+expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
 # A recompute that a person asks for runs all the same, and clears the request.
 expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
 rescored

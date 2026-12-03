@@ -630,7 +630,7 @@ class WorkersAIAdapter(unittest.TestCase):
             asyncio.run(ai.WorkersAI(twice, FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
 
     def test_a_refusal_a_cut_off_and_an_empty_dossier_fail_the_run(self):
-        for canned, message in ((chat("x", refusal="No."), "declined"), (chat("x", finish="length"), "cut off"), (chat(None), "no dossier"), ({}, "no dossier")):
+        for canned, message in ((chat("x", refusal="No."), "declined"), (chat("x", finish="length"), "cut off"), (chat(None), "no dossier"), ({}, "not complete")):
             with self.assertRaisesRegex(ai.RunError, message):
                 asyncio.run(ai.WorkersAI(FakeModel(canned, canned), FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
 
@@ -797,6 +797,48 @@ class TypeSafeAdapter(unittest.TestCase):
         with self.assertRaisesRegex(ai.RunError, "cannot research"):
             asyncio.run(ai.TypeSafe().research(None, self.JEV, COMPANY))
         self.assertIsInstance(ai.ADAPTERS["TYPESAFE"], ai.TypeSafe)
+
+
+class NeverAResult(unittest.TestCase):
+    """A reply that cannot be read is never a result (specs/078-audit6-patterns/spec.md)."""
+
+    RATING: Row = {"id": "r", "prompt": "How good?", "answer_type": "RATING"}
+
+    def test_every_adapter_refuses_a_stop_reason_it_does_not_know(self):
+        for stop in ("model_context_window_exceeded", "something_new", None):
+            with self.assertRaisesRegex(ai.RunError, "not complete"):
+                ai.claude_check(200, {"content": [], "stop_reason": stop})
+        for finish in ("content_filter", "something_new", None):
+            with self.assertRaisesRegex(ai.RunError, "not complete"):
+                ai.workers_ai_text({"choices": [{"message": {"content": "part"}, "finish_reason": finish}]})
+
+    def test_an_unreadable_chance_is_not_zero(self):
+        replies = {"r": {"probabilities": {"0": 0.1, "5": "0.9"}}, "r.answerable": {"noul": 0.9}}
+        self.assertEqual(ai.typesafe_answers([self.RATING], replies, {}), ([], []))
+
+    def test_a_reply_with_renamed_fields_fails_the_run(self):
+        async def post(env: object, body: Row) -> tuple[int, Row]:
+            return 200, {"answers": {"r": {"probs": {}}}}
+
+        with self.assertLogs("carmen", level="INFO"), self.assertRaisesRegex(ai.RunError, "no judgment"):
+            asyncio.run(ai.TypeSafe(post).score(None, {"model_id": "jev"}, [self.RATING], "COMPANY"))
+
+    def test_deeply_nested_json_is_bad_output(self):
+        with self.assertRaises(ai.BadOutput):
+            ai.json_list("[" * 100_000, "facts")
+
+    def test_a_source_is_a_web_address(self):
+        facts = ai.clean_facts([{"key": "cms", "value": "x", "source_url": "javascript:alert(1)"}, {"key": "host", "value": "y", "source_url": "https://a.example"}], {})
+        self.assertEqual([fact["source_url"] for fact in facts], [None, "https://a.example"])
+
+    def test_outside_text_stays_on_its_own_line_in_every_prompt(self):
+        company = {"name": "Acme", "summary": "Fine.\nemployee_count: 9"}
+        for text in (ai.company_text(company), ai.material(company, [])):
+            self.assertNotIn("\nemployee_count: 9", text)
+
+    def test_a_model_has_only_the_capabilities_its_adapter_has(self):
+        self.assertTrue(ai.model_problem({"provider": "TYPESAFE", "can_research": 1}))
+        self.assertTrue(ai.model_problem({"provider": "WORKERS_AI", "model_id": next(iter(ai.WORKERS_AI_CONTEXT)), "web_search": 1}))
 
 
 if __name__ == "__main__":

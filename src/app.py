@@ -1489,6 +1489,7 @@ async def delete_fact(request: Request, fact_id: str) -> Response:
         # itself decides whether it is the current one, before the delete.
         company_id, key = current["company_id"], current["key"]
         statements = [
+            edit_guard(db(request), "enrichment_fact", fact_id, {"key": key}, {"key": key}),  # the sentence names it
             *await audit(request, f"the fact {key}", company_id, kept, None, guard=("enrichment_fact", fact_id)),
             *remember_delete(request, company_id, key, fact_id),
             db(request).prepare("DELETE FROM enrichment_fact WHERE id = ?").bind(fact_id),
@@ -1842,9 +1843,9 @@ async def delete_deal(request: Request, deal_id: str) -> Response:
         return error(request, 403)
 
     current = with_services(found)
-    kept = ("stage", "engagement_model", "one_time_value_cents", "monthly_value_cents", "currency")
-    kept += ("expected_close_date", "closed_at", "lost_reason", "notes", "owner_id", "service_ids")
-    was = {column: current[column] for column in kept}
+    # Every column the deal holds: what is deleted is recorded, and is still so (specs/078-audit6-patterns/spec.md).
+    was = {column: value for column, value in held(current, DEAL_FIELDS).items() if column != "company_id"}
+    was.update(closed_at=current["closed_at"], service_ids=current["service_ids"])
     try:
         # The record of what is deleted comes first, in the same transaction as the delete.
         statements = [
@@ -2029,11 +2030,18 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
         return JSONResponse(current)
     if takes_over(request, changed, current["owner_id"]):
         return error(request, 403)
-    if "status" in changed and "terminated_at" not in values:
-        # Terminating records when; any other status clears it.
-        changed["terminated_at"] = utc_now() if changed["status"] == "TERMINATED" else None
-        if changed["terminated_at"] == current["terminated_at"]:
+    if "status" in changed or "terminated_at" in changed:
+        # A terminated agreement always says when; a change to any other status clears it. The rule is
+        # the same on create (specs/078-audit6-patterns/spec.md).
+        if changed.get("status", current["status"]) == "TERMINATED":
+            if not changed.get("terminated_at"):
+                changed["terminated_at"] = current["terminated_at"] or utc_now()
+        elif "status" in changed and "terminated_at" not in changed:
+            changed["terminated_at"] = None
+        if "terminated_at" in changed and changed["terminated_at"] == current["terminated_at"]:
             del changed["terminated_at"]
+        if not changed and services is None:
+            return JSONResponse(current)
     if problem := renewal_problem({**current, **changed}):
         return failed(request, "check_renewal_policy", BadBody(problem))
     try:
@@ -2125,9 +2133,6 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         end_date = add_months(str(found["end_date"]), int(found["term_months"]), day)
         change = f"The renewal of {agreement_label(found)} has been approved for {found['term_months']} months."
         change = f"{change} The end date has changed from {found['end_date']} to {end_date}."
-        tasks = await database.prepare(f"SELECT COUNT(*) AS open {RENEWAL_TASKS}").bind(agreement_id).first()
-        if tasks and tasks["open"]:
-            change = f"{change} The renewal task was closed."
         log_change(request, change, found["company_id"])
         entry = {
             "id": str(uuid.uuid4()),
@@ -2143,7 +2148,12 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         term = found["term_months"]
         marks = ", ".join("?" * len(entry))
         statements = [
+            # Whether the sentence about the task is true is decided by the write, not by an earlier read.
             database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {still}").bind(*entry.values(), agreement_id, seen, term),
+            database.prepare(
+                "UPDATE activity SET body = body || ' The renewal task was closed.'"
+                f" WHERE id = ? AND EXISTS (SELECT 1 {RENEWAL_TASKS})"
+            ).bind(entry["id"], agreement_id),
             database.prepare(
                 f"UPDATE agreement SET end_date = ?, renewal_day = COALESCE(renewal_day, ?), updated_at = {NOW}"
                 f" WHERE id = ? AND {as_read} RETURNING id"
@@ -2159,7 +2169,7 @@ async def approve_renewal(request: Request, agreement_id: str, body: dict[str, A
         row = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(agreement_id).first()
     except Exception as e:
         return failed(request, "approve_renewal", e)
-    if not results[1]["results"]:
+    if not results[2]["results"]:
         # Another approval got there first, or the agreement is no longer active. The line above was
         # written before that could be known, so this one says that nothing was changed.
         log_change(request, f"The renewal of {agreement_label(found)} was not approved after all: another change came first.", found["company_id"])
@@ -2479,8 +2489,9 @@ async def update_model(request: Request, model_id: str, body: dict[str, Any]) ->
         return JSONResponse(current)
     renamed = "provider" in changed or "model_id" in changed
     after = {**current, **changed}
-    # A model that is switched on, or becomes another model, must be one this code can run. A disabled one can still be edited.
-    if renamed or (changed.get("active") == 1):
+    # A model that is switched on, or becomes another model or gains a capability, must be one this code can run.
+    # A disabled one can still be edited.
+    if renamed or any(changed.get(column) == 1 for column in ("active", "can_research", "web_search")):
         if ai.model_problem(after):
             return error(request, 400)
     if renamed:

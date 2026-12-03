@@ -27,7 +27,12 @@ if [[ ! -d .wrangler/state/v3/d1 ]]; then
     for file in db/carmen/[0-9][0-9][0-9][0-9]_*.sql; do
         [[ "${file}" == *.base.sql ]] && continue
         echo "Applying $(basename "${file}") to the local database"
-        uv run pywrangler d1 execute "${DB_NAME}" --local --file "${file}" > /dev/null
+        if ! uv run pywrangler d1 execute "${DB_NAME}" --local --file "${file}" > /dev/null; then
+            # A half-built database would be taken for a whole one by the next run.
+            rm -rf .wrangler/state/v3/d1
+            echo "FAILED: ${file} could not be applied, so the local database was removed" >&2
+            exit 1
+        fi
     done
 fi
 

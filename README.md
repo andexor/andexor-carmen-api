@@ -83,6 +83,7 @@ Nothing is served from `workers.dev`.
 | `test-unit.sh` | The schema checks, the strict type check (Pyright, as Pylance uses), then the unit tests: roles, token claims, record rules, the scoring engine, allowed origins, every route declares an action |
 | `run.sh` | Local run at `http://localhost:8787`, with a local database built from the migrations. Acts as the user named by `DEV_USER_EMAIL` in `.dev.vars` |
 | `preview-create.sh` | Finds or creates the preview database, bucket, and queue, and applies the migrations. Safe to run again |
+| `tools/vendor.sh` | Makes the deploy's lock file from `uv.lock`, vendors the packages, and fails when a deployed version is not the tested one. Every deploy runs it |
 | `deploy-prev.sh` | Runs `test-unit.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
 | `test-digest.sh` | Runs the scheduler on the preview now and sends today's digest at once, without waiting for its hour. The preview sends email by itself, as production does. Not part of the pipeline |
 | `test-ai.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or a scoring-only model such as Jev with `--research`). `run` costs money. Not part of the pipeline |

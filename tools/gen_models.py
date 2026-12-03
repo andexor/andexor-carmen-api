@@ -58,15 +58,16 @@ def migrations() -> list[pathlib.Path]:
     return files
 
 
-def database(files: list[pathlib.Path]) -> sqlite3.Connection:
-    """The schema with no triggers: they are not needed here, and theirs need a newer SQLite than some Pythons have."""
+def database(files: list[pathlib.Path], triggers: bool = False) -> sqlite3.Connection:
+    """The schema, with its triggers only when asked: the models do not need them, and theirs need a newer
+    SQLite than some Pythons have. A test of a handler asks, so that it runs on what the database really holds."""
     connection = sqlite3.connect(":memory:")
     for file in files:
         statement = ""
         for line in file.read_text().splitlines(keepends=True):
             statement += line
             if sqlite3.complete_statement(statement):
-                if not re.match(r"(CREATE|DROP)\s+TRIGGER", re.sub(r"--[^\n]*", "", statement).strip(), re.IGNORECASE):
+                if triggers or not re.match(r"(CREATE|DROP)\s+TRIGGER", re.sub(r"--[^\n]*", "", statement).strip(), re.IGNORECASE):
                     connection.execute(statement)
                 statement = ""
     return connection

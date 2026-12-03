@@ -44,6 +44,7 @@ entity ai_run {
   * applied_manually : INTEGER
     applied_by : TEXT <<FK>>
     apply_skipped : TEXT <<SRT APPLY_SKIP>>
+    proposals_start : TEXT
 }
 
 entity ai_run_answer {

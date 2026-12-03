@@ -243,14 +243,14 @@ class QueueMessageTest(unittest.TestCase):
         calls: list[str] = []
         done: list[str] = []
 
-        async def run(_: object, run_id: str) -> bool:
+        async def run(_: object, run_id: str, redelivered: bool = False) -> bool:
             calls.append(run_id)
             return handled
 
         message = SimpleNamespace(body=body, ack=lambda: done.append("ack"), retry=lambda: done.append("retry"))
         entry = worker.Default()
         entry.env = SimpleNamespace()
-        async def rescore(_: object, force: bool) -> None:
+        async def rescore(_: object, force: bool, redelivered: bool = False) -> None:
             calls.append("forced" if force else "rescore")
 
         with mock.patch.object(worker, "process_run", run), mock.patch.object(worker, "process_rescore", rescore):
@@ -339,6 +339,9 @@ class Scores:
         return []
 
     async def batch(self, statements: list[Statement]) -> list[dict[str, Any]]:
+        if "FROM job_claim" in statements[0].sql:  # the claim is free; its own tests run on the real schema
+            claimed: list[dict[str, Any]] = [{"results": []}, {"results": [{"key": "rescore"}]}, {"results": []}]
+            return claimed[: len(statements)]
         if statements[0].sql.startswith("SELECT * FROM rubric_criterion"):
             self.reads += 1  # one read of the rubric, the answers, and the mark together
             return [{"results": self.rows(statement.sql)} for statement in statements]

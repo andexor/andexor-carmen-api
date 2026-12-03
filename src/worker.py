@@ -47,6 +47,8 @@ class Default(asgi.entrypoint(app)):
     async def queue(self, batch: Any, *_: Any) -> None:
         env: Any = getattr(self, "env")
         for message in batch.messages:
+            # The queue says how often it has delivered a message: only a repeat may take over its own work.
+            again = int(getattr(message, "attempts", 1) or 1) > 1
             import_id, agreement_id = field(message.body, "import_id"), field(message.body, "proposal_agreement_id")
             if import_id:
                 await process_import(env, str(import_id))
@@ -57,14 +59,14 @@ class Default(asgi.entrypoint(app)):
                     if run_id
                     else None
                 )
-                await process_proposals(env, str(agreement_id), field(message.body, "fresh") is True, chosen, field(message.body, "at"))
+                await process_proposals(env, str(agreement_id), field(message.body, "fresh") is True, chosen, field(message.body, "at"), again)
             elif field(message.body, "rescore") is True:
-                await process_rescore(env, field(message.body, "force") is True)  # never raises; a job that fails is stopped and reported
+                await process_rescore(env, field(message.body, "force") is True, again)  # never raises; a job that fails is stopped and reported
             elif not (run_id := field(message.body, "run_id")):
                 # Only Carmen's own code sends a message, so this is a mistake in a sender. It is said
                 # once and the message is dropped: delivering it again would change nothing.
                 logger.error(json.dumps({"event": "carmen_queue_message_unknown", "why": "no import_id, proposal_agreement_id, rescore, or run_id"}))
-            elif not await process_run(env, str(run_id)):
+            elif not await process_run(env, str(run_id), redelivered=again):
                 message.retry()  # the failure could not be recorded: on the next delivery the run is marked interrupted
                 continue
             message.ack()

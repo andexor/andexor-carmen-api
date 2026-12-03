@@ -40,6 +40,11 @@ call() {
 }
 call -X POST "${BASE}/scheduler/run?digest_now=true"
 echo "The run: $(cat "${BODY}")"
+# The scheduler answers 200 also when a step failed.
+if ! jq -e '.failed == []' "${BODY}" > /dev/null; then
+    echo "FAILED: a step of the scheduler run failed; see the Worker log"
+    exit 1
+fi
 call "${BASE}/notifications?limit=5"
 echo "The newest notifications:"
 jq -r '.items[] | "  \(.created_at)  \(.status)  \(.subject)\(if .error then "  (" + .error + ")" else "" end)"' "${BODY}"
