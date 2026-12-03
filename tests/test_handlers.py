@@ -160,6 +160,7 @@ class Harness(unittest.TestCase):
 
     def setUp(self) -> None:
         self.database = Database()
+        self.addCleanup(self.database.link.close)
         self.put("INSERT INTO app_user (id, email, display_name, role) VALUES ('u1', 'ann@test.example', 'Ann', 'ADMIN'), ('u2', 'bob@test.example', 'Bob', 'MEMBER')")
         self.put("INSERT INTO company (id, name, stage) VALUES ('c1', 'Acme', 'LEAD'), ('c2', 'Beta', 'LEAD')")
         core.logger.disabled = True  # every change writes its log line; the lines are not what is tested here

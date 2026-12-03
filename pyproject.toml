@@ -19,6 +19,7 @@ dev = [
     "pip-licenses",
     "openapi-spec-validator>=0.9.0",
     "jsonschema>=4.26.0",
+    "schemathesis>=4.34.2",
 ]
 
 [tool.uv]
