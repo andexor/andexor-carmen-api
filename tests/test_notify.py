@@ -138,13 +138,13 @@ class Messages(unittest.TestCase):
 
     def test_a_proposals_email_with_no_service_says_so_and_names_a_failed_run_first(self):
         self.assertEqual(notify.proposal_sections([]), "")
-        subject, body = notify.render("proposals", company="Acme", title="Site build", note="Fresh research and scoring failed.\n\n", runs=notify.run_lines([]), sections=notify.NO_PROPOSALS)
+        subject, body = notify.render("proposals", company="Acme", title="Site build", note=notify.block(["Fresh research and scoring failed.", "", ""]), runs=notify.run_lines([]), sections=notify.NO_PROPOSALS)
         self.assertEqual(subject, "Proposals for Acme")
         self.assertTrue(body.startswith("Fresh research and scoring failed.\n\nThe runs of this job:\n- None. No model could be used.\n\nThe agreement Site build with Acme is completed."))
         self.assertTrue(body.endswith("No other service is a good match.\n"))
 
     def test_the_first_line_of_a_template_is_the_subject(self):
-        subject, body = notify.render("digest", date="2026-11-24", sections="Tasks due today (1)\n- Call")
+        subject, body = notify.render("digest", date="2026-11-24", sections=notify.block(["Tasks due today (1)", "- Call"]))
         self.assertEqual(subject, "Carmen digest for 2026-11-24")
         self.assertEqual(body, "Tasks due today (1)\n- Call\n")  # no greeting: the body starts with the first list
 
@@ -159,7 +159,7 @@ class Messages(unittest.TestCase):
             notify.render("no-such-template")
 
     def test_braces_in_a_record_do_not_fail_an_email(self):
-        subject, body = notify.render("digest", date="2026-11-24", sections="Leads (1)\n- Acme {{x and {{date}}")
+        subject, body = notify.render("digest", date="2026-11-24", sections=notify.block(["Leads (1)", "- Acme {{x and {{date}}"]))
         self.assertEqual(subject, "Carmen digest for 2026-11-24")
         self.assertIn("- Acme {{x and {{date}}", body)  # kept as typed, and not filled a second time
 

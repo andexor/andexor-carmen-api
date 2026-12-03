@@ -12,6 +12,7 @@ subject, the rest is the body, and a placeholder is {{name}}.
 import json
 import logging
 import pathlib
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
@@ -63,8 +64,23 @@ def digest_window(zone: str | None, hour: str | None, days: str | None, now: dat
     return DAY_NAMES[local.weekday()] in on and local.hour >= at, began.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class Block(str):
+    """Several lines that Carmen laid out. Only block() makes one."""
+
+
+def one_line(value: str) -> str:
+    return " ".join(value.split())
+
+
+def block(lines: Iterable[str]) -> Block:
+    """Lines as one value of a template. A line holds no line break, whatever was put into it, so text
+    from outside cannot forge a line of a message. The spaces that indent a line stay."""
+    return Block("\n".join(" ".join(line.splitlines()) for line in lines))
+
+
 def render(name: str, **values: str) -> tuple[str, str]:
-    """The subject and the body of a message, from its template with the placeholders filled in."""
+    """The subject and the body of a message, from its template with the placeholders filled in. A value
+    is put on one line unless block() made it (specs/083-email-one-line/spec.md)."""
     try:
         text = (TEMPLATES / f"{name}.txt").read_text()
     except OSError as e:
@@ -72,8 +88,8 @@ def render(name: str, **values: str) -> tuple[str, str]:
     # Split before filling: a name with a line break would otherwise end the subject early.
     subject, _, body = text.partition("\n")
     try:
-        subject = records.fill(subject, {key: " ".join(value.split()) for key, value in values.items()})
-        body = records.fill(body, values)
+        subject = records.fill(subject, {key: one_line(value) for key, value in values.items()})
+        body = records.fill(body, {key: value if isinstance(value, Block) else one_line(value) for key, value in values.items()})
     except KeyError as e:
         raise NotifyError(f"the template {name} has a placeholder with no value") from e
     return subject.strip(), body.strip() + "\n"
@@ -93,13 +109,13 @@ def _line(name: str, row: dict[str, Any]) -> str:
     return f"{row.get('title')}{company}" + (f", due {row.get('due_date')}" if name == "tasks_overdue" else "")
 
 
-def digest_sections(lists: dict[str, list[dict[str, Any]]], most: int | None = None, own: dict[str, int] | None = None) -> str:
+def digest_sections(lists: dict[str, list[dict[str, Any]]], most: int | None = None, own: dict[str, int] | None = None) -> Block:
     """The lists of a digest as text. Empty when every list is empty: the digest then says NOTHING.
 
     most is how many rows of a list are shown. A list that holds more was cut, and says so: its
     heading reads "more than" and its last line "and more".
     """
-    parts: list[str] = []
+    text: list[str] = []
     for name, heading in SECTIONS:
         rows = lists.get(name) or []
         limit = (own or {}).get(name, most)
@@ -108,17 +124,17 @@ def digest_sections(lists: dict[str, list[dict[str, Any]]], most: int | None = N
         if shown:
             count = f"more than {len(shown)}" if cut else str(len(shown))
             lines = [f"- {_line(name, row)}" for row in shown] + (["- and more"] if cut else [])
-            parts.append(f"{heading} ({count})\n" + "\n".join(lines))
-    return "\n\n".join(parts)
+            text += [*([""] if text else []), f"{heading} ({count})", *lines]
+    return block(text)
 
 
 NO_PROPOSALS = "No other service is a good match."
 
 
-def proposal_sections(items: list[dict[str, Any]]) -> str:
+def proposal_sections(items: list[dict[str, Any]]) -> Block:
     """The services worth proposing as text, in the order given: the score of each, then the answers
     and the facts behind it. Empty when there is none: the message then says NO_PROPOSALS."""
-    parts: list[str] = []
+    text: list[str] = []
     for place, item in enumerate(items, start=1):
         sure = f", confidence {item['confidence']}" if item.get("confidence") is not None else ""
         lines = [f"{place}. {item['name']}: Need {item['need_score']}{sure}"]
@@ -128,11 +144,11 @@ def proposal_sections(items: list[dict[str, Any]]) -> str:
         facts = "; ".join(f"{fact['key']} = {fact['value']}" for fact in item["facts"])
         if facts:
             lines.append(f"   Facts: {facts}")
-        parts.append("\n".join(lines))
-    return "\n\n".join(parts)
+        text += [*([""] if text else []), *lines]
+    return block(text)
 
 
-def run_lines(runs: list[dict[str, Any]]) -> str:
+def run_lines(runs: list[dict[str, Any]]) -> Block:
     """The runs a proposals job made, one line each, in the order they were made, failed ones too."""
     lines: list[str] = []
     for run in runs:
@@ -140,12 +156,12 @@ def run_lines(runs: list[dict[str, Any]]) -> str:
         if run.get("reused"):  # paid for a short while ago, so not made again
             result += f" at {run['finished_at']}, and was used again"
         lines.append(f"- {str(run['kind']).capitalize()} with {run['model_label']}: {result}")
-    return "\n".join(lines) or "- None. No model could be used."
+    return block(lines or ["- None. No model could be used."])
 
 
 def subject_line(prefix: str | None, subject: str) -> str:
     """The subject as it is sent: after the environment's prefix and a colon, when the environment has one."""
-    return f"{prefix}: {subject}" if prefix else subject
+    return one_line(f"{prefix}: {subject}" if prefix else subject)
 
 
 def party(text: str) -> str | dict[str, str]:

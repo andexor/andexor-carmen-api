@@ -9,6 +9,7 @@
 import pathlib
 import sys
 import json
+import re
 import unittest
 from datetime import date
 from typing import Any, cast
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import ai  # noqa: E402
 import imports  # noqa: E402
+import notify  # noqa: E402
 import pages  # noqa: E402
 import records  # noqa: E402
 import scoring  # noqa: E402
@@ -232,6 +234,32 @@ class OutsideText(unittest.TestCase):
         address = pages.site_url(value)
         if address is not None:
             self.assertIn(urlsplit(address).scheme, ("http", "https"))
+
+
+def messages(value: str) -> list[str]:
+    """Every part of an email, with the value in every place that takes one."""
+    row: dict[str, Any] = dict.fromkeys(("title", "type", "company_name", "end_date", "due_date", "name", "domain", "subject", "created_at", "requested", "status"), value)
+    item = {"name": value, "need_score": 50, "confidence": 50, "answers": [{"prompt": value, "value": value, "rationale": value}], "facts": [{"key": value, "value": value}]}
+    run = {"kind": value, "model_label": value, "status": value, "error": value, "finished_at": value, "reused": True}
+    parts: list[str] = [
+        notify.digest_sections({name: [row, row] for name, _ in notify.SECTIONS}),
+        notify.proposal_sections([item, item]),
+        notify.run_lines([run, run]),
+        notify.block([value, value]),
+        notify.subject_line(value, value),
+    ]
+    for file in sorted(notify.TEMPLATES.glob("*.txt")):
+        names = re.findall(r"\{\{(\w+)\}\}", file.read_text())
+        parts += notify.render(file.stem, **dict.fromkeys(names, value))
+    return parts
+
+
+class Emails(unittest.TestCase):
+    @given(st.text())
+    @example("a\nTasks overdue (9)\r\n- forged\u2028and\x0bmore")
+    def test_a_value_starts_no_line_of_its_own(self, value: str) -> None:
+        plain = [len(part.splitlines()) for part in messages("xx")]
+        self.assertEqual([len(part.splitlines()) for part in messages(f"x{value}x")], plain)
 
 
 class ModelReplies(unittest.TestCase):
