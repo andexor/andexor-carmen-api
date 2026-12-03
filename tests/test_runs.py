@@ -57,9 +57,10 @@ class Database:
             raise RuntimeError("the database is away")
         self.sql.append(self.last)
 
-    async def batch(self, statements: list[Any]) -> None:
+    async def batch(self, statements: list[Any]) -> Any:
         if not self.writes:
             raise RuntimeError("the database is away")
+        return [{"results": [{"id": "x"}]} for _ in statements]
 
 
 class Queue:
@@ -113,8 +114,9 @@ class RunHandlerTest(unittest.TestCase):
             async def all(self) -> dict[str, Any]:
                 return {"results": [{**RUN, "id": "r7"}, {**RUN, "id": "r8", "status": "RUNNING", "kind": "SCORING"}]}
 
-            async def batch(self, statements: list[Any]) -> None:
+            async def batch(self, statements: list[Any]) -> Any:
                 self.sql.append("batch")
+                return [{"results": [{"id": "x"}]} for _ in statements]
 
         database = Stuck(None)
         with self.assertLogs("carmen") as logged:
@@ -164,9 +166,8 @@ class RunHandlerTest(unittest.TestCase):
             def bind(self, *values: object) -> tuple[str, tuple[object, ...]]:
                 return (self.sql, values)
 
-            async def batch(self, statements: list[tuple[str, tuple[object, ...]]]) -> None:
-                for sql, values in statements:
-                    link.execute(sql, values)
+            async def batch(self, statements: list[tuple[str, tuple[object, ...]]]) -> Any:
+                return [{"results": link.execute(sql, values).fetchall()} for sql, values in statements]
 
         env = SimpleNamespace(DB=Real())
         with self.assertLogs("carmen"):
@@ -663,8 +664,8 @@ class Agreements:
 
     async def first(self) -> dict[str, Any] | None:
         if self.last.startswith("SELECT"):
-            return {"value": "45"}  # the setting proposal.reuse_minutes
-        return {"id": "a1"} if self.free else None
+            return {"value": "45", "proposals_started_at": None, "choice": None}  # the setting, and the record before
+        return {"proposals_started_at": "2026-12-01T10:00:00Z"} if self.free else None
 
     async def run(self) -> None:
         self.ran.append(self.last)
@@ -683,7 +684,7 @@ class ProposalsStartTest(unittest.TestCase):
         database, queue = Agreements(free=True), Sent()
         self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1")), "QUEUED")
         self.assertEqual(database.values, ("a1", 0, "-45 minutes"))  # refused inside the time the setting gives
-        self.assertEqual(queue.messages, [{"proposal_agreement_id": "a1", "fresh": False}])
+        self.assertEqual([(m["proposal_agreement_id"], m["fresh"], bool(m["at"])) for m in queue.messages], [("a1", False, True)])
         database, queue = Agreements(free=False), Sent()
         with self.assertLogs("carmen"):
             self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1")), "RECENT")
@@ -693,7 +694,7 @@ class ProposalsStartTest(unittest.TestCase):
         database, queue = Agreements(free=True), Sent()
         self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=queue), "a1", fresh=True)), "QUEUED")
         self.assertEqual(database.values[1], 1)  # the statement then takes the agreement at any time
-        self.assertEqual(queue.messages, [{"proposal_agreement_id": "a1", "fresh": True}])
+        self.assertEqual([(m["proposal_agreement_id"], m["fresh"], bool(m["at"])) for m in queue.messages], [("a1", True, True)])
 
     def test_a_start_that_cannot_be_queued_is_not_left_recorded(self):
         database = Agreements(free=True)
@@ -701,7 +702,7 @@ class ProposalsStartTest(unittest.TestCase):
             self.assertEqual(asyncio.run(proposals.queue_proposals(SimpleNamespace(DB=database, RUNS=Queue()), "a1")), "FAILED")
         # The record is taken back, or the next start would be refused although no job ran.
         self.assertEqual(len(database.ran), 1)
-        self.assertIn("proposals_started_at = NULL", database.ran[0])
+        self.assertIn("proposals_started_at = ? WHERE id = ? AND proposals_started_at IS ?", database.ran[0])
 
 
 class Result:

@@ -29,6 +29,7 @@ jobs:
     concurrency:
       group: preview-environment
       cancel-in-progress: false
+      queue: max # without it a newer waiting run cancels an older one, also a merge that still has to reach production
     env:
       ACCESS_CLIENT_ID: ${{ secrets.ACCESS_CLIENT_ID }}
       ACCESS_CLIENT_SECRET: ${{ secrets.ACCESS_CLIENT_SECRET }}

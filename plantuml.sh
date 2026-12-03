@@ -4,7 +4,8 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 
 PLANTUML_VERSION=1.2026.10
 IMAGES=doc/uml/images

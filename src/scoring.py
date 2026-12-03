@@ -28,7 +28,7 @@ def _number(value: object) -> float | None:
         return None
     try:
         number = float(cast(Any, value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if number == number and abs(number) != float("inf") else None
 
@@ -37,7 +37,7 @@ def _config(criterion: Row) -> Row:
     """The criterion's configuration. Missing or damaged configuration is empty."""
     try:
         config = json.loads(criterion.get("config_json") or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested thousands deep
         return {}
     return cast(Row, config) if isinstance(config, dict) else {}
 
@@ -54,7 +54,7 @@ def valid_config(answer_type: str, text: str | None) -> bool:
         return True
     try:
         config = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     if not isinstance(config, dict):
         return False

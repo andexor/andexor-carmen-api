@@ -13,7 +13,8 @@
 #   ./test-digest.sh
 #
 # Requires: curl, jq, and the Cloudflare Access service token in .env (see .env.example).
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 cd "$(dirname "$0")"
 if [[ -f .env ]]; then
     set -a
@@ -26,7 +27,7 @@ BODY=$(mktemp)
 trap 'rm -f "${BODY}"' EXIT
 call() {
     local status
-    if ! status=$(curl -s -o "${BODY}" --write-out '%{http_code}' \
+    if ! status=$(curl -sS -o "${BODY}" --write-out '%{http_code}' \
         -H "CF-Access-Client-Id: ${ACCESS_CLIENT_ID:?set it in .env}" \
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET:?set it in .env}" "$@"); then
         echo "FAILED: the preview could not be reached"

@@ -43,7 +43,9 @@ def need_sqlite() -> None:
     if not shutil.which("uv"):
         raise SystemExit(f"{found}. Install uv (https://docs.astral.sh/uv/) and run this again; it re-runs itself on a newer Python.")
     cmd = ["uv", "run", "--quiet", "--no-project", "--managed-python", "--python", "3.14", "python", *sys.argv]
-    os.execvpe("uv", cmd, {**os.environ, "CARMEN_UV": "1"})
+    # Without VIRTUAL_ENV: an editor sets it, and uv would then choose that environment's old Python again.
+    env = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
+    os.execvpe("uv", cmd, {**env, "CARMEN_UV": "1"})
 
 
 def srt_columns(text: str) -> list[tuple[str, str, str]]:

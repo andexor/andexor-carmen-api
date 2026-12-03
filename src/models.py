@@ -65,6 +65,7 @@ class Agreement(Row):
     pipeline_test: int = Field(description="0 or 1")
     proposals_chosen: str | None
     proposals_chosen_at: str | None = Field(description="A time in UTC, ISO 8601")
+    proposals_due_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
 class AgreementService(Row):
@@ -249,6 +250,7 @@ class Contact(Row):
     notes: str | None
     created_at: str = Field(description="A time in UTC, ISO 8601")
     updated_at: str = Field(description="A time in UTC, ISO 8601")
+    import_batch_id: str | None
 
 
 class Deal(Row):

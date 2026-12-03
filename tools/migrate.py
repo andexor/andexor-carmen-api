@@ -45,16 +45,22 @@ def record(version: int, name: str) -> str:
 
 
 def cf(*args: str) -> list[dict[str, Any]]:
-    r = subprocess.run(["cf", *args], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["cf", *args], capture_output=True, text=True)
+    except OSError as e:
+        raise SystemExit(f"cf {' '.join(args[:2])} could not be started: {e}") from e
     if r.returncode:
         raise SystemExit(f"cf {' '.join(args[:2])} failed:\n{r.stdout}{r.stderr}")
     m = re.search(r"^\[", r.stdout, re.M)
-    return json.loads(r.stdout[m.start():]) if m else []
+    try:
+        return json.loads(r.stdout[m.start():]) if m else []
+    except ValueError as e:
+        raise SystemExit(f"cf {' '.join(args[:2])} gave an answer that could not be read; whether it ran is not known: {e}") from e
 
 
 def run(db_id: str, sql: str) -> list[dict[str, Any]]:
     result = cf("d1", "query", db_id, f"--sql={sql}")
-    if not all(item.get("success") for item in result):
+    if not result or not all(item.get("success") for item in result):
         raise SystemExit("a statement failed; D1 rolled the batch back")
     return result[-1]["results"]
 

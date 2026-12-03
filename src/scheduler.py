@@ -19,6 +19,7 @@ import models
 import notify
 from contract import Page
 from core import (
+    Cursor,
     NOTICE_DATE,
     NOW,
     TODAY_RENEWING,
@@ -114,7 +115,8 @@ async def end_agreements(env: Any, date: str, pipeline: bool = False) -> dict[st
         still = "status = 'ACTIVE' AND end_date < ? AND end_date = ? AND renewal_policy = ?"
         read = (date, agreement["end_date"], agreement["renewal_policy"])
         entry = f"INSERT INTO activity (id, company_id, kind, body) SELECT ?, ?, 'SYSTEM', ? WHERE EXISTS (SELECT 1 FROM agreement WHERE id = ? AND {still})"
-        ending = f"UPDATE agreement SET status = ?, updated_at = {NOW} WHERE id = ? AND {still} RETURNING id"
+        due = f"proposals_due_at = CASE WHEN renewal_policy = 'ONE_TIME' THEN {NOW} END"
+        ending = f"UPDATE agreement SET status = ?, {due}, updated_at = {NOW} WHERE id = ? AND {still} RETURNING id"
         own = [
             database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"], *read),
             database.prepare(ending).bind(status, agreement["id"], *read),
@@ -135,6 +137,23 @@ async def end_agreements(env: Any, date: str, pipeline: bool = False) -> dict[st
         if status == "COMPLETED":
             await queue_proposals(env, agreement["id"])  # logs a failure itself; the agreement stays completed
     return counts
+
+
+# A proposals job that an agreement's completion made due and that no job has taken up in an hour: the
+# queueing was cut off or failed. A job clears the mark when it starts (specs/077-audit5-classes/spec.md).
+PROPOSALS_DUE = (
+    "SELECT id FROM agreement WHERE proposals_due_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 minutes')"
+    " AND status = 'COMPLETED' AND (? = 0 OR pipeline_test = 1) ORDER BY proposals_due_at LIMIT 10"
+)
+
+
+async def queue_due_proposals(env: Any, pipeline: bool = False) -> int:
+    """Queue the proposals jobs that are due. Returns how many were queued."""
+    found = await env.DB.prepare(PROPOSALS_DUE).bind(1 if pipeline else 0).all()
+    queued = 0
+    for agreement in found["results"]:
+        queued += await queue_proposals(env, agreement["id"]) == "QUEUED"  # logs a failure itself
+    return queued
 
 
 async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_days: int, recipient: str, pipeline: bool = False) -> int:
@@ -223,7 +242,7 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     Cron Trigger sets neither.
     """
     provider = notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "digest": None, "failed": []}
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
         f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
@@ -254,6 +273,11 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     except Exception as e:
         scheduler_log("failed", f"apply_pending: {type(e).__name__}: {e}")
         summary["failed"].append("apply_pending")
+    try:
+        summary["proposals"] = await queue_due_proposals(env, pipeline)
+    except Exception as e:
+        scheduler_log("failed", f"queue_due_proposals: {type(e).__name__}: {e}")
+        summary["failed"].append("queue_due_proposals")
     try:
         summary["imports_stopped"] = await stop_stuck_imports(env, settings)
     except Exception as e:
@@ -324,7 +348,7 @@ async def list_notifications(
     kind: str | None = None,
     agreement_id: str | None = None,
     limit: int = Query(50, ge=1, le=200),
-    cursor: int = Query(0, ge=0),
+    cursor: Cursor = 0,
 ) -> JSONResponse:
     where = ["1 = 1"]
     params: list[Any] = []

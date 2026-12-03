@@ -39,8 +39,7 @@ PREVIEW_ROWS = 10
 
 # A company the import created that nobody has worked on since: undo may delete it.
 # A contact or a fact added later leaves no other trace (no timeline entry, no change of the company),
-# so each is looked at itself: a fact that the file did not bring, and a contact that was stored more
-# than a minute after its company, which the import stores in one transaction with it.
+# so each is looked at itself: a fact or a contact that the file did not bring.
 UNTOUCHED = (
     "import_batch_id = ?1 AND stage = 'LEAD' AND archived_at IS NULL AND updated_at = created_at"
     + "".join(
@@ -49,8 +48,7 @@ UNTOUCHED = (
     )
     # A fact that the importer or the uptime checker wrote is no person's work (RESERVED_SOURCES).
     + f" AND NOT EXISTS (SELECT 1 FROM enrichment_fact WHERE company_id = company.id AND source NOT IN {RESERVED_SOURCES})"
-    + " AND NOT EXISTS (SELECT 1 FROM contact WHERE company_id = company.id"
-    + " AND strftime('%s', contact.created_at) - strftime('%s', company.created_at) > 60)"
+    + " AND NOT EXISTS (SELECT 1 FROM contact WHERE company_id = company.id AND import_batch_id IS NOT ?1)"
 )
 
 
@@ -199,7 +197,7 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> Non
         company.update(id=str(uuid.uuid4()), source="CSV", import_batch_id=import_id)
         statements = [insert(database, "company", company)]
         if contact:
-            contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1)
+            contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1, import_batch_id=import_id)
             statements.append(insert(database, "contact", contact))
         for key, value in facts:
             fact = {"id": str(uuid.uuid4()), "company_id": company["id"], "key": key, "value": value}
@@ -357,11 +355,15 @@ async def undo_import(request: Request, import_id: str) -> JSONResponse:
             log_change(request, describe_change(company_label(row), was, None), row["id"], {"before": was, "after": None})
         outcome = await database.batch(
             [
-                database.prepare(f"DELETE FROM company WHERE {UNTOUCHED}").bind(import_id),
+                database.prepare(f"DELETE FROM company WHERE {UNTOUCHED} RETURNING id").bind(import_id),
                 database.prepare("SELECT COUNT(*) AS n FROM company WHERE import_batch_id = ?").bind(import_id),
             ]
         )
+        gone = {row["id"] for row in outcome[0]["results"]}
         kept = outcome[1]["results"][0]["n"]
+        for row in rows:
+            if row["id"] not in gone:
+                log_change(request, f"{company_label(row)} was not deleted after all: another change came first.", row["id"])
     except Exception as e:
         return failed(request, "undo_import", e)
-    return JSONResponse({"deleted": len(rows), "kept": kept})
+    return JSONResponse({"deleted": len(gone), "kept": kept})

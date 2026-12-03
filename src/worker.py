@@ -57,7 +57,7 @@ class Default(asgi.entrypoint(app)):
                     if run_id
                     else None
                 )
-                await process_proposals(env, str(agreement_id), field(message.body, "fresh") is True, chosen)
+                await process_proposals(env, str(agreement_id), field(message.body, "fresh") is True, chosen, field(message.body, "at"))
             elif field(message.body, "rescore") is True:
                 await process_rescore(env, field(message.body, "force") is True)  # never raises; a job that fails is stopped and reported
             elif not (run_id := field(message.body, "run_id")):

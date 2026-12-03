@@ -134,14 +134,12 @@ def render(name: str, **values: str) -> str:
 
 
 def untag(value: str, tags: str) -> str:
-    """The value with no opening or closing tag of the given names ("pages|material")."""
+    """The value with every opening or closing tag of the given names ("pages|material") disarmed: its
+    "<" becomes "(". One pass is enough, because that cannot put a new tag together, and text from
+    outside must not decide how long this takes."""
     if not tags:
         return value
-    while True:  # again, because taking one out of "</pa</pages>ges>" leaves another
-        cleaned = re.sub(rf"<\s*/?\s*(?:{tags})\b[^>]*>", "", value, flags=re.IGNORECASE)
-        if cleaned == value:
-            return value
-        value = cleaned
+    return re.sub(rf"<(?=\s*(?:/\s*)?(?:{tags})\b)", "(", value, flags=re.IGNORECASE)
 
 
 def company_text(company: Row) -> str:
@@ -348,6 +346,20 @@ async def research_inputs(env: Any, setting: str, default: int, most: int) -> tu
     return ", ".join(row["name"] for row in found[0]["results"]), found[1]["results"], limit
 
 
+async def read_reply(response: Any, event: str, provider: str) -> tuple[int, Row]:
+    """The status and the JSON body of a provider's reply. The status is read first, so that an error
+    page that is no JSON keeps it. A successful reply that is no JSON is an error."""
+    status = int(response.status)
+    try:
+        data: Any = await response.json()
+    except Exception as e:
+        logger.error(json.dumps({"event": event, "detail": f"status {status}, reply not JSON: {type(e).__name__}"}))
+        if status == 200:
+            raise RunError(f"The {provider} API gave a reply that could not be read") from e
+        return status, {}
+    return status, cast(Row, data) if isinstance(data, dict) else {}
+
+
 async def claude_post(env: Any, body: Row) -> tuple[int, Row]:
     """Send one request to the Messages API. The key comes from Secrets Store and goes nowhere else."""
     # Loaded by name: the module exists only inside a Worker.
@@ -360,12 +372,11 @@ async def claude_post(env: Any, body: Row) -> tuple[int, Row]:
     headers = {"x-api-key": str(key), "anthropic-version": CLAUDE_VERSION, "content-type": "application/json"}
     try:
         response: Any = await workers.fetch(CLAUDE_URL, method="POST", headers=headers, body=json.dumps(body))
-        data: Any = await response.json()
-        return int(response.status), cast(Row, data) if isinstance(data, dict) else {}
     except Exception as e:
-        # The request did not complete, or the reply was not JSON. The key is not part of the detail.
+        # The request did not complete. The key is not part of the detail.
         logger.error(json.dumps({"event": "carmen_claude_error", "detail": f"request failed: {type(e).__name__}"}))
         raise RunError(f"The Claude API could not be reached ({type(e).__name__})") from e
+    return await read_reply(response, "carmen_claude_error", "Claude")
 
 
 class Claude:
@@ -766,12 +777,11 @@ async def typesafe_post(env: Any, body: Row) -> tuple[int, Row]:
     headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
     try:
         response: Any = await workers.fetch(TYPESAFE_URL, method="POST", headers=headers, body=json.dumps(body))
-        data: Any = await response.json()
-        return int(response.status), cast(Row, data) if isinstance(data, dict) else {}
     except Exception as e:
-        # The request did not complete, or the reply was not JSON. The key is not part of the detail.
+        # The request did not complete. The key is not part of the detail.
         logger.error(json.dumps({"event": "carmen_typesafe_error", "detail": f"request failed: {type(e).__name__}"}))
         raise RunError(f"The TypeSafe API could not be reached ({type(e).__name__})") from e
+    return await read_reply(response, "carmen_typesafe_error", "TypeSafe")
 
 
 class TypeSafe:

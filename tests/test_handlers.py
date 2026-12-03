@@ -352,10 +352,162 @@ class Handlers(unittest.TestCase):
         at = "'2026-11-01T10:00:00Z'"
         for company in ("k1", "k2", "k3", "k4"):
             self.put(f"INSERT INTO company (id, name, stage, import_batch_id, created_at, updated_at) VALUES (?, ?, 'LEAD', 'i1', {at}, {at})", company, company)
-        # k1: only what the file brought. k2: a contact added an hour later. k3: a fact added by a person. k4: a fact from another service.
-        self.put(f"INSERT INTO contact (id, company_id, name, created_at) VALUES ('p1', 'k1', 'From the file', {at}), ('p2', 'k2', 'Added later', '2026-11-01T11:00:00Z')")
+        # k1: only what the file brought. k2: a contact added later. k3: a fact added by a person. k4: a fact from another service.
+        # A contact added in the same second as the import is a person's all the same: the mark tells them apart.
+        self.put(f"INSERT INTO contact (id, company_id, name, created_at, import_batch_id) VALUES ('p1', 'k1', 'From the file', {at}, 'i1'), ('p2', 'k2', 'Added later', {at}, NULL)")
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'k1', 'founded', '1999', 'CSV'), ('f3', 'k3', 'founded', '1999', 'MANUAL'), ('f4', 'k4', 'founded', '1999', 'API')")
         self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED} ORDER BY id", "i1"), ["k1"])
+
+    # ---- Fifth audit (specs/077-audit5-classes/spec.md) ----
+
+    def records(self) -> None:
+        self.put("INSERT INTO deal (id, company_id, name, owner_id) VALUES ('d1', 'c1', 'Renewal', 'u2')")
+        self.put("INSERT INTO task (id, company_id, title, owner_id) VALUES ('t1', 'c1', 'Call', 'u2')")
+        self.put("INSERT INTO agreement (id, company_id, type, owner_id) VALUES ('a1', 'c1', 'MSA', 'u2')")
+
+    def test_a_record_handed_over_between_the_read_and_the_delete_is_not_deleted(self):
+        self.records()
+        for handler, table, key, row in ((api.delete_task, "task", "task_id", "t1"), (api.delete_deal, "deal", "deal_id", "d1"), (api.delete_agreement, "agreement", "agreement_id", "a1")):
+            self.later(f"UPDATE {table} SET owner_id = 'u1' WHERE id = '{row}'")
+            self.assertEqual(self.call(handler, "u2", **{key: row})[0], 403, table)
+            self.assertEqual(self.get(f"SELECT id FROM {table}"), [row])
+        self.assertEqual(self.entries(), [])
+        for handler, key, row in ((api.delete_task, "task_id", "t1"), (api.delete_deal, "deal_id", "d1"), (api.delete_agreement, "agreement_id", "a1")):
+            self.assertEqual(self.call(handler, "u1", **{key: row})[0], 204, row)  # empty columns hold the delete too
+
+    def test_a_service_changed_between_the_read_and_the_write_is_named_as_it_was_replaced(self):
+        self.records()
+        category = self.get("SELECT category FROM service LIMIT 1") or ["WEB"]
+        for name in ("Alpha", "Bravo", "Charlie"):
+            self.put("INSERT INTO service (id, name, category) VALUES (?, ?, ?)", name.lower(), name, category[0])
+        self.put("INSERT INTO deal_service (deal_id, service_id) VALUES ('d1', 'alpha')")
+        self.later("UPDATE deal_service SET service_id = 'bravo' WHERE deal_id = 'd1'")
+        self.assertEqual(self.call(api.update_deal, "u1", deal_id="d1", body={"service_ids": ["charlie"]})[0], 200)
+        self.assertEqual(len(self.entries()), 1)
+        self.assertIn("Bravo", self.entries()[0])
+        self.assertNotIn("Alpha", self.entries()[0])
+
+    def test_a_value_is_checked_against_the_key_the_fact_will_have(self):
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'note', 'next friday', 'MANUAL')")
+        self.assertEqual(self.call(api.update_fact, "u1", fact_id="f1", body={"key": "domain_expires"})[0], 400)
+        self.later("UPDATE enrichment_fact SET key = 'domain_expires' WHERE id = 'f1'")
+        self.assertEqual(self.call(api.update_fact, "u1", fact_id="f1", body={"value": "soon"})[0], 400)
+
+    def test_the_stage_follows_an_ended_agreement_also_when_it_changed_after_the_read(self):
+        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_basis, end_date) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'ONE_TIME', 'DATE', '2027-01-01')")
+        self.later("UPDATE company SET stage = 'CUSTOMER' WHERE id = 'c1'")
+        self.assertEqual(self.call(api.update_agreement, "u1", agreement_id="a1", body={"status": "TERMINATED"})[0], 200)
+        self.assertEqual(self.get("SELECT stage FROM company WHERE id = 'c1'"), ["FORMER"])
+
+    def test_a_record_added_under_an_agreement_while_it_is_deleted_is_a_conflict(self):
+        self.put("INSERT INTO agreement (id, company_id, type) VALUES ('a1', 'c1', 'MSA')")
+        self.later("INSERT INTO agreement (id, company_id, type, parent_agreement_id) VALUES ('a2', 'c1', 'SOW', 'a1')")
+        with unittest.mock.patch.object(core, "log_error"):
+            self.assertEqual(self.call(api.delete_agreement, "u1", agreement_id="a1")[0], 409)
+
+    def test_a_completed_agreement_whose_job_was_never_queued_is_queued_by_the_scheduler(self):
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_basis, end_date) VALUES ('a1', 'c1', 'SOW', 'ACTIVE', 'ONE_TIME', 'DATE', '2026-11-01')")
+        env = type("Env", (), {"DB": self.database})()
+
+        async def lost(env: Any, agreement_id: str) -> str:
+            return "FAILED"
+
+        with unittest.mock.patch.object(scheduler, "queue_proposals", lost):
+            asyncio.run(scheduler.end_agreements(env, "2026-11-29"))
+        self.assertEqual(self.get("SELECT proposals_due_at IS NOT NULL FROM agreement"), [1])
+        queued: list[str] = []
+
+        async def found(env: Any, agreement_id: str) -> str:
+            queued.append(agreement_id)
+            return "QUEUED"
+
+        with unittest.mock.patch.object(scheduler, "queue_proposals", found):
+            self.assertEqual(asyncio.run(scheduler.queue_due_proposals(env)), 0)  # not yet an hour
+            self.put("UPDATE agreement SET proposals_due_at = '2026-11-01T00:00:00Z'")
+            self.assertEqual(asyncio.run(scheduler.queue_due_proposals(env)), 1)
+        self.assertEqual(queued, ["a1"])
+
+    def test_a_start_that_cannot_be_queued_leaves_the_earlier_start_recorded(self):
+        self.put("INSERT INTO agreement (id, company_id, type, proposals_started_at) VALUES ('a1', 'c1', 'SOW', '2026-11-01T10:00:00Z')")
+
+        class Away:
+            async def send(self, message: Any) -> None:
+                raise RuntimeError("the queue is away")
+
+        env = type("Env", (), {"DB": self.database, "RUNS": Away()})()
+        with unittest.mock.patch.object(proposals.logger, "disabled", True):
+            self.assertEqual(asyncio.run(proposals.queue_proposals(env, "a1", fresh=True)), "FAILED")
+            chosen = {"run_id": "r1", "test": False, "by": None}
+            self.put("""UPDATE agreement SET proposals_chosen = json_object(?, '2026-11-01T10:00:00.000Z')""", proposals.choice_path(chosen)[2:].strip('"'))
+            earlier = self.get("SELECT proposals_chosen FROM agreement")
+            self.assertEqual(asyncio.run(proposals.queue_proposals(env, "a1", fresh=True, chosen=chosen)), "FAILED")
+        self.assertEqual(self.get("SELECT proposals_started_at FROM agreement"), ["2026-11-01T10:00:00Z"])
+        self.assertEqual(self.get("SELECT proposals_chosen FROM agreement"), earlier)
+
+    def test_a_research_run_delivered_again_starts_the_scoring_that_waits_for_it(self):
+        model = self.get("SELECT id FROM ai_model WHERE provider = 'STUB'")[0]
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) VALUES ('r1', 'c1', 'RESEARCH', ?, 'SUCCEEDED')", model)
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, input_run_id) VALUES ('s1', 'c1', 'SCORING', ?, 'QUEUED', 'r1')", model)
+        sent: list[Any] = []
+
+        class Sends:
+            async def send(self, message: Any) -> None:
+                sent.append(message)
+
+        with unittest.mock.patch.object(runs.logger, "disabled", True):
+            self.assertTrue(asyncio.run(runs.process_run(type("Env", (), {"DB": self.database, "RUNS": Sends()})(), "r1")))
+        self.assertEqual(sent, [{"run_id": "s1"}])
+
+    def test_every_other_delete_is_written_with_the_guard_that_holds_all_it_read(self):
+        # The smoke test calls no delete, so each one runs here on the real schema.
+        self.put("INSERT INTO contact (id, company_id, name) VALUES ('p1', 'c1', 'Ann')")
+        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'NOTE', 'Seen')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'founded', '1999', 'MANUAL')")
+        self.put("INSERT INTO document (id, company_id, r2_key, file_name, content_type, size_bytes, sha256, uploaded_by) VALUES ('o1', 'c1', 'c1/o1', 'a.pdf', 'application/pdf', 1, 'x', 'u1')")
+
+        class Bucket:
+            async def delete(self, key: str) -> None:
+                return None
+
+        with unittest.mock.patch.object(api, "bucket", unittest.mock.Mock(return_value=Bucket())):
+            for handler, key, row in ((api.delete_contact, "contact_id", "p1"), (api.delete_activity, "activity_id", "n1"), (api.delete_fact, "fact_id", "f1"), (api.delete_document, "document_id", "o1")):
+                self.assertEqual(self.call(handler, "u1", **{key: row})[0], 204, row)
+        self.later("DELETE FROM company WHERE id = 'c2'")
+        self.assertEqual(self.call(api.delete_company, "u1", company_id="c2")[0], 204)
+
+    def test_an_undo_answers_what_it_deleted_not_what_it_read(self):
+        self.put("INSERT INTO import_batch (id, source, file_name, created_by) VALUES ('i1', 'CSV', 'leads.csv', 'u1')")
+        self.put("INSERT INTO company (id, name, stage, import_batch_id) VALUES ('k1', 'One', 'LEAD', 'i1')")
+        self.later("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'k1', 'NOTE', 'Called')")
+
+        async def done(store: Any, key: str) -> dict[str, Any]:
+            return {"status": "DONE"}
+
+        with unittest.mock.patch.object(csv_import, "get_json", done), unittest.mock.patch.object(csv_import, "bucket", unittest.mock.Mock(return_value=None)):
+            self.assertEqual(self.call(csv_import.undo_import, "u1", import_id="i1"), (200, {"deleted": 0, "kept": 1}))
+
+    def test_a_fresh_proposals_job_delivered_again_pays_nothing_more_and_sends_nothing_more(self):
+        self.put("INSERT INTO agreement (id, company_id, type, pipeline_test) VALUES ('a1', 'c1', 'SOW', 1)")
+        self.put("UPDATE company SET website = 'https://acme.example' WHERE id = 'c1'")
+
+        class Sends:
+            async def send(self, message: Any) -> None:
+                return None
+
+        env = type("Env", (), {"DB": self.database, "RUNS": Sends()})()
+        at = runs.now_ms()
+        with unittest.mock.patch.object(proposals.logger, "disabled", True):
+            asyncio.run(proposals.process_proposals(env, "a1", True, None, at))
+            first = (self.get("SELECT COUNT(*) FROM ai_run"), self.get("SELECT COUNT(*) FROM notification"))
+            asyncio.run(proposals.process_proposals(env, "a1", True, None, at))
+        self.assertEqual(first, ([2], [1]))
+        self.assertEqual((self.get("SELECT COUNT(*) FROM ai_run"), self.get("SELECT COUNT(*) FROM notification")), first)
+        # Cut off before its email: the second delivery uses the first one's runs.
+        self.put("DELETE FROM notification")
+        with unittest.mock.patch.object(proposals.logger, "disabled", True):
+            asyncio.run(proposals.process_proposals(env, "a1", True, None, at))
+        self.assertEqual((self.get("SELECT COUNT(*) FROM ai_run"), self.get("SELECT COUNT(*) FROM notification")), ([2], [1]))
 
     # ---- The scheduler ----
 
