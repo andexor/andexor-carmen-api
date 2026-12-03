@@ -34,4 +34,5 @@ echo "Type check..."
 npx --yes pyright@1.1.414
 
 echo "Unit tests..."
-uv run python -m unittest discover -s tests "$@"
+# The throwaway databases of the tests are closed by the garbage collector, which would warn for each.
+uv run python -W ignore::ResourceWarning -m unittest discover -s tests "$@"

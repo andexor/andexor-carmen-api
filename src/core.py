@@ -195,7 +195,9 @@ def describe(schema: dict[str, Any], routes: list[Any]) -> None:
             if needed == PUBLIC:
                 operation["security"] = []
                 continue
-            wanted = ["401", "403"] + (["400"] if invalid else []) + (["404"] if "{" in route.path else [])
+            # A record named in the path, or by the body of the machine method that adds facts, may be missing.
+            missing = "{" in route.path or route.path.endswith("/machine/facts")
+            wanted = ["401", "403"] + (["400"] if invalid else []) + (["404"] if missing else [])
             # Any write can be refused as a conflict: a duplicate, a record that moved, or one still in use.
             wanted += ["409"] if needed != READ and (route.methods or set()) - {"GET"} else []
             wanted += ["413"] if "413" in inspect.getsource(inspect.unwrap(route.endpoint)) else []
