@@ -468,7 +468,7 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
     planned: list[Row] | None = None
     if test:
         planned = await proposals_if_applied(database, company_id, agreement_id, run)
-        note = "This is a test, not a proposal to send. Nothing on the company was changed.\n\n"
+        note = "This is a test, not a proposal to send. Nothing on the company was changed."
     else:
         request = job_request(env, "proposals")
         request.state.identity["id"] = by  # the person who chose it applies it
@@ -480,10 +480,10 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
             if skipped:
                 own = "SELECT 1 AS found FROM ai_run WHERE id = ? AND julianday(applied_at) >= julianday(?)"
                 if not await database.prepare(own).bind(run_id, chosen_at).first():  # not this start's own apply
-                    note = "Another result has been applied to the company and is kept. This list comes from the scores that are stored.\n\n"
+                    note = "Another result has been applied to the company and is kept. This list comes from the scores that are stored."
         except StepFailed as e:
             logger.error(json.dumps({"event": "carmen_error", "step": e.step, "error": type(e.cause).__name__, "description": str(e.cause), "agreement_id": agreement_id, "run_id": run_id}))
-            note = "The chosen result could not be applied, so this list comes from the scores that are stored.\n\n"
+            note = "The chosen result could not be applied, so this list comes from the scores that are stored."
     if planned is None:
         stored_list = await proposals_of(database, company_id, agreement_id)
         if stored_list is None:
@@ -500,7 +500,7 @@ async def send_proposals(
         "proposals",
         company=str(agreement["company_name"]),
         title=str(agreement["title"] or agreement["type"]),
-        note=note,
+        note=notify.block([note, "", ""]) if note else "",  # its own paragraph, when there is one
         runs=notify.run_lines(runs),
         sections=notify.proposal_sections(items) or notify.NO_PROPOSALS,
     )
@@ -565,9 +565,9 @@ async def process_proposals(
         if problem:
             proposal_log(agreement_id, "not_fresh", problem)
             age = f"This list comes from the scores of {proposals['scored_at']}." if proposals["scored_at"] else "No earlier scores are stored."
-            note = f"Fresh research and scoring failed. {problem}. {age}\n\n"
+            note = f"Fresh research and scoring failed. {problem}. {age}"
         elif kept_newer:
-            note = "Another result has been applied to the company and is kept. This list comes from the scores that are stored, not only from the runs below.\n\n"
+            note = "Another result has been applied to the company and is kept. This list comes from the scores that are stored, not only from the runs below."
         # The record of the email holds the start, so a start never sends two.
         await send_proposals(env, agreement, recipient, runs, proposals["items"], note, started, "SERVICE_PROPOSALS")
     except Exception as e:

@@ -362,7 +362,7 @@ async def rescore_failed(env: Any, job: str, error: Exception, settings: dict[st
             reason=reason,
             requested=settings.get(RESCORE, ""),
             job=job,
-            companies="\n".join(names) if names else "None: the job failed before it wrote any company.",
+            companies=notify.block(names) if names else "None: the job failed before it wrote any company.",
         )
         await notification(env, notify.provider(getattr(env, "EMAIL_PROVIDER", None)), "RESCORE_FAILED", recipient, subject, body)
     except Exception as e:
