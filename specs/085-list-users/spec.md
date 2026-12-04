@@ -29,7 +29,7 @@ Author: Ed Jenkins
 
 ## Requirements
 
-- **FR-001**: `GET /api/v1/users` answers `items`, every row of `app_user`, active and inactive, in the order of `email`.
+- **FR-001**: `GET /api/v1/users` answers `items`, every row of `app_user`, active and inactive, sorted in SQL by `display_name` without regard to case. A user with no `display_name` comes last. Users with the same name, or with none, are in the order of `email`.
 - **FR-002**: Each item holds `id`, `email`, `display_name`, `role`, `active`, and `created_at`.
 - **FR-003**: The list is not paged, like `GET /api/v1/settings`. The users are the people who sign in, so the list stays short.
 - **FR-004**: A failed read is logged with its step, `list_users`, and answered with the standard error shape.

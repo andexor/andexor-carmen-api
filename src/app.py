@@ -174,7 +174,7 @@ async def list_srt(request: Request) -> JSONResponse:
 @app.get("/api/v1/users", response_model=Items[models.AppUser])
 @action(READ)
 async def list_users(request: Request) -> JSONResponse:
-    sql = "SELECT id, email, display_name, role, active, created_at FROM app_user ORDER BY email"
+    sql = "SELECT id, email, display_name, role, active, created_at FROM app_user ORDER BY display_name COLLATE NOCASE NULLS LAST, email"
     try:
         result = await db(request).prepare(sql).all()
     except Exception as e:
