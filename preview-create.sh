@@ -34,6 +34,8 @@ trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
 # Say where and why the script stops: under pipefail a command that fails inside a pipe ends it with no word.
 
 cd "$(dirname "$0")"
+./tools/node.sh
+PATH="${PWD}/node_modules/.bin:${PATH}" # cf at the version of package-lock.json
 
 WRANGLER_FILE=wrangler.jsonc
 

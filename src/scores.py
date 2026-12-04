@@ -202,16 +202,16 @@ def rescore_due(settings: dict[str, str]) -> bool:
     return bool(settings.get(RESCORE)) and settings.get(RESCORE_AUTO) != "OFF" and not stopped
 
 
-async def process_rescore(env: Any, force: bool = False, redelivered: bool = False) -> None:
+async def process_rescore(env: Any, force: bool = False, redelivered: bool = False, delivery: str = "") -> None:
     """The queued rescoring, run by the queue handler. It never raises."""
-    await rescore_job(env, "queue", force, redelivered)
+    await rescore_job(env, "queue", force, redelivered, delivery)
 
 
 RESCORE_CLAIM = "rescore"
 RESCORE_MINUTES = 20  # longer than a queue delivery may run
 
 
-async def rescore_job(env: Any, job: str, force: bool = False, redelivered: bool = False) -> int | None:
+async def rescore_job(env: Any, job: str, force: bool = False, redelivered: bool = False, delivery: str = "") -> int | None:
     """One attempt at the waiting rescoring, on the queue. It never raises. job names who runs it, for
     the log and the email; the scheduler never calls this, it only puts the job on the queue.
 
@@ -238,7 +238,10 @@ async def rescore_job(env: Any, job: str, force: bool = False, redelivered: bool
     # rescoring OFF (specs/078-audit6-patterns/spec.md).
     try:
         # When another job holds the claim, a person's request is marked on it, and that job queues the work.
-        outcome, mine = await claim_job(database, RESCORE_CLAIM, str(uuid.uuid4()), RESCORE_MINUTES, ask=asks)
+        # The holder is the message, which is the same in every delivery of it: the repeat of a delivery that
+        # the platform cancelled takes over its own claim at once (specs/084-claim-redelivery/spec.md).
+        holder = delivery or str(uuid.uuid4())
+        outcome, mine = await claim_job(database, RESCORE_CLAIM, holder, RESCORE_MINUTES, redelivered=redelivered, ask=asks)
         if outcome == "BUSY":
             logger.info(json.dumps({"event": "carmen_rescore_busy", "job": job}))
             return 0

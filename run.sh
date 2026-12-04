@@ -20,6 +20,8 @@ unset VIRTUAL_ENV
 
 cd "$(dirname "$0")"
 
+./tools/node.sh
+
 # shortcut: the local database is built once, from every migration. After a new migration, delete
 # .wrangler/state and run this again.
 if [[ ! -d .wrangler/state/v3/d1 ]]; then

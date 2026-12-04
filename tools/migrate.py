@@ -44,11 +44,15 @@ def record(version: int, name: str) -> str:
     return f"\nINSERT OR IGNORE INTO schema_migration (version, name) VALUES ({version}, '{name}');\n"
 
 
+# cf at the version of package-lock.json, which ./tools/node.sh installs; never whatever the machine holds.
+CF = pathlib.Path(__file__).resolve().parent.parent / "node_modules" / ".bin" / "cf"
+
+
 def cf(*args: str) -> list[dict[str, Any]]:
     try:
-        r = subprocess.run(["cf", *args], capture_output=True, text=True)
+        r = subprocess.run([str(CF), *args], capture_output=True, text=True)
     except OSError as e:
-        raise SystemExit(f"cf {' '.join(args[:2])} could not be started: {e}") from e
+        raise SystemExit(f"cf {' '.join(args[:2])} could not be started (run ./tools/node.sh first): {e}") from e
     if r.returncode:
         raise SystemExit(f"cf {' '.join(args[:2])} failed:\n{r.stdout}{r.stderr}")
     m = re.search(r"^\[", r.stdout, re.M)

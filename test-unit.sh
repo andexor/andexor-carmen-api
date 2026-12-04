@@ -31,7 +31,8 @@ python3 tools/check_schemas.py > "${TMPDIR:-/tmp}/carmen-schema-checks.log" 2>&1
 tail -1 "${TMPDIR:-/tmp}/carmen-schema-checks.log"
 
 echo "Type check..."
-npx --yes pyright@1.1.414
+./tools/node.sh
+npx --no-install pyright
 
 echo "Unit tests..."
 # The throwaway databases of the tests are closed by the garbage collector, which would warn for each.
