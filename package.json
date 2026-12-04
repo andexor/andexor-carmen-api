@@ -1,0 +1,12 @@
+{
+  "name": "andexor-carmen-api-tools",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "The command line tools of this repo, at exact versions (specs/081-pin-pipeline-tools/spec.md)",
+  "devDependencies": {
+    "cf": "1.0.0-rc.6",
+    "pyright": "1.1.414",
+    "wrangler": "4.169.0"
+  }
+}

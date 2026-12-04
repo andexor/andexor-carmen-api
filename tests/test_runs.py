@@ -250,7 +250,7 @@ class QueueMessageTest(unittest.TestCase):
         message = SimpleNamespace(body=body, ack=lambda: done.append("ack"), retry=lambda: done.append("retry"))
         entry = worker.Default()
         entry.env = SimpleNamespace()
-        async def rescore(_: object, force: bool, redelivered: bool = False) -> None:
+        async def rescore(_: object, force: bool, redelivered: bool = False, delivery: str = "") -> None:
             calls.append("forced" if force else "rescore")
 
         with mock.patch.object(worker, "process_run", run), mock.patch.object(worker, "process_rescore", rescore):

@@ -487,7 +487,8 @@ async def claim_job(
     mine = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     sql = (
         "INSERT INTO job_claim (key, holder, claimed_at) VALUES (?1, ?2, ?3) ON CONFLICT (key) DO UPDATE SET"
-        f" holder = ?2, claimed_at = ?3, done_at = NULL, asked = 0 WHERE {CLAIM_FREE} RETURNING key"
+        # A request marked on a holder that never finished is still to be answered, by the one that takes over.
+        f" holder = ?2, claimed_at = ?3, done_at = NULL, asked = CASE WHEN done_at IS NULL THEN asked ELSE 0 END WHERE {CLAIM_FREE} RETURNING key"
     )
     mark = "UPDATE job_claim SET asked = 1 WHERE key = ?1 AND ?3 = 1 AND done_at IS NULL AND holder <> ?2"
     held, taken, _ = await database.batch(

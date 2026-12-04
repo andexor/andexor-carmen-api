@@ -19,6 +19,7 @@ cd "$(dirname "$0")/.."
 # The export names every group only as preferred versions: pywrangler rewrites the file with what the
 # Worker needs, and no build or test tool is deployed.
 rm -f pylock.toml
+./tools/node.sh # pywrangler starts wrangler with npx, which takes the one installed here
 uv export --locked --all-groups --no-emit-project --quiet --format pylock.toml -o pylock.toml > /dev/null
 uv run pywrangler sync --force
 uv run python tools/check_locks.py
