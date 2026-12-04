@@ -5,6 +5,7 @@
 """Guardrails that read the source and the deploy files, so that a class of fault cannot come back
 (specs/071-audit-quality-fixes/spec.md)."""
 
+import json
 import os
 import pathlib
 import re
@@ -161,6 +162,33 @@ class AuditSix(unittest.TestCase):
     def test_what_installs_packages_drops_the_cloudflare_token(self):
         for name in ("test-unit.sh", "vendor.sh"):
             self.assertIn("\nunset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID\n", SCRIPTS[name], name)
+
+    def test_every_npm_tool_has_one_exact_version_and_a_lock(self):
+        wanted = json.loads((ROOT / "package.json").read_text())
+        self.assertEqual(sorted(wanted["devDependencies"]), ["cf", "pyright", "wrangler"])
+        for name, version in wanted["devDependencies"].items():
+            self.assertRegex(version, r"^\d+\.\d+\.\d+(-rc\.\d+)?$", name)
+        locked = json.loads((ROOT / "package-lock.json").read_text())["packages"]
+        for name, version in wanted["devDependencies"].items():
+            self.assertEqual(locked[f"node_modules/{name}"]["version"], version, name)
+        self.assertEqual([key for key, package in locked.items() if key and not package.get("integrity")], [])
+
+    def test_nothing_is_fetched_by_name_while_the_pipeline_runs(self):
+        run = {name: text for name, text in SCRIPTS.items() if name != "install-cf.sh"}  # a person's own cf, run by hand
+        for name, text in {**run, "ci.yml": WORKFLOW}.items():
+            code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+            self.assertNotRegex(code, r"npm (install|i) |npx --yes", name)
+        for name in ("test-unit.sh", "vendor.sh", "run.sh"):
+            self.assertIn("./tools/node.sh", SCRIPTS[name], name)
+        self.assertIn("npm ci --ignore-scripts", SCRIPTS["node.sh"])
+        self.assertIn('"node_modules" / ".bin" / "cf"', (ROOT / "tools" / "migrate.py").read_text())
+
+    def test_every_action_is_pinned_to_a_commit(self):
+        for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+            text = path.read_text()
+            used = re.findall(r"uses:\s*(\S+)", text)
+            self.assertEqual([item for item in used if not re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", item)], [], path.name)
+            self.assertEqual(text.count("astral-sh/setup-uv@"), len(re.findall(r'version: "\d+\.\d+\.\d+"', text)), path.name)
 
     def test_every_path_to_production_has_the_same_guards(self):
         self.assertEqual(WORKFLOW.count("queue: max"), WORKFLOW.count("cancel-in-progress:"))
