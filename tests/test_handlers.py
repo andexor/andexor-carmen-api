@@ -1157,6 +1157,17 @@ class Patterns(Harness):
         self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.requested'"), [""])
         self.assertEqual(self.get("SELECT asked FROM job_claim"), [0])
 
+    def test_the_repeat_of_a_cancelled_rescore_delivery_frees_its_claim_at_once(self):
+        self.put("UPDATE setting SET value = '2026-12-01T00:00:00Z x' WHERE key = 'rescore.requested'")
+        asyncio.run(core.claim_job(self.database, scores.RESCORE_CLAIM, "m1", 20))  # the delivery that was cancelled
+        asyncio.run(core.claim_job(self.database, scores.RESCORE_CLAIM, "m2", 20, ask=True))  # a person asks meanwhile
+        sent: list[Any] = []
+        with unittest.mock.patch.object(scores.logger, "disabled", True), unittest.mock.patch.object(outbox.logger, "disabled", True):
+            asyncio.run(scores.process_rescore(self.env(sent), True, True, "m1"))
+        self.assertEqual(self.get("SELECT done_at IS NOT NULL FROM job_claim"), [1])
+        self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.failures'"), ["1"])  # no retry
+        self.assertEqual(sent, [{"rescore": True, "force": True}])  # the person's request is not lost
+
     def test_a_recompute_asked_for_while_a_job_fails_is_queued_again(self):
         self.put("UPDATE setting SET value = '2026-12-01T00:00:00Z x' WHERE key = 'rescore.requested'")
         sent: list[Any] = []

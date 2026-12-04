@@ -122,6 +122,8 @@ class AuditSix(unittest.TestCase):
         for kind, (module, function, claim) in claims.items():
             body = SOURCES[module].split(function)[1].split("\nasync def ")[0]
             self.assertIn(claim, body, kind)
+            if claim == "claim_job(":  # and a repeated delivery takes over its own claim
+                self.assertIn("redelivered=redelivered", body.split(claim)[1].split("\n")[0], kind)
 
     def test_a_failed_smoke_call_is_read_also_when_its_answer_is_not(self):
         body = SCRIPTS["deploy-prev.sh"].split("\nexpect() {")[1].split("\n}")[0]
