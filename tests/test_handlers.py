@@ -190,6 +190,15 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_the_user_list_holds_every_user_also_an_inactive_one(self):
+        self.put("UPDATE app_user SET active = 0 WHERE id = 'u2'")
+        self.put("UPDATE app_user SET display_name = 'Zed' WHERE id = 'u1'")
+        self.put("INSERT INTO app_user (id, email) VALUES ('u3', 'abe@test.example')")
+        self.put("INSERT INTO app_user (id, email, display_name) VALUES ('u4', 'cy@test.example', 'amy')")
+        status, body = self.call(api.list_users)
+        # By name without regard to case, and a user with no name last.
+        self.assertEqual((status, [(u["display_name"], u["active"]) for u in body["items"]]), (200, [("amy", 1), ("Bob", 0), ("Zed", 1), (None, 1)]))
+
     def test_a_member_cannot_take_over_a_record_and_then_delete_it(self):
         self.put("INSERT INTO deal (id, company_id, name, owner_id) VALUES ('d1', 'c1', 'Renewal', 'u1')")
         self.put("INSERT INTO task (id, company_id, title, owner_id) VALUES ('t1', 'c1', 'Call', 'u1')")
