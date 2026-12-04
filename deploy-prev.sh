@@ -120,6 +120,8 @@ echo "Smoke test..."
 expect 200 '"role":"ADMIN"' "${BASE}/me"
 expect 200 '"machine":true' "${BASE}/me"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/no-such-path"
+# The users (specs/085-list-users/spec.md).
+expect 200 '"items":\[' "${BASE}/users"
 
 # The contract (specs/031-openapi/spec.md): the generated OpenAPI specification and the Swagger UI,
 # behind Cloudflare Access like every other path.

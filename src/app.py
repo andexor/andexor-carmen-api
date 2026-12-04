@@ -169,6 +169,19 @@ async def list_srt(request: Request) -> JSONResponse:
     return JSONResponse({"items": result["results"]})
 
 
+# ---- Users ---------------------------------------------------------------------------------------
+
+@app.get("/api/v1/users", response_model=Items[models.AppUser])
+@action(READ)
+async def list_users(request: Request) -> JSONResponse:
+    sql = "SELECT id, email, display_name, role, active, created_at FROM app_user ORDER BY email"
+    try:
+        result = await db(request).prepare(sql).all()
+    except Exception as e:
+        return failed(request, "list_users", e)
+    return JSONResponse({"items": result["results"]})
+
+
 # ---- Companies -----------------------------------------------------------------------------------
 
 SORTS = {
