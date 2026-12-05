@@ -296,13 +296,23 @@ class RunInProgress(Row):
     started_at: str | None
 
 
+class NeedService(Row):
+    service_id: str
+    name: str
+    need_score: int
+
+
+class TodayLead(models.Company):
+    need_service: NeedService | None
+
+
 class Today(Row):
     date: str
     time_zone: str
     tasks_overdue: list[TaskOfCompany]
     tasks_due: list[TaskOfCompany]
     leads_unscored: list[models.Company]
-    top_leads: list[models.Company]
+    top_leads: list[TodayLead]
     deals_without_task: list[DealOfCompany]
     agreements_renewing: list[AgreementRenewing]
     runs_in_progress: list[RunInProgress]

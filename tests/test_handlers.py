@@ -190,6 +190,15 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_a_top_lead_names_the_offered_service_with_the_highest_need(self):
+        self.put("UPDATE company SET recommendation = 'MAYBE' WHERE id IN ('c1', 'c2')")
+        self.put("INSERT INTO service (id, name, category, offered) VALUES ('x-low', 'Low', 'TECHNICAL', 1), ('x-high', 'High', 'TECHNICAL', 1), ('x-off', 'Off', 'TECHNICAL', 0)")
+        self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-low', 20), ('c1', 'x-high', 80), ('c1', 'x-off', 99)")
+        status, answer = self.call(api.today, limit=50)
+        self.assertEqual(status, 200)
+        found = {lead["id"]: lead["need_service"] for lead in answer["top_leads"]}
+        self.assertEqual(found, {"c1": {"service_id": "x-high", "name": "High", "need_score": 80}, "c2": None})
+
     def test_the_user_list_holds_every_user_also_an_inactive_one(self):
         self.put("UPDATE app_user SET active = 0 WHERE id = 'u2'")
         self.put("UPDATE app_user SET display_name = 'Zed' WHERE id = 'u1'")
