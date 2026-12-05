@@ -34,7 +34,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -192,7 +192,32 @@ SORTS = {
 }
 
 
-@app.get("/api/v1/companies", response_model=Page[models.Company])
+# The threshold is the one that makes a Reach out (specs/089-need-service-filter/spec.md). Binds: the service.
+NEEDS_SERVICE = (
+    "EXISTS (SELECT 1 FROM company_service cs JOIN service s ON s.id = cs.service_id"
+    " WHERE cs.company_id = company.id AND cs.service_id = ? AND s.active = 1 AND cs.need_score >="
+    " COALESCE((SELECT CAST(value AS REAL) FROM setting WHERE key = 'score.reach_out.min_need'), 60))"
+)
+
+
+TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
+
+
+# The open task that is due first, and the latest entry of any kind that is not dated ahead (specs/088-company-next-task/spec.md).
+LIST_EXTRAS = (
+    "(SELECT json_object('id', id, 'title', title, 'due_date', due_date) FROM task"
+    f" WHERE company_id = company.id AND status = 'OPEN' ORDER BY {TASK_ORDER} LIMIT 1) AS next_task,"
+    " (SELECT MAX(occurred_at) FROM activity WHERE company_id = company.id"
+    " AND julianday(occurred_at) <= julianday('now')) AS last_activity_at"
+)
+
+
+def nested(row: Row, column: str) -> Row:
+    """A row whose column was built as JSON by the database, with that JSON read."""
+    return {**row, column: json.loads(row[column]) if row[column] else None}
+
+
+@app.get("/api/v1/companies", response_model=Page[contract.CompanyListItem])
 @action(READ)
 async def list_companies(
     request: Request,
@@ -202,6 +227,7 @@ async def list_companies(
     owner_id: str | None = None,
     archived: bool = Query(False, description="With true, the list holds only archived companies. Default false: only those that are not archived."),
     q: str | None = None,
+    need_service_id: Annotated[str | None, Query(description="Only companies whose Need for this service is at or above the setting score.reach_out.min_need.")] = None,
     sort: Literal["name", "created", "fit", "need"] = "name",
     limit: int = Query(50, ge=1, le=200),
     cursor: Cursor = 0,
@@ -220,9 +246,13 @@ async def list_companies(
             " WHERE contact.company_id = company.id AND (instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))))"
         )
         params += [q] * 4
-    sql = f"SELECT * FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
+    if need_service_id is not None:
+        where.append(NEEDS_SERVICE)
+        params.append(need_service_id)
+    sql = f"SELECT *, {LIST_EXTRAS} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
     try:
         result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+        result["results"] = [nested(row, "next_task") for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)
     return page(result, limit, cursor)
@@ -748,9 +778,6 @@ async def delete_activity(request: Request, activity_id: str) -> Response:
 
 
 # ---- Tasks ---------------------------------------------------------------------------------------
-
-TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
-
 
 OPEN_TASKS_OF = f"SELECT * FROM task WHERE company_id = ? AND status = 'OPEN' ORDER BY {TASK_ORDER}"
 
@@ -1587,6 +1614,15 @@ async def hand_back_fact(request: Request, company_id: str, body: dict[str, Any]
 
 # ---- Today ---------------------------------------------------------------------------------------
 
+# The offered service with the highest Need of the company (specs/087-today-need-service/spec.md).
+NEED_SERVICE = (
+    "(SELECT json_object('service_id', s.id, 'name', s.name, 'need_score', cs.need_score)"
+    " FROM company_service cs JOIN service s ON s.id = cs.service_id"
+    " WHERE cs.company_id = company.id AND s.offered = 1 AND s.active = 1 AND cs.need_score IS NOT NULL"
+    " ORDER BY cs.need_score DESC, s.sort_order, s.id LIMIT 1) AS need_service"
+)
+
+
 @app.get("/api/v1/today", response_model=contract.Today)
 @action(READ)
 async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONResponse:
@@ -1612,7 +1648,7 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
             TODAY_LEADS.format(
                 "recommendation IN ('REACH_OUT', 'MAYBE') ORDER BY recommendation = 'REACH_OUT' DESC,"
                 " COALESCE(fit_score, 0) + COALESCE(need_score, 0) DESC, id"
-            )
+            ).replace("SELECT *", f"SELECT *, {NEED_SERVICE}", 1)
         ).bind(limit),
         # Open deals with nothing planned, the longest untouched first.
         database.prepare(
@@ -1639,9 +1675,10 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
     )
     try:
         results = await database.batch(statements)
+        lists = {name: result["results"] for name, result in zip(names, results, strict=True)}
+        lists["top_leads"] = [nested(row, "need_service") for row in lists["top_leads"]]
     except Exception as e:
         return failed(request, "load_today", e)
-    lists = {name: result["results"] for name, result in zip(names, results, strict=True)}
     return JSONResponse({"date": date, "time_zone": zone, **lists})
 
 
