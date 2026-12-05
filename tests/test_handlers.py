@@ -295,6 +295,23 @@ class Handlers(Harness):
         self.assertEqual(found("acme"), {"c1": []})
         self.assertEqual(found(None), {"c1": [], "c2": []})
 
+    def test_a_company_search_finds_a_phone_number_however_it_is_written(self):
+        self.put("UPDATE company SET phone = '(555) 201-7788' WHERE id = 'c1'")
+        self.put("INSERT INTO contact (id, company_id, name, phone) VALUES ('p1', 'c2', 'Zoe', '+1 555.301.9900'), ('p2', 'c2', 'Abe', NULL)")
+
+        def found(q: str) -> dict[str, list[str]]:
+            status, answer = self.call(api.list_companies, archived=False, q=q, stage="LEAD", sort="name", limit=50, cursor=0)
+            self.assertEqual(status, 200)
+            return {row["id"]: [one["id"] for one in row["matched_contacts"]] for row in answer["items"]}
+
+        self.assertEqual(found("555.201.7788"), {"c1": []})
+        self.assertEqual(found("+1 (555) 201-7788"), {"c1": []})
+        self.assertEqual(found("301 9900"), {"c2": ["p1"]})
+        self.assertEqual(found("5553019900"), {"c2": ["p1"]})
+        self.assertEqual(found("(-)"), {})
+        self.assertEqual(found("77"), {})
+        self.assertEqual(found("call 5552017788"), {})
+
     def test_a_deal_entered_its_stage_when_it_last_moved_or_was_made(self):
         self.put("INSERT INTO deal (id, company_id, name, created_at) VALUES ('d1', 'c1', 'One', '2020-01-01T00:00:00Z')")
         self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2020-01-01T00:00:00Z")

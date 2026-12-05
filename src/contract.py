@@ -84,6 +84,7 @@ class MatchedContact(Row):
     id: str
     name: str | None
     email: str | None
+    phone: str | None
 
 
 class NextTask(Row):

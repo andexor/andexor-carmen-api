@@ -191,6 +191,9 @@ expect 200 '"next_task":null,"last_activity_at":"2' "${BASE}/companies?q=smoke+c
 expect 200 '"items":\[\]' "${BASE}/companies?need_service_id=no-such-service"
 expect 200 '"items":\[' "${BASE}/companies?need_service_id=web-development"
 expect 200 '"matched_contacts":\[{' "${BASE}/companies?q=smoke+contact+${RUN}"
+# A phone number is found however it is written (specs/097-phone-search/spec.md).
+expect 200 '"title":"Tester"' -X PATCH "${JSON[@]}" -d "{\"phone\":\"+1 (555) ${RUN}\"}" "${BASE}/contacts/${CONTACT}"
+expect 200 "\"phone\":\"+1 (555) ${RUN}\"}]" "${BASE}/companies?q=555.${RUN}"
 # A change of the primary contact is one plain sentence that names both contacts
 # (specs/043-primary-contact-entry/spec.md), when a new contact takes the mark and when an edit does.
 expect 201 '"is_primary":1' -X POST "${JSON[@]}" -d "{\"name\":\"Smoke Second ${RUN}\",\"is_primary\":true}" "${BASE}/companies/${ID}/contacts"
