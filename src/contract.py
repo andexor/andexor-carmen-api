@@ -279,6 +279,28 @@ class Queued(Row):
     queued: bool
 
 
+# ---- Reports on the models -----------------------------------------------------------------------
+
+
+class ModelFindingBase(Row):
+    """What one model made of one question. No company, run, or free text of a run is in it."""
+
+    ai_model_id: str
+    model_label: str
+    provider: str
+    criterion_id: str
+    section: str
+    question: str
+    finding: str = Field(description="STRONG, WEAK, NOT_SURE, or NOT_RATED (the model rates no evidence)")
+    counted: bool = Field(description="True when the answer is in the scores of its run, false when the question was left unknown")
+    answer: str | None = Field(description="The answer, or the answer the model leaned to. Null when it leaned to none, and for every number question")
+
+
+class ModelReportCount(ModelFindingBase):
+    findings: int = Field(description="How many times, over all runs")
+    companies: int = Field(description="For how many different companies")
+
+
 # ---- Uptime, Today, imports, and small results ---------------------------------------------------
 
 
