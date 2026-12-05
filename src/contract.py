@@ -78,6 +78,12 @@ class ServiceScore(Row):
     confidence: int | None
 
 
+class MatchedContact(Row):
+    id: str
+    name: str | None
+    email: str | None
+
+
 class NextTask(Row):
     id: str
     title: str
@@ -87,6 +93,7 @@ class NextTask(Row):
 class CompanyListItem(models.Company):
     next_task: NextTask | None
     last_activity_at: str | None
+    matched_contacts: list[MatchedContact]
 
 
 class CompanyDetail(models.Company):

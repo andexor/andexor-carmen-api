@@ -217,6 +217,20 @@ def nested(row: Row, column: str) -> Row:
     return {**row, column: json.loads(row[column]) if row[column] else None}
 
 
+# The contacts a search matched, by name or email (specs/092-matched-contacts/spec.md). Binds: the text twice.
+CONTACT_MATCH = "(instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))"
+MATCHED_CONTACTS = (
+    "(SELECT json_group_array(json_object('id', id, 'name', name, 'email', email)) FROM contact"
+    f" WHERE company_id = company.id AND {CONTACT_MATCH}) AS matched_contacts"
+)
+
+
+def with_matches(row: Row) -> Row:
+    """A company of the list, with the contacts the database gathered as JSON, in the order of their names."""
+    found: list[Row] = json.loads(row["matched_contacts"])
+    return {**row, "matched_contacts": sorted(found, key=lambda one: ((one["name"] or "").lower(), one["id"]))}
+
+
 @app.get("/api/v1/companies", response_model=Page[contract.CompanyListItem])
 @action(READ)
 async def list_companies(
@@ -243,16 +257,18 @@ async def list_companies(
         where.append(
             # Not LIKE: D1 refuses a LIKE pattern over 50 bytes. The database lowercases both sides.
             "(instr(lower(name), lower(?)) OR instr(lower(domain), lower(?)) OR EXISTS (SELECT 1 FROM contact"
-            " WHERE contact.company_id = company.id AND (instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))))"
+            f" WHERE contact.company_id = company.id AND {CONTACT_MATCH}))"
         )
         params += [q] * 4
     if need_service_id is not None:
         where.append(NEEDS_SERVICE)
         params.append(need_service_id)
-    sql = f"SELECT *, {LIST_EXTRAS} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
+    matched = MATCHED_CONTACTS if q else "'[]' AS matched_contacts"
+    sql = f"SELECT *, {LIST_EXTRAS}, {matched} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
     try:
-        result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
-        result["results"] = [nested(row, "next_task") for row in result["results"]]
+        # The columns come before the conditions in the statement, and so do their values.
+        result = await db(request).prepare(sql).bind(*([q, q] if q else []), *params, limit + 1, cursor).all()
+        result["results"] = [with_matches(nested(row, "next_task")) for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)
     return page(result, limit, cursor)

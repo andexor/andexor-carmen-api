@@ -190,6 +190,18 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_a_company_search_names_the_contacts_that_matched(self):
+        self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('p1', 'c1', 'Zoe Ray', 'zoe@one.example'), ('p2', 'c1', 'Abe Ray', NULL), ('p3', 'c1', 'Other', NULL)")
+
+        def found(q: str | None) -> dict[str, list[str]]:
+            status, answer = self.call(api.list_companies, archived=False, q=q, stage="LEAD", sort="name", limit=50, cursor=0)
+            self.assertEqual(status, 200)
+            return {row["id"]: [one["id"] for one in row["matched_contacts"]] for row in answer["items"]}
+
+        self.assertEqual(found("ray"), {"c1": ["p2", "p1"]})
+        self.assertEqual(found("acme"), {"c1": []})
+        self.assertEqual(found(None), {"c1": [], "c2": []})
+
     def test_a_deal_entered_its_stage_when_it_last_moved_or_was_made(self):
         self.put("INSERT INTO deal (id, company_id, name, created_at) VALUES ('d1', 'c1', 'One', '2020-01-01T00:00:00Z')")
         self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2020-01-01T00:00:00Z")
