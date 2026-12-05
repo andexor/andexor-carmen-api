@@ -55,6 +55,7 @@ class Items(Row, Generic[T]):
 class DealOut(models.Deal):
     company_name: str
     service_ids: list[str]
+    stage_entered_at: str
 
 
 class AgreementOut(models.Agreement):

@@ -312,6 +312,7 @@ expect 200 '"items":\[\]' "${BASE}/deals?company_id=${ID}&open=true"
 # The list with a deal in it, so that a deal in a list is compared with the specification too.
 expect 200 '"items":\[{' "${BASE}/deals?company_id=${ID}"
 expect 200 '"service_ids":\["web-development"\]' "${BASE}/deals/${DEAL}"
+expect 200 '"stage_entered_at":"2' "${BASE}/deals/${DEAL}"
 
 # The change log (specs/018-change-log/spec.md): an edit of any record leaves the old value on the timeline.
 expect 200 '"city":"Atlanta"' -X PATCH "${JSON[@]}" -d '{"city":"Atlanta"}' "${BASE}/companies/${ID}"

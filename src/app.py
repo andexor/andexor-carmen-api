@@ -1649,7 +1649,11 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
 
 DEAL_SELECT = (
     "SELECT d.*, c.name AS company_name,"
-    " (SELECT group_concat(service_id) FROM deal_service ds WHERE ds.deal_id = d.id) AS service_ids"
+    " (SELECT group_concat(service_id) FROM deal_service ds WHERE ds.deal_id = d.id) AS service_ids,"
+    # The latest stage entry of the deal, which is permanent; a deal that never moved entered its stage
+    # when it was made (specs/090-deal-stage-entered/spec.md).
+    " COALESCE((SELECT MAX(a.created_at) FROM activity a WHERE a.deal_id = d.id AND a.kind = 'STAGE_CHANGE'), d.created_at)"
+    " AS stage_entered_at"
     " FROM deal d JOIN company c ON c.id = d.company_id"
 )
 

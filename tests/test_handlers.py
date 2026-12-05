@@ -190,6 +190,15 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_a_deal_entered_its_stage_when_it_last_moved_or_was_made(self):
+        self.put("INSERT INTO deal (id, company_id, name, created_at) VALUES ('d1', 'c1', 'One', '2020-01-01T00:00:00Z')")
+        self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2020-01-01T00:00:00Z")
+        self.put("INSERT INTO activity (id, company_id, deal_id, kind, created_at) VALUES ('a1', 'c1', 'd1', 'STAGE_CHANGE', '2021-01-01T00:00:00Z'), ('a2', 'c1', 'd1', 'NOTE', '2022-01-01T00:00:00Z')")
+        self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2021-01-01T00:00:00Z")
+        status, moved = self.call(api.update_deal, deal_id="d1", body={"stage": "MEETING"})
+        self.assertEqual(status, 200)
+        self.assertGreater(moved["stage_entered_at"], "2021-01-01T00:00:00Z")
+
     def test_the_user_list_holds_every_user_also_an_inactive_one(self):
         self.put("UPDATE app_user SET active = 0 WHERE id = 'u2'")
         self.put("UPDATE app_user SET display_name = 'Zed' WHERE id = 'u1'")
