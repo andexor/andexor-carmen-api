@@ -179,6 +179,7 @@ CONTACT=$(jq -r '.id' "${BODY}")
 expect 200 '"title":"Tester"' -X PATCH "${JSON[@]}" -d '{"title":"Tester"}' "${BASE}/contacts/$(jq -r '.id' "${BODY}")"
 expect 200 "\"name\":\"Smoke Contact ${RUN}\"" "${BASE}/companies/${ID}"
 expect 200 '"next_cursor":null' "${BASE}/companies?q=smoke+contact+${RUN}"
+expect 200 '"matched_contacts":\[{' "${BASE}/companies?q=smoke+contact+${RUN}"
 # A change of the primary contact is one plain sentence that names both contacts
 # (specs/043-primary-contact-entry/spec.md), when a new contact takes the mark and when an edit does.
 expect 201 '"is_primary":1' -X POST "${JSON[@]}" -d "{\"name\":\"Smoke Second ${RUN}\",\"is_primary\":true}" "${BASE}/companies/${ID}/contacts"
