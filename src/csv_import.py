@@ -8,7 +8,7 @@ are in imports.py, which is pure. See specs/013-csv-import/spec.md.
 
 import json
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse
@@ -17,7 +17,7 @@ import contract
 import imports
 import models
 from contract import Page, takes
-from core import Cursor, NOW, page, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_hosts
+from core import Cursor, NOW, page, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_hosts, read_page
 from records import BadBody, COMPANY_FIELDS, RESERVED_SOURCES, describe_change, file_name_of, whole_setting
 from roles import READ, WRITE, action
 from runs import STUCK_RUN_FLOOR
@@ -98,7 +98,12 @@ async def read_csv(request: Request, body: dict[str, Any]) -> tuple[str, list[st
 @app.post("/api/v1/imports/preview", response_model=contract.ImportPreview)
 @action(WRITE)
 @takes(contract.CsvBody)
-async def preview_import(request: Request, body: dict[str, Any]) -> JSONResponse:
+async def preview_import(
+    request: Request,
+    body: dict[str, Any],
+    limit: Annotated[int, Query(ge=1, le=100, description="The most rows of the file in the answer, 1 to 100. Default 10.")] = PREVIEW_ROWS,
+    cursor: Cursor = 0,
+) -> JSONResponse:
     read = await read_csv(request, body)
     if isinstance(read, JSONResponse):
         return read
@@ -109,7 +114,7 @@ async def preview_import(request: Request, body: dict[str, Any]) -> JSONResponse
             "mapping": imports.suggest(headers),
             "targets": list(imports.TARGETS),
             "row_count": len(rows),
-            "rows": [cells for _, cells in rows[:PREVIEW_ROWS]],
+            "rows": [cells for _, cells in rows[cursor : cursor + limit]],
         }
     )
 
@@ -321,9 +326,9 @@ async def stop_stuck_imports(env: Any, settings: dict[str, str]) -> int:
 @action(READ)
 async def list_imports(request: Request, limit: int = Query(50, ge=1, le=200), cursor: Cursor = 0) -> JSONResponse:
     # The rows only, with their state: the duplicates and errors of one are read by GET /imports/{import_id}.
-    sql = "SELECT * FROM import_batch ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
+    sql = "SELECT * FROM import_batch ORDER BY created_at DESC, id"
     try:
-        result = await db(request).prepare(sql).bind(limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [], limit, cursor)
     except Exception as e:
         return failed(request, "list_imports", e)
     return page(result, limit, cursor)

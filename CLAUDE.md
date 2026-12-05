@@ -40,6 +40,8 @@ The conventions in `andexor-glimpse-main/CLAUDE.md` apply here unchanged: naming
 
 ## Working in this repo
 
+- A list is never cut without its total, and an empty list is never left out (Ed, 2026-12-05, `specs/096-list-totals/spec.md`). A paged route reads with `core.read_page` or `core.read_lists`, the only places that add `LIMIT ? OFFSET ?`, and answers `total`; a test fails otherwise. A message that lists things (the digest) shows every section with its count.
+
 - Implementation order: this repo first, then `andexor-carmen-ui`. Each app PRD ends with its Spec Kit feature backlog.
 - Verify Cloudflare and GitHub state with read-only calls before the first write.
 - Python with `uv`; Wrangler only through `uv run pywrangler`; other Cloudflare resources through the `cf` CLI. No Bun, no Docker.

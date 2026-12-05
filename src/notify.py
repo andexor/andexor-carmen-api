@@ -27,7 +27,6 @@ DEFAULT_HOUR = 7  # used only when the setting digest.hour_local is missing or i
 DAY_NAMES = records.DAYS
 DEFAULT_DAYS = frozenset(DAY_NAMES[:5])  # used only when the setting digest.days is missing or names no day
 # What a digest says on a day with nothing to report. It is still sent: silence would not say that Carmen looked.
-NOTHING = "Nothing to report"
 
 # The lists of a digest, in the order they are shown, each with its heading.
 SECTIONS = (
@@ -109,22 +108,18 @@ def _line(name: str, row: dict[str, Any]) -> str:
     return f"{row.get('title')}{company}" + (f", due {row.get('due_date')}" if name == "tasks_overdue" else "")
 
 
-def digest_sections(lists: dict[str, list[dict[str, Any]]], most: int | None = None, own: dict[str, int] | None = None) -> Block:
-    """The lists of a digest as text. Empty when every list is empty: the digest then says NOTHING.
+def digest_sections(lists: dict[str, list[dict[str, Any]]], totals: dict[str, int] | None = None) -> Block:
+    """Every list of a digest as text, also an empty one. Each heading says which rows are shown of how many.
 
-    most is how many rows of a list are shown. A list that holds more was cut, and says so: its
-    heading reads "more than" and its last line "and more".
+    totals holds how many rows a list has when more than those given; otherwise those given are all.
     """
     text: list[str] = []
     for name, heading in SECTIONS:
         rows = lists.get(name) or []
-        limit = (own or {}).get(name, most)
-        cut = limit is not None and len(rows) > limit
-        shown = rows[:limit] if cut else rows
-        if shown:
-            count = f"more than {len(shown)}" if cut else str(len(shown))
-            lines = [f"- {_line(name, row)}" for row in shown] + (["- and more"] if cut else [])
-            text += [*([""] if text else []), f"{heading} ({count})", *lines]
+        total = (totals or {}).get(name, len(rows))
+        count = f"1-{len(rows)} of {total}" if rows else f"0 of {total}"
+        lines = [f"- {_line(name, row)}" for row in rows] or ["- None"]
+        text += [*([""] if text else []), f"{heading} ({count})", *lines]
     return block(text)
 
 

@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 
 import contract
 from contract import Items, Page
-from core import Cursor, app, db, failed, page
+from core import Cursor, app, db, failed, page, read_page
 from roles import READ, action
 from scoring import Row
 
@@ -159,10 +159,10 @@ async def model_findings(
     sql = (
         f"SELECT {FINDING_COLUMNS}, {ANSWER} AS answer, f.asked AS question_asked, f.probability, f.evidence, f.evidence_needed,"
         " f.words AS explanation, substr(r.created_at, 1, 10) AS run_date, r.user_rating AS run_rating, r.company_id"
-        f"{FINDINGS_FROM}{where} ORDER BY r.created_at DESC, r.id, c.section, c.sort_order, c.id LIMIT ? OFFSET ?"
+        f"{FINDINGS_FROM}{where} ORDER BY r.created_at DESC, r.id, c.section, c.sort_order, c.id"
     )
     try:
-        result = await database.prepare(sql).bind(*params, limit + 1, cursor).all()
+        result = await read_page(database, sql, [*params], limit, cursor)
     except Exception as e:
         return failed(request, "model_findings", e)
     rows: list[Row] = result["results"]
@@ -185,4 +185,4 @@ async def model_findings(
         ]
     except Exception as e:
         return failed(request, "redact_findings", e)
-    return page({"results": items}, limit, cursor)
+    return page({"results": items, "total": result["total"]}, limit, cursor)

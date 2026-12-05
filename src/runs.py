@@ -22,6 +22,7 @@ import contract
 import models
 from contract import Items, Page, takes
 from core import (
+    read_page,
     Cursor,
     CHECKER_FACTS,
     LATEST_FACTS,
@@ -766,10 +767,10 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None, re
 async def list_runs(
     request: Request, company_id: str, limit: int = Query(50, ge=1, le=200), cursor: Cursor = 0
 ) -> JSONResponse:
-    sql = f"{RUN_SELECT} WHERE r.company_id = ? ORDER BY r.created_at DESC, r.id LIMIT ? OFFSET ?"
+    sql = f"{RUN_SELECT} WHERE r.company_id = ? ORDER BY r.created_at DESC, r.id"
     try:
         company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
-        result = await db(request).prepare(sql).bind(company_id, limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [company_id], limit, cursor)
     except Exception as e:
         return failed(request, "list_runs", e)
     if not company:

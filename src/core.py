@@ -145,7 +145,7 @@ PARAMETERS = {
     "can_research": "Only the models that can research (true) or cannot (false). Default: both.",
     "can_score": "Only the models that can score (true) or cannot (false). Default: both.",
     "company_id": "Only the records of this company.",
-    "cursor": "Where the page starts: next_cursor of the page before. Default 0, the first page.",
+    "cursor": "Where the page starts: the number of rows before it, as next_cursor of the page before gives it. Default 0, the first page.",
     "due_before": "Only the tasks due before this date, in ISO 8601 form.",
     "engagement_model": "Only the agreements with this code of the SRT domain ENGAGEMENT_MODEL.",
     "file_name": "The name the stored document gets.",
@@ -631,12 +631,33 @@ async def unknown_code(database: Any, values: Values, codes: dict[str, str]) -> 
 Cursor = Annotated[int, Query(ge=0, le=10**9)]
 
 
+# A list as it is read: its statement with no LIMIT and no OFFSET, the values it binds, and the most rows to read.
+ListQuery = tuple[str, list[Any], int]
+
+
+async def read_lists(database: Any, queries: list[ListQuery], skip: int = 0) -> list[dict[str, Any]]:
+    """Each list's rows (results) after skip, and how many rows it holds in all (total). Everything is read
+    in one transaction, so a total and its rows agree. The one place that cuts a list: a list is never
+    cut without its total (specs/096-list-totals/spec.md)."""
+    statements: list[Any] = []
+    for sql, params, most in queries:
+        statements.append(database.prepare(f"SELECT COUNT(*) AS total FROM ({sql})").bind(*params))
+        statements.append(database.prepare(f"{sql} LIMIT ? OFFSET ?").bind(*params, most, skip))
+    found: Any = await database.batch(statements)
+    return [{"results": found[i + 1]["results"], "total": found[i]["results"][0]["total"]} for i in range(0, len(statements), 2)]
+
+
+async def read_page(database: Any, sql: str, params: list[Any], limit: int, cursor: int) -> dict[str, Any]:
+    """The rows of one page, with one more to know whether a page follows, and the total."""
+    return (await read_lists(database, [(sql, params, limit + 1)], cursor))[0]
+
+
 def page(result: Any, limit: int, cursor: int) -> JSONResponse:
-    """One page of a list that was read with LIMIT limit + 1 OFFSET cursor."""
+    """One page of a list that was read by read_page."""
     # shortcut: the cursor is a row offset, so a row added between pages can repeat one; use a keyset when lists grow large
     rows: list[Any] = result["results"]
     next_cursor = str(cursor + limit) if len(rows) > limit else None
-    return JSONResponse({"items": rows[:limit], "next_cursor": next_cursor})
+    return JSONResponse({"items": rows[:limit], "next_cursor": next_cursor, "total": result["total"]})
 
 
 def takes_over(request: Request, changed: Values, owner_id: object) -> bool:
@@ -857,21 +878,21 @@ NOTICE_DATE = "date(a.end_date, '-' || COALESCE(a.renewal_notice_days, ?) || ' d
 
 TODAY_TASKS = (
     "SELECT t.*, c.name AS company_name FROM task t LEFT JOIN company c ON c.id = t.company_id"
-    " WHERE t.status = 'OPEN' AND t.due_date {} ? ORDER BY t.due_date, t.created_at, t.id LIMIT ?"
+    " WHERE t.status = 'OPEN' AND t.due_date {} ? ORDER BY t.due_date, t.created_at, t.id"
 )
 
 
-TODAY_LEADS = "SELECT * FROM company WHERE stage = 'LEAD' AND archived_at IS NULL AND {} LIMIT ?"
+TODAY_LEADS = "SELECT * FROM company WHERE stage = 'LEAD' AND archived_at IS NULL AND {}"
 
 
 TODAY_UNSCORED = TODAY_LEADS.format("fit_score IS NULL AND need_score IS NULL ORDER BY created_at DESC, id")
 
 
-# Binds: the default notice days twice, today's date, and the limit.
+# Binds: the default notice days twice, and today's date.
 TODAY_RENEWING = (
     f"SELECT a.*, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
     " JOIN company c ON c.id = a.company_id WHERE a.status = 'ACTIVE' AND a.end_date IS NOT NULL"
-    f" AND {NOTICE_DATE} <= ? ORDER BY a.end_date, a.id LIMIT ?"
+    f" AND {NOTICE_DATE} <= ? ORDER BY a.end_date, a.id"
 )
 
 
