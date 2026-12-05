@@ -190,6 +190,15 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_a_deal_entered_its_stage_when_it_last_moved_or_was_made(self):
+        self.put("INSERT INTO deal (id, company_id, name, created_at) VALUES ('d1', 'c1', 'One', '2020-01-01T00:00:00Z')")
+        self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2020-01-01T00:00:00Z")
+        self.put("INSERT INTO activity (id, company_id, deal_id, kind, created_at) VALUES ('a1', 'c1', 'd1', 'STAGE_CHANGE', '2021-01-01T00:00:00Z'), ('a2', 'c1', 'd1', 'NOTE', '2022-01-01T00:00:00Z')")
+        self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2021-01-01T00:00:00Z")
+        status, moved = self.call(api.update_deal, deal_id="d1", body={"stage": "MEETING"})
+        self.assertEqual(status, 200)
+        self.assertGreater(moved["stage_entered_at"], "2021-01-01T00:00:00Z")
+
     def test_the_company_list_filters_by_a_needed_service_at_the_threshold(self):
         self.put("INSERT INTO service (id, name, category) VALUES ('x-web', 'Web', 'TECHNICAL')")
         self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-web', 60), ('c2', 'x-web', 59)")
