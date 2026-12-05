@@ -158,6 +158,15 @@ class AuditSix(unittest.TestCase):
                 if "/scheduler/run" in line and not line.lstrip().startswith("#"):
                     self.assertRegex("\n".join(lines[number : number + 7]), r"failed", f"{name}:{number + 1}")
 
+    def test_a_wait_for_queued_work_outlasts_a_late_delivery(self):
+        text = SCRIPTS["deploy-prev.sh"]
+        found = re.search(r"^QUEUE_CHECKS=(\d+)$", text, re.MULTILINE)
+        assert found
+        self.assertGreaterEqual(int(found[1]) * 2, 300)  # seconds of sleep between the checks
+        for line in text.splitlines():
+            if "$(seq" in line:
+                self.assertIn('$(seq "${QUEUE_CHECKS}")', line)
+
     def test_a_wait_for_a_run_ends_with_a_check_of_its_status(self):
         lines = SCRIPTS["deploy-prev.sh"].splitlines()
         for number, line in enumerate(lines):
