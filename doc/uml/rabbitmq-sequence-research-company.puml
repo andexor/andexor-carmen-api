@@ -1,0 +1,60 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Not generated from the code.
+@startuml rabbitmq-sequence-research-company
+title ResearchCompany: one command from its start to its result (replaces the message with a research run's run_id)
+skinparam sequenceMessageAlign center
+
+actor Person as person
+participant "andexor-carmen-ui" as ui
+participant "andexor-carmen-api\n(Worker)" as api
+database "D1" as d1
+box "Cloudflare Container, localhost only"
+participant "research-company\nproducer" as producer
+queue "RabbitMQ\ncarmen.command.research-company" as q
+participant "research-company\nconsumer" as consumer
+end box
+person -> ui : click "Research"
+ui -> api : POST /api/v1/companies/{id}/runs
+api -> d1 : store the research run and its scoring run, QUEUED
+api -> producer : ResearchCompany { run_id }
+api --> ui : 202, the run ids
+ui --> person : "started", within 1 to 2 s
+
+== Delivery: the same for every command, with parts no other command shares ==
+producer -> q : publish (persistent, mandatory)
+q --> producer : confirm
+producer --> api : 202
+q -> consumer : deliver
+consumer -> consumer : read and check the message
+alt the message cannot be read
+  consumer -> q : reject, no requeue (goes to .dead)
+else
+  consumer -> api : POST /api/v1/commands/research-company
+  api -> d1 : claim the run: QUEUED to RUNNING, in one statement
+  api --> consumer : 202 at once
+  consumer -> q : ack
+end
+
+group In the Worker, after the answer: one step, held well under 30 s
+api -> api : one step of the research\n(a few searches, or the company's own pages)
+  api -> d1 : store the step's result
+  alt more steps
+    api -> producer : ResearchCompany for the next step
+  else research finished
+    api -> d1 : dossier and facts, run SUCCEEDED
+    api ->] : ScoreCompany for each scoring run that waits\n(its own producer and queue)
+  else no fact, or no search that gave results
+    api -> d1 : run FAILED, with its message
+  end
+end
+
+group The sweep of this command
+api -> d1 : every minute or so: which research runs are still QUEUED?
+  api -> producer : ResearchCompany again for each
+  api -> d1 : hourly: fail every run QUEUED or RUNNING\nlonger than ai.run.stuck_minutes
+end
+ui -> api : GET /api/v1/runs/{id} (poll)
+api --> ui : status, dossier, facts
+@enduml

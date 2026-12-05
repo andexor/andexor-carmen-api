@@ -1,0 +1,55 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Not generated from the code.
+@startuml rabbitmq-sequence-check-website-uptime
+title CheckWebsiteUptime: one command from its start to its result (new: today the scheduler and one route do this inline)
+skinparam sequenceMessageAlign center
+
+actor Person as person
+participant "andexor-carmen-ui" as ui
+participant "andexor-carmen-api\n(Worker)" as api
+database "D1" as d1
+box "Cloudflare Container, localhost only"
+participant "check-website-uptime\nproducer" as producer
+queue "RabbitMQ\ncarmen.command.check-website-uptime" as q
+participant "check-website-uptime\nconsumer" as consumer
+end box
+alt the daily check
+  api -> d1 : the scheduler: which leads and prospects are due a check today?
+  api -> producer : CheckWebsiteUptime { company_id }, one for each
+else a person asks for a check
+  person -> ui : click "Check now"
+  ui -> api : POST /api/v1/companies/{id}/uptime
+  api -> producer : CheckWebsiteUptime { company_id }
+  api --> ui : 202 (today: 200 after the fetch, which can pass 2 s)
+end
+
+== Delivery: the same for every command, with parts no other command shares ==
+producer -> q : publish (persistent, mandatory)
+q --> producer : confirm
+producer --> api : 202
+q -> consumer : deliver
+consumer -> consumer : read and check the message
+alt the message cannot be read
+  consumer -> q : reject, no requeue (goes to .dead)
+else
+  consumer -> api : POST /api/v1/commands/check-website-uptime
+  api -> api : nothing to claim: the write below decides
+  api --> consumer : 202 at once
+  consumer -> q : ack
+end
+
+group In the Worker, after the answer: one step, held well under 30 s
+api ->] : fetch the company's website once (pages.check_site, never raises)
+  api -> d1 : store the check only while the company is still due (STILL_DUE),\nwith the fact uptime_percent and the scores, in one batch
+  note right of api : Two deliveries for one company store one check.
+end
+
+group The sweep of this command
+api -> d1 : hourly: which companies are still due a check today?
+  api -> producer : CheckWebsiteUptime again for each
+end
+ui -> api : GET /api/v1/companies/{id} (poll)
+api --> ui : the checks and the uptime
+@enduml

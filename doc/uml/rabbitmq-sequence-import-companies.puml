@@ -1,0 +1,60 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Not generated from the code.
+@startuml rabbitmq-sequence-import-companies
+title ImportCompanies: one command from its start to its result (replaces the message with import_id)
+skinparam sequenceMessageAlign center
+
+actor Person as person
+participant "andexor-carmen-ui" as ui
+participant "andexor-carmen-api\n(Worker)" as api
+database "D1" as d1
+box "Cloudflare Container, localhost only"
+participant "import-companies\nproducer" as producer
+queue "RabbitMQ\ncarmen.command.import-companies" as q
+participant "import-companies\nconsumer" as consumer
+end box
+person -> ui : upload a CSV file, confirm the mapping
+ui -> api : POST /api/v1/imports
+api ->] : write the file to R2, imports/<id>/
+api -> d1 : store import_batch, not started
+api -> producer : ImportCompanies { import_id }
+api --> ui : 202, the import id
+ui --> person : "started", within 1 to 2 s
+
+== Delivery: the same for every command, with parts no other command shares ==
+producer -> q : publish (persistent, mandatory)
+q --> producer : confirm
+producer --> api : 202
+q -> consumer : deliver
+consumer -> consumer : read and check the message
+alt the message cannot be read
+  consumer -> q : reject, no requeue (goes to .dead)
+else
+  consumer -> api : POST /api/v1/commands/import-companies
+  api -> d1 : claim the import: set import_batch.started_at, in one statement
+  api --> consumer : 202 at once
+  consumer -> q : ack
+end
+
+group In the Worker, after the answer: one step, held well under 30 s
+api ->] : read the file from R2
+  api -> api : check one group of rows (the pure rules of imports.py)
+  api -> d1 : write the group as a few batches
+  alt more rows
+    api -> producer : ImportCompanies for the next group
+  else all rows done
+    api ->] : write the result (row by row) to R2
+    api -> d1 : the counts, import finished
+  end
+end
+
+group The sweep of this command
+api -> d1 : every minute or so: which imports are not started,\nor stopped between two groups?
+  api -> producer : ImportCompanies again for each
+  api -> d1 : hourly: end every import started longer ago\nthan import.stuck_minutes
+end
+ui -> api : GET /api/v1/imports/{id} (poll)
+api --> ui : counts and the result
+@enduml

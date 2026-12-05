@@ -1,0 +1,52 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Not generated from the code.
+@startuml rabbitmq-sequence-send-renewal-alert
+title SendRenewalAlert: one command from its start to its result (new: today the scheduler does this inline)
+skinparam sequenceMessageAlign center
+
+actor Person as person
+participant "andexor-carmen-ui" as ui
+participant "andexor-carmen-api\n(Worker)" as api
+database "D1" as d1
+box "Cloudflare Container, localhost only"
+participant "send-renewal-alert\nproducer" as producer
+queue "RabbitMQ\ncarmen.command.send-renewal-alert" as q
+participant "send-renewal-alert\nconsumer" as consumer
+end box
+api -> d1 : the scheduler, every day: which agreements end soon\nand have no alert for that end date? (ALERTS_DUE)
+api -> producer : SendRenewalAlert { agreement_id, end_date }, one for each
+
+== Delivery: the same for every command, with parts no other command shares ==
+producer -> q : publish (persistent, mandatory)
+q --> producer : confirm
+producer --> api : 202
+q -> consumer : deliver
+consumer -> consumer : read and check the message
+alt the message cannot be read
+  consumer -> q : reject, no requeue (goes to .dead)
+else
+  consumer -> api : POST /api/v1/commands/send-renewal-alert
+  api -> api : nothing to claim: the record below decides
+  api --> consumer : 202 at once
+  consumer -> q : ack
+end
+
+group In the Worker, after the answer: one step, held well under 30 s
+api -> d1 : record the email as QUEUED, only while no alert exists for\nthis agreement and this end date (the same statement)
+  alt recorded
+    api ->] : send it (the EMAIL binding); the subject ends with the end date
+    api -> d1 : store the result: SENT or FAILED
+  else another delivery recorded it first
+    api -> api : nothing is sent
+  end
+end
+
+group The sweep of this command
+api -> d1 : hourly: ALERTS_DUE again
+  api -> producer : SendRenewalAlert again for each
+  note right of api : An email that stays QUEUED is named in the next digest.
+end
+
+@enduml

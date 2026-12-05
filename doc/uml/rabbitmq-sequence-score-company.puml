@@ -1,0 +1,69 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Not generated from the code.
+@startuml rabbitmq-sequence-score-company
+title ScoreCompany: one command from its start to its result (replaces the message with a scoring run's run_id)
+skinparam sequenceMessageAlign center
+
+actor Person as person
+participant "andexor-carmen-ui" as ui
+participant "andexor-carmen-api\n(Worker)" as api
+database "D1" as d1
+box "Cloudflare Container, localhost only"
+participant "score-company\nproducer" as producer
+queue "RabbitMQ\ncarmen.command.score-company" as q
+participant "score-company\nconsumer" as consumer
+end box
+alt research finished (the usual start)
+  api -> d1 : research run SUCCEEDED
+  api -> producer : ScoreCompany { run_id }
+else a person asks for scoring alone
+  person -> ui : click "Score"
+  ui -> api : POST /api/v1/companies/{id}/runs (kind SCORING)
+  api -> d1 : store the scoring run, QUEUED
+  api -> producer : ScoreCompany { run_id }
+  api --> ui : 202, the run id
+end
+
+== Delivery: the same for every command, with parts no other command shares ==
+producer -> q : publish (persistent, mandatory)
+q --> producer : confirm
+producer --> api : 202
+q -> consumer : deliver
+consumer -> consumer : read and check the message
+alt the message cannot be read
+  consumer -> q : reject, no requeue (goes to .dead)
+else
+  consumer -> api : POST /api/v1/commands/score-company
+  api -> d1 : claim the run: QUEUED to RUNNING, in one statement
+  api --> consumer : 202 at once
+  consumer -> q : ack
+end
+
+group In the Worker, after the answer: one step, held well under 30 s
+api -> d1 : read the dossier, the facts, and the rubric
+  api -> api : code answers the measured questions from facts
+  api -> api : the model judges one group of questions\n(Jev: all of them, about 1 s)
+  api -> d1 : store the answers, each with its basis
+  alt more questions
+    api -> producer : ScoreCompany for the next group
+  else all answered
+    api -> api : score arithmetic, in code
+    api -> d1 : run SUCCEEDED, with its scores
+    opt the run has auto_apply
+      api -> d1 : apply in one batch, with its guards:\nno newer result applied, no person's answer replaced
+    end
+  else every answer unusable
+    api -> d1 : run FAILED, with its message
+  end
+end
+
+group The sweep of this command
+api -> d1 : every minute or so: which scoring runs are QUEUED\nwith their research finished?
+  api -> producer : ScoreCompany again for each
+  api -> d1 : hourly: finish an apply that was cut off (apply_pending)
+end
+ui -> api : GET /api/v1/runs/{id} (poll)
+api --> ui : status, answers, scores
+@enduml

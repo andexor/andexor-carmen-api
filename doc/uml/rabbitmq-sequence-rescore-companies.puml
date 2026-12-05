@@ -1,0 +1,72 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Not generated from the code.
+@startuml rabbitmq-sequence-rescore-companies
+title RescoreCompanies: one command from its start to its result (replaces the message with rescore)
+skinparam sequenceMessageAlign center
+
+actor Person as person
+participant "andexor-carmen-ui" as ui
+participant "andexor-carmen-api\n(Worker)" as api
+database "D1" as d1
+box "Cloudflare Container, localhost only"
+participant "rescore-companies\nproducer" as producer
+queue "RabbitMQ\ncarmen.command.rescore-companies" as q
+participant "rescore-companies\nconsumer" as consumer
+end box
+alt a change that changes every score
+  person -> ui : edit a rubric question, a service, or a score setting
+  ui -> api : the edit
+  api -> d1 : the change and the mark rescore.requested, in one batch
+  api --> ui : 200 (the scores are not yet new)
+else a person asks for it
+  ui -> api : POST /api/v1/rubric/recompute
+  api -> d1 : the mark rescore.requested
+  api --> ui : 202, the number of companies
+end
+api -> producer : RescoreCompanies { force }
+note right of api : Not sent while rescore.auto is OFF, unless force.
+
+== Delivery: the same for every command, with parts no other command shares ==
+producer -> q : publish (persistent, mandatory)
+q --> producer : confirm
+producer --> api : 202
+q -> consumer : deliver
+consumer -> consumer : read and check the message
+alt the message cannot be read
+  consumer -> q : reject, no requeue (goes to .dead)
+else
+  consumer -> api : POST /api/v1/commands/rescore-companies
+  api -> d1 : claim the job (claim_job); one rescoring at a time
+  api --> consumer : 202 at once
+  consumer -> q : ack
+end
+
+group In the Worker, after the answer: one step, held well under 30 s
+api -> d1 : read one group of companies, each with its answers\nand the rubric in one batch
+  api -> api : score arithmetic, in code
+  api -> d1 : write the group's scores; a company whose scores\nanother writer moved is read again
+  alt more companies
+    api -> producer : RescoreCompanies for the next group
+  else all done
+    api -> d1 : clear rescore.requested; the job is done
+    opt a new request arrived while it worked
+      api -> producer : RescoreCompanies
+    end
+  else a batch failed for a real error
+    api -> d1 : count the failure in rescore.failures; no retry
+    opt rescore.max_attempts reached
+      api -> d1 : rescore.auto OFF; the timeline of each company left out
+      api ->] : one email, RESCORE_FAILED
+    end
+  end
+end
+
+group The sweep of this command
+api -> d1 : hourly, and after a restart: is rescore.requested set\nand no job running?
+  api -> producer : RescoreCompanies again
+  note right of api : A job the platform cut off before it recorded\nanything is tried once more, then counts as a failure.
+end
+
+@enduml

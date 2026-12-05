@@ -1,0 +1,45 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Written by hand; not generated.
+@startuml rabbitmq-components
+title Carmen messaging on RabbitMQ: the parts of one kind of command (ResearchCompany)
+skinparam componentStyle rectangle
+skinparam nodesep 40
+skinparam ranksep 50
+
+actor "Person" as person
+component "andexor-carmen-ui\n(Worker)" as ui
+
+node "Cloudflare Workers" {
+  component "andexor-carmen-api\n(Worker)\nall work, all keys,\nall database access" as api
+  database "D1\nthe durable record\nof due work" as d1
+}
+
+node "Cloudflare Container: andexor-carmen-services-<env>\n(localhost only, nothing public)" {
+  component "carmen-research-company-producer" as producer
+  node "RabbitMQ, virtual host carmen-<env>" {
+    queue "exchange (direct)\ncarmen.command.research-company" as exchange
+    queue "queue\ncarmen.command.research-company" as q
+    queue "exchange and queue\ncarmen.command.research-company.dead" as dead
+  }
+  component "carmen-research-company-consumer-1..n" as consumer
+}
+
+person --> ui : click
+ui --> api : POST .../runs\nanswered 202 in 1 to 2 s
+api --> d1 : store the run,\nmarked due
+api --> producer : send ResearchCompany\n(HTTPS, container binding)
+producer --> exchange : publish, wait for confirm\n(pika, localhost)
+exchange --> q
+q --> consumer : deliver
+q ..> dead : a message that cannot be read,\nor is refused too often
+consumer --> api : POST /api/v1/commands/research-company\nanswered 202 at once
+api ..> producer : the scheduler's sweep sends again\nwhat D1 still marks as due
+
+note bottom of consumer
+  Every kind of command or event has its own
+  message class, exchange, queue, dead letter queue,
+  producer, and consumers. No part is shared.
+end note
+@enduml
