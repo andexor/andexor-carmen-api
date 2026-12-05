@@ -162,7 +162,7 @@ class AuditSix(unittest.TestCase):
         text = SCRIPTS["deploy-prev.sh"]
         found = re.search(r"^QUEUE_CHECKS=(\d+)$", text, re.MULTILINE)
         assert found
-        self.assertGreaterEqual(int(found[1]) * 2, 300)  # seconds of sleep between the checks
+        self.assertGreaterEqual(int(found[1]) * 2, 600)  # seconds of sleep between the checks
         for line in text.splitlines():
             if "$(seq" in line:
                 self.assertIn('$(seq "${QUEUE_CHECKS}")', line)

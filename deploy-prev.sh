@@ -276,10 +276,10 @@ if [[ "$(jq -r '.score_token' "${BODY}")" == "${MARK}" ]]; then
     echo "FAILED: a write of scores should give the company a new mark"
     exit 1
 fi
-# A wait for queued work makes this many checks, 2 seconds apart: at least 5 minutes. The platform has
+# A wait for queued work makes this many checks, 2 seconds apart: 600 seconds. The platform has
 # delivered a message 158 seconds late (specs/099-smoke-queue-wait/spec.md). A check that finds the
 # work done ends the wait at once, so a long limit costs a passing run nothing.
-QUEUE_CHECKS=150
+QUEUE_CHECKS=300
 # The rescoring runs on the queue (specs/051-rescore-on-queue/spec.md): an answer shows the request,
 # and the queue clears it soon after. A recompute is queued too (specs/052-recompute-on-queue/spec.md).
 rescored() {
