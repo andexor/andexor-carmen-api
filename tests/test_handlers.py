@@ -190,6 +190,15 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_the_company_list_names_the_next_task_and_the_last_logged_activity(self):
+        self.put("INSERT INTO task (id, company_id, title, due_date, status, completed_at) VALUES ('t1', 'c1', 'Later', '2030-02-01', 'OPEN', NULL), ('t2', 'c1', 'Sooner', '2030-01-01', 'OPEN', NULL), ('t3', 'c1', 'Done', '2020-01-01', 'DONE', '2020-01-02T00:00:00Z')")
+        self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c1', 'NOTE', '2020-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2021-01-01T00:00:00Z'), ('a3', 'c1', 'SYSTEM', '2022-01-01T00:00:00Z'), ('a4', 'c1', 'MEETING', '2999-01-01T00:00:00Z')")
+        status, answer = self.call(api.list_companies, archived=False, sort="name", limit=50, cursor=0)
+        self.assertEqual(status, 200)
+        found = {row["id"]: (row["next_task"], row["last_activity_at"]) for row in answer["items"]}
+        self.assertEqual(found["c1"], ({"id": "t2", "title": "Sooner", "due_date": "2030-01-01"}, "2021-01-01T00:00:00Z"))
+        self.assertEqual(found["c2"], (None, None))
+
     def test_the_user_list_holds_every_user_also_an_inactive_one(self):
         self.put("UPDATE app_user SET active = 0 WHERE id = 'u2'")
         self.put("UPDATE app_user SET display_name = 'Zed' WHERE id = 'u1'")
