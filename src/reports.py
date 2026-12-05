@@ -2,8 +2,11 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins
 
-"""Reports on the models with no company named. See specs/094-model-report-counts/spec.md."""
+"""Reports on the models with no company named. The counts are
+specs/094-model-report-counts/spec.md, and the findings one by one specs/095-model-report-findings/spec.md."""
 
+import json
+import re
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -11,9 +14,10 @@ from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 import contract
-from contract import Items
-from core import app, db, failed
+from contract import Items, Page
+from core import Cursor, app, db, failed, page
 from roles import READ, action
+from scoring import Row
 
 Finding = Literal["STRONG", "WEAK", "NOT_SURE", "NOT_RATED"]
 
@@ -74,3 +78,111 @@ async def model_report(
     except Exception as e:
         return failed(request, "model_report", e)
     return JSONResponse({"items": items})
+
+
+# ---- The findings one by one, with their words ---------------------------------------------------
+
+REMOVED = "[removed]"
+# Shapes that point to somebody, whoever's they are: an address on the web, an email address, a domain, a telephone number.
+SHAPES = re.compile(
+    r"https?://[^\s\"'<>)\]]+|\bwww\.[^\s\"'<>)\]]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\b(?:[a-z0-9-]+\.)+(?:com|net|org|biz|info|us|co|io|example)\b(?:/[^\s\"'<>)\]]*)?"
+    r"|(?<!\w)(?:\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}(?!\d)",
+    re.IGNORECASE,
+)
+LEGAL_ENDING = re.compile(r"[\s,]+(?:llc|l\.l\.c\.|inc|incorporated|co|company|corp|corporation|ltd|pllc|pc|pa|llp)\.?$", re.IGNORECASE)
+# Fact values that are codes, and keys whose value names a product and not a company.
+CODES = {"YES", "NO", "PASS", "FAIL", "NOBODY", "OWNER", "FREELANCER", "AGENCY", "IN_HOUSE"}
+PLAIN_KEYS = {"cms"}
+NUMBER_LIKE = re.compile(r"[0-9.-]+")
+# What is known to point to a company, for the companies of one page. The ids are one JSON value, because the
+# database takes at most 100 bound values in a statement.
+IDENTIFIERS = (
+    "WITH asked AS (SELECT value AS id FROM json_each(?))"
+    " SELECT c.id AS company_id, 'COMPANY' AS kind, j.key AS key, j.value AS value FROM company c,"
+    " json_each(json_object('name', c.name, 'website', c.website, 'domain', c.domain, 'email', c.email, 'phone', c.phone,"
+    " 'street', c.street, 'city', c.city, 'postal_code', c.postal_code)) j WHERE c.id IN (SELECT id FROM asked)"
+    " UNION ALL SELECT p.company_id, 'CONTACT', j.key, j.value FROM contact p,"
+    " json_each(json_object('name', p.name, 'email', p.email, 'phone', p.phone)) j WHERE p.company_id IN (SELECT id FROM asked)"
+    " UNION ALL SELECT company_id, 'FACT', key, value FROM enrichment_fact WHERE company_id IN (SELECT id FROM asked)"
+    " UNION ALL SELECT x.company_id, 'FACT', n.key, n.value FROM ai_run_fact n JOIN ai_run x ON x.id = n.ai_run_id"
+    " WHERE x.company_id IN (SELECT id FROM asked)"
+)
+
+
+def identifiers(rows: list[Row]) -> tuple[set[str], set[str]]:
+    """The words to remove for one company: those removed in any case, and the parts of a contact's name,
+    which are removed only as they are written, so that a name such as May leaves the word may."""
+    whole: set[str] = set()
+    parts: set[str] = set()
+    for row in rows:
+        value = str(row["value"] or "").strip()
+        if row["kind"] == "FACT" and (row["key"] in PLAIN_KEYS or value.upper() in CODES or NUMBER_LIKE.fullmatch(value)):
+            continue
+        if len(value) < 3:
+            continue
+        whole.add(value)
+        if row["key"] == "name" and row["kind"] == "COMPANY":
+            whole.add(LEGAL_ENDING.sub("", value))
+        if row["key"] == "name" and row["kind"] == "CONTACT":
+            parts.update(part for part in re.split(r"[\s,]+", value) if len(part) >= 3)
+    return {word for word in whole if len(word) >= 3}, parts
+
+
+def redact(text: str | None, words: tuple[set[str], set[str]]) -> str | None:
+    """The text without what is known to point to the company. This lowers the chance that a company is
+    recognized; it cannot remove it, because free text can describe a company in any words."""
+    if text is None:
+        return None
+    text = SHAPES.sub(REMOVED, text)
+    for found, flags in zip(words, (re.IGNORECASE, 0)):
+        if found:
+            longest = "|".join(re.escape(word) for word in sorted(found, key=len, reverse=True))
+            text = re.sub(rf"(?<!\w)(?:{longest})(?!\w)", REMOVED, text, flags=flags)
+    return text
+
+
+@app.get("/api/v1/reports/models/findings", response_model=Page[contract.ModelFinding])
+@action(READ)
+async def model_findings(
+    request: Request,
+    ai_model_id: ModelId = None,
+    criterion_id: CriterionId = None,
+    finding: FindingKind = None,
+    since: Since = None,
+    until: Until = None,
+    limit: int = Query(50, ge=1, le=100),
+    cursor: Cursor = 0,
+) -> JSONResponse:
+    database = db(request)
+    where, params = chosen(ai_model_id, criterion_id, finding, since, until)
+    sql = (
+        f"SELECT {FINDING_COLUMNS}, {ANSWER} AS answer, f.asked AS question_asked, f.probability, f.evidence, f.evidence_needed,"
+        " f.words AS explanation, substr(r.created_at, 1, 10) AS run_date, r.user_rating AS run_rating, r.company_id"
+        f"{FINDINGS_FROM}{where} ORDER BY r.created_at DESC, r.id, c.section, c.sort_order, c.id LIMIT ? OFFSET ?"
+    )
+    try:
+        result = await database.prepare(sql).bind(*params, limit + 1, cursor).all()
+    except Exception as e:
+        return failed(request, "model_findings", e)
+    rows: list[Row] = result["results"]
+    # Without the words to remove, no explanation is given: a failure here fails the request.
+    try:
+        companies = sorted({row["company_id"] for row in rows})
+        found = await database.prepare(IDENTIFIERS).bind(json.dumps(companies)).all()
+        known: dict[str, list[Row]] = {company: [] for company in companies}
+        for row in found["results"]:
+            known[row["company_id"]].append(row)
+        words = {company: identifiers(its) for company, its in known.items()}
+        items = [
+            {
+                **{key: value for key, value in row.items() if key != "company_id"},
+                "counted": bool(row["counted"]),
+                "question_asked": redact(row["question_asked"], words[row["company_id"]]),
+                "explanation": redact(row["explanation"], words[row["company_id"]]),
+            }
+            for row in rows
+        ]
+    except Exception as e:
+        return failed(request, "redact_findings", e)
+    return page({"results": items}, limit, cursor)
