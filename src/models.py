@@ -471,6 +471,15 @@ class UptimeCheck(Row):
     checked_at: str = Field(description="A time in UTC, ISO 8601")
 
 
+class UserPreference(Row):
+    """One row of the table user_preference."""
+
+    user_id: str | None
+    view: str
+    settings: str
+    updated_at: str = Field(description="A time in UTC, ISO 8601")
+
+
 class ActivityBody(BaseModel):
     """The fields a body may set: records.ACTIVITY_FIELDS. Which ones a route needs is checked by the code."""
 

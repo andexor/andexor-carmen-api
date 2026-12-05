@@ -40,6 +40,7 @@ entity setting
 entity srt
 entity task
 entity uptime_check
+entity user_preference
 
 activity }o--o| app_user
 activity }o--o| contact
@@ -96,4 +97,5 @@ task }o--o| agreement
 task }o--o| deal
 task }o--o| company
 uptime_check }o--|| company
+user_preference }o--o| app_user
 @enduml

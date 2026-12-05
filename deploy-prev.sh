@@ -127,6 +127,12 @@ echo "Smoke test..."
 # The service token is a machine caller: ADMIN on the preview, and it has no app_user row.
 expect 200 '"role":"ADMIN"' "${BASE}/me"
 expect 200 '"machine":true' "${BASE}/me"
+# View preferences (specs/098-user-preferences/spec.md): a change is merged into what is stored.
+PREF="${RANDOM}${RANDOM}"
+expect 200 '"kept":"yes"' -X PATCH -H 'Content-Type: application/json' -d '{"kept":"yes","gone":"yes"}' "${BASE}/me/preferences/smoke"
+expect 200 '"settings":{"kept":"yes","run":"' -X PATCH -H 'Content-Type: application/json' -d "{\"gone\":null,\"run\":\"${PREF}\"}" "${BASE}/me/preferences/smoke"
+expect 200 "\"run\":\"${PREF}\"" "${BASE}/me/preferences"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH -H 'Content-Type: application/json' -d '{}' "${BASE}/me/preferences/Not%20A%20View"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/no-such-path"
 # The users (specs/085-list-users/spec.md).
 expect 200 '"items":\[' "${BASE}/users"
@@ -191,6 +197,9 @@ expect 200 '"next_task":null,"last_activity_at":"2' "${BASE}/companies?q=smoke+c
 expect 200 '"items":\[\]' "${BASE}/companies?need_service_id=no-such-service"
 expect 200 '"items":\[' "${BASE}/companies?need_service_id=web-development"
 expect 200 '"matched_contacts":\[{' "${BASE}/companies?q=smoke+contact+${RUN}"
+# A phone number is found however it is written (specs/097-phone-search/spec.md).
+expect 200 '"title":"Tester"' -X PATCH "${JSON[@]}" -d "{\"phone\":\"+1 (555) ${RUN}\"}" "${BASE}/contacts/${CONTACT}"
+expect 200 "\"phone\":\"+1 (555) ${RUN}\"}]" "${BASE}/companies?q=555.${RUN}"
 # A change of the primary contact is one plain sentence that names both contacts
 # (specs/043-primary-contact-entry/spec.md), when a new contact takes the mark and when an edit does.
 expect 201 '"is_primary":1' -X POST "${JSON[@]}" -d "{\"name\":\"Smoke Second ${RUN}\",\"is_primary\":true}" "${BASE}/companies/${ID}/contacts"

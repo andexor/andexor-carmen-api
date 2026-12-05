@@ -99,6 +99,8 @@ company ─┬─ contact
          ├─ activity
          ├─ task
          └─ uptime_check               (one daily check of the website)
+
+app_user ── user_preference            (how a person likes to see each view)
 ```
 
 ## Entity-relationship diagrams

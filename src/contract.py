@@ -84,6 +84,7 @@ class MatchedContact(Row):
     id: str
     name: str | None
     email: str | None
+    phone: str | None
 
 
 class NextTask(Row):
@@ -576,6 +577,16 @@ class MachineFactsBody(BaseModel):
     company_id: str | None = None
     source: str
     facts: list[FactIn]
+
+
+class PreferenceBody(RootModel[dict[str, Any]]):
+    """Settings of one view with their new values. A null value removes the setting."""
+
+
+class Preference(Row):
+    view: str
+    settings: dict[str, Any]
+    updated_at: str
 
 
 class SettingsBody(RootModel[dict[str, str | int]]):

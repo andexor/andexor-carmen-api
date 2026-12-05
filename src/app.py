@@ -32,6 +32,7 @@ inline try/except, which logs the step, the error, and the line. Detail stays in
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Annotated, Any, Literal, cast
@@ -44,6 +45,7 @@ import ai
 import contract
 import models
 import csv_import
+import preferences  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import reports  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import scheduler
 import uptime
@@ -220,10 +222,33 @@ def nested(row: Row, column: str) -> Row:
     return {**row, column: json.loads(row[column]) if row[column] else None}
 
 
-# The contacts a search matched, by name or email (specs/092-matched-contacts/spec.md). Binds: the text twice.
-CONTACT_MATCH = "(instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))"
+# A search that looks like a phone number also matches phones, digits against digits
+# (specs/097-phone-search/spec.md).
+PHONE_TEXT = re.compile(r"[0-9 ()+./-]+")
+
+
+def phone_digits(text: str) -> str:
+    """The digits to look for in a stored phone, or "" when the search is no phone number. The leading 1
+    of a North American number is dropped, so a number typed with it finds one stored without it."""
+    digits = re.sub(r"[^0-9]", "", text) if PHONE_TEXT.fullmatch(text) else ""
+    if len(digits) == 11 and digits.startswith("1"):
+        return digits[1:]
+    return digits if len(digits) >= 3 else ""
+
+
+def phone_match(column: str) -> str:
+    """Whether a stored phone holds the digits. Binds: the digits twice. The empty test matters: instr finds "" in everything."""
+    stripped = column
+    for mark in ("' '", "'-'", "'('", "')'", "'.'", "'+'", "'/'", "char(160)"):
+        stripped = f"replace({stripped}, {mark}, '')"
+    return f"(? <> '' AND instr({stripped}, ?))"
+
+
+# The contacts a search matched, by name, email, or phone (specs/092-matched-contacts/spec.md).
+# Binds: the text twice, then the digits twice.
+CONTACT_MATCH = f"(instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)) OR {phone_match('contact.phone')})"
 MATCHED_CONTACTS = (
-    "(SELECT json_group_array(json_object('id', id, 'name', name, 'email', email)) FROM contact"
+    "(SELECT json_group_array(json_object('id', id, 'name', name, 'email', email, 'phone', phone)) FROM contact"
     f" WHERE company_id = company.id AND {CONTACT_MATCH}) AS matched_contacts"
 )
 
@@ -256,13 +281,16 @@ async def list_companies(
         if value is not None:
             where.append(f"{column} = ?")
             params.append(value)
+    contact_binds: list[str] = []
     if q:
+        digits = phone_digits(q)
+        contact_binds = [q, q, digits, digits]
         where.append(
             # Not LIKE: D1 refuses a LIKE pattern over 50 bytes. The database lowercases both sides.
-            "(instr(lower(name), lower(?)) OR instr(lower(domain), lower(?)) OR EXISTS (SELECT 1 FROM contact"
-            f" WHERE contact.company_id = company.id AND {CONTACT_MATCH}))"
+            f"(instr(lower(name), lower(?)) OR instr(lower(domain), lower(?)) OR {phone_match('company.phone')}"
+            f" OR EXISTS (SELECT 1 FROM contact WHERE contact.company_id = company.id AND {CONTACT_MATCH}))"
         )
-        params += [q] * 4
+        params += [q, q, digits, digits, *contact_binds]
     if need_service_id is not None:
         where.append(NEEDS_SERVICE)
         params.append(need_service_id)
@@ -270,7 +298,7 @@ async def list_companies(
     sql = f"SELECT *, {LIST_EXTRAS}, {matched} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id"
     try:
         # The columns come before the conditions in the statement, and so do their values.
-        result = await read_page(db(request), sql, [*([q, q] if q else []), *params], limit, cursor)
+        result = await read_page(db(request), sql, [*contact_binds, *params], limit, cursor)
         result["results"] = [with_matches(nested(row, "next_task")) for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)

@@ -26,6 +26,7 @@ import app as api  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
 import outbox  # noqa: E402
+import preferences  # noqa: E402
 import proposals  # noqa: E402
 import reports  # noqa: E402
 import runs  # noqa: E402
@@ -294,6 +295,39 @@ class Handlers(Harness):
         self.assertEqual(found("ray"), {"c1": ["p2", "p1"]})
         self.assertEqual(found("acme"), {"c1": []})
         self.assertEqual(found(None), {"c1": [], "c2": []})
+
+    def test_a_company_search_finds_a_phone_number_however_it_is_written(self):
+        self.put("UPDATE company SET phone = '(555) 201-7788' WHERE id = 'c1'")
+        self.put("INSERT INTO contact (id, company_id, name, phone) VALUES ('p1', 'c2', 'Zoe', '+1 555.301.9900'), ('p2', 'c2', 'Abe', NULL)")
+
+        def found(q: str) -> dict[str, list[str]]:
+            status, answer = self.call(api.list_companies, archived=False, q=q, stage="LEAD", sort="name", limit=50, cursor=0)
+            self.assertEqual(status, 200)
+            return {row["id"]: [one["id"] for one in row["matched_contacts"]] for row in answer["items"]}
+
+        self.assertEqual(found("555.201.7788"), {"c1": []})
+        self.assertEqual(found("+1 (555) 201-7788"), {"c1": []})
+        self.assertEqual(found("301 9900"), {"c2": ["p1"]})
+        self.assertEqual(found("5553019900"), {"c2": ["p1"]})
+        self.assertEqual(found("(-)"), {})
+        self.assertEqual(found("77"), {})
+        self.assertEqual(found("call 5552017788"), {})
+
+    def test_view_preferences_are_merged_and_each_persons_own(self):
+        def save(user: Any, view: str, body: dict[str, Any]) -> tuple[int, Any]:
+            return self.call(preferences.update_preference, user=user, view=view, body=body)
+
+        self.assertEqual(save("u1", "companies", {"stage": "LEAD", "sort": "fit"})[0], 200)
+        self.assertEqual(save("u1", "companies", {"sort": "need", "stage": None})[1]["settings"], {"sort": "need"})
+        self.assertEqual(save(None, "companies", {"sort": "name"})[0], 200)
+        self.assertEqual(save(None, "companies", {"layout": "grid"})[1]["settings"], {"sort": "name", "layout": "grid"})
+        self.assertEqual([row["settings"] for row in self.call(preferences.list_preferences)[1]["items"]], [{"sort": "need"}])
+        self.assertEqual(save("u1", "No Such View", {})[0], 400)
+        self.assertEqual(save("u1", "companies", {"x": "y" * 5000})[0], 400)
+        for number in range(preferences.MAX_VIEWS - 1):
+            self.assertEqual(save("u1", f"v{number}", {})[0], 200)
+        self.assertEqual(save("u1", "one-too-many", {})[0], 400)
+        self.assertEqual(save("u1", "companies", {"sort": "fit"})[0], 200)
 
     def test_a_deal_entered_its_stage_when_it_last_moved_or_was_made(self):
         self.put("INSERT INTO deal (id, company_id, name, created_at) VALUES ('d1', 'c1', 'One', '2020-01-01T00:00:00Z')")
