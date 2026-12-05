@@ -13,6 +13,7 @@ import pathlib
 import sqlite3
 import sys
 import unittest
+from datetime import date
 import unittest.mock
 from collections.abc import Callable
 from typing import Any
@@ -26,6 +27,7 @@ import core  # noqa: E402
 import csv_import  # noqa: E402
 import outbox  # noqa: E402
 import proposals  # noqa: E402
+import reports  # noqa: E402
 import runs  # noqa: E402
 import scheduler  # noqa: E402
 import scores  # noqa: E402
@@ -203,6 +205,42 @@ class Handlers(Harness):
         self.assertEqual((status, [row["id"] for row in first["items"]], first["next_cursor"]), (200, ["i2"], "1"))
         second = self.call(csv_import.list_imports, limit=1, cursor=1)[1]
         self.assertEqual(([row["id"] for row in second["items"]], second["next_cursor"]), (["i1"], None))
+
+    def findings(self) -> None:
+        """Two scoring runs of one model, for two companies: a strong answer, the same weakly left out, a fact, and a number."""
+        model = model_uuid("01")
+        yes, other, number = self.get("SELECT id FROM rubric_criterion WHERE answer_type = 'YES_NO' ORDER BY id LIMIT 2") + self.get("SELECT id FROM rubric_criterion WHERE answer_type = 'NUMBER' LIMIT 1")
+        for run, company, day in (("r1", "c1", "2020-01-01"), ("r2", "c2", "2021-01-01")):
+            self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, created_at) VALUES (?, ?, 'SCORING', ?, 'SUCCEEDED', ?)", run, company, model, f"{day}T12:00:00Z")
+        answer = "INSERT INTO ai_run_answer (ai_run_id, criterion_id, value, points, basis, rationale) VALUES (?, ?, ?, 1, ?, ?)"
+        self.put(answer, "r1", yes, "YES", "STRONG", "Acme says so.")
+        self.put(answer, "r2", yes, "YES", "STRONG", "Beta says so.")
+        self.put(answer, "r1", other, "YES", "FACT", "From a fact.")
+        self.put(answer, "r1", number, "37", "NOT_RATED", "They list 37 people.")
+        self.put("INSERT INTO ai_run_unknown (ai_run_id, criterion_id, note, reason, leaning) VALUES ('r2', ?, 'Little to go on.', 'WEAK_EVIDENCE', 'NO')", other)
+
+    def report(self, **given: Any) -> list[Any]:
+        asked: dict[str, Any] = dict.fromkeys(("ai_model_id", "criterion_id", "finding", "since", "until"))
+        status, body = self.call(reports.model_report, **{**asked, **given})
+        self.assertEqual(status, 200)
+        return body["items"]
+
+    def test_the_model_report_counts_findings_and_names_no_company(self):
+        self.findings()
+        rows = self.report()
+        self.assertEqual(
+            sorted((row["finding"], row["counted"], str(row["answer"]), row["findings"], row["companies"]) for row in rows),
+            [("NOT_RATED", True, "None", 1, 1), ("STRONG", True, "YES", 2, 2), ("WEAK", False, "NO", 1, 1)],
+        )
+        for word in ("Acme", "Beta", "says so", "37", "c1", "r1"):
+            self.assertNotIn(f'"{word}', json.dumps(rows))
+
+    def test_the_model_report_filters_by_kind_and_day(self):
+        self.findings()
+        self.assertEqual([row["finding"] for row in self.report(finding="WEAK")], ["WEAK"])
+        self.assertEqual([row["findings"] for row in self.report(finding="STRONG", since=date(2021, 1, 1))], [1])
+        self.assertEqual([row["findings"] for row in self.report(finding="STRONG", until=date(2020, 1, 1))], [1])
+        self.assertEqual(self.report(ai_model_id=model_uuid("02")), [])
 
     def test_a_company_search_names_the_contacts_that_matched(self):
         self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('p1', 'c1', 'Zoe Ray', 'zoe@one.example'), ('p2', 'c1', 'Abe Ray', NULL), ('p3', 'c1', 'Other', NULL)")

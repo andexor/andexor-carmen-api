@@ -32,6 +32,7 @@ src/outbox.py        records and sends every email
 src/scores.py        stored scores and the rescore job
 src/runs.py          AI runs
 src/csv_import.py    CSV imports
+src/reports.py       reports on the models, with no company named
 src/uptime.py        the uptime checker
 src/proposals.py     service proposals
 src/scheduler.py     the hourly scheduler and the digest

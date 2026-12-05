@@ -23,7 +23,7 @@ Cross-Origin Resource Sharing (CORS): specs/017-cors/spec.md.
 
 This module holds the routes of the records. The others are in core.py (the application object, the
 caller, and the shared helpers), outbox.py, scores.py, runs.py, csv_import.py, uptime.py,
-proposals.py, and scheduler.py (specs/071-audit-quality-fixes/spec.md).
+reports.py, proposals.py, and scheduler.py (specs/071-audit-quality-fixes/spec.md).
 
 Error handling rule (constitution, Principle VIII): every step that can raise is inside its own
 inline try/except, which logs the step, the error, and the line. Detail stays in the log.
@@ -44,6 +44,7 @@ import ai
 import contract
 import models
 import csv_import
+import reports  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import scheduler
 import uptime
 from contract import Items, Page, takes
