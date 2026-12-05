@@ -561,6 +561,8 @@ if [[ "$(jq -c '[.created_count, .duplicate_count, .error_count, .duplicates[0].
     exit 1
 fi
 echo "ok: the import created 1 company, and reported row 3 as a duplicate and row 4 as an error"
+expect 200 "\"id\":\"${IMPORT}\"" "${BASE}/imports?limit=200"
+jq -e --arg id "${IMPORT}" '.items[] | select(.id == $id) | .status == "DONE"' "${BODY}" > /dev/null || { echo "FAILED: the list does not show the import as DONE"; exit 1; }
 expect 200 '"source":"CSV"' "${BASE}/companies?q=${TAG}"
 IMPORTED=$(jq -r --arg d "${TAG}.example" '.items[] | select(.domain == $d) | .id' "${BODY}")
 expect 200 '"name":"Ann Lee"' "${BASE}/companies/${IMPORTED}/contacts"

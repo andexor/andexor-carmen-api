@@ -190,6 +190,20 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_a_finished_import_is_never_listed_as_in_progress(self):
+        self.put("INSERT INTO import_batch (id, source, row_count, created_count) VALUES ('s1', 'CSV', 2, 2), ('s2', 'CSV', 2, 1), ('s3', 'CSV', 2, 0)")
+        # As the code from before the column finishes an import: the mark alone.
+        self.put("UPDATE import_batch SET finished_at = '2020-01-01T00:00:00Z' WHERE id IN ('s1', 's2')")
+        listed = self.call(csv_import.list_imports, limit=50, cursor=0)[1]["items"]
+        self.assertEqual({row["id"]: row["status"] for row in listed}, {"s1": "DONE", "s2": "FAILED", "s3": "RUNNING"})
+
+    def test_the_import_list_is_paged_newest_first(self):
+        self.put("INSERT INTO import_batch (id, source, created_at) VALUES ('i1', 'CSV', '2020-01-01T00:00:00Z'), ('i2', 'CSV', '2021-01-01T00:00:00Z')")
+        status, first = self.call(csv_import.list_imports, limit=1, cursor=0)
+        self.assertEqual((status, [row["id"] for row in first["items"]], first["next_cursor"]), (200, ["i2"], "1"))
+        second = self.call(csv_import.list_imports, limit=1, cursor=1)[1]
+        self.assertEqual(([row["id"] for row in second["items"]], second["next_cursor"]), (["i1"], None))
+
     def test_a_company_search_names_the_contacts_that_matched(self):
         self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('p1', 'c1', 'Zoe Ray', 'zoe@one.example'), ('p2', 'c1', 'Abe Ray', NULL), ('p3', 'c1', 'Other', NULL)")
 

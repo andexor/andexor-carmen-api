@@ -345,6 +345,7 @@ class ImportBatch(Row):
     created_at: str = Field(description="A time in UTC, ISO 8601")
     started_at: str | None = Field(description="A time in UTC, ISO 8601")
     finished_at: str | None = Field(description="A time in UTC, ISO 8601")
+    status: str = Field(description="A code of the SRT domain IMPORT_STATUS")
 
 
 class JobClaim(Row):
