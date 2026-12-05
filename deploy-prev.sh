@@ -179,6 +179,10 @@ CONTACT=$(jq -r '.id' "${BODY}")
 expect 200 '"title":"Tester"' -X PATCH "${JSON[@]}" -d '{"title":"Tester"}' "${BASE}/contacts/$(jq -r '.id' "${BODY}")"
 expect 200 "\"name\":\"Smoke Contact ${RUN}\"" "${BASE}/companies/${ID}"
 expect 200 '"next_cursor":null' "${BASE}/companies?q=smoke+contact+${RUN}"
+expect 200 '"next_task":null,"last_activity_at":"2' "${BASE}/companies?q=smoke+contact+${RUN}"
+expect 200 '"items":\[\]' "${BASE}/companies?need_service_id=no-such-service"
+expect 200 '"items":\[' "${BASE}/companies?need_service_id=web-development"
+expect 200 '"matched_contacts":\[{' "${BASE}/companies?q=smoke+contact+${RUN}"
 # A change of the primary contact is one plain sentence that names both contacts
 # (specs/043-primary-contact-entry/spec.md), when a new contact takes the mark and when an edit does.
 expect 201 '"is_primary":1' -X POST "${JSON[@]}" -d "{\"name\":\"Smoke Second ${RUN}\",\"is_primary\":true}" "${BASE}/companies/${ID}/contacts"
@@ -312,6 +316,7 @@ expect 200 '"items":\[\]' "${BASE}/deals?company_id=${ID}&open=true"
 # The list with a deal in it, so that a deal in a list is compared with the specification too.
 expect 200 '"items":\[{' "${BASE}/deals?company_id=${ID}"
 expect 200 '"service_ids":\["web-development"\]' "${BASE}/deals/${DEAL}"
+expect 200 '"stage_entered_at":"2' "${BASE}/deals/${DEAL}"
 
 # The change log (specs/018-change-log/spec.md): an edit of any record leaves the old value on the timeline.
 expect 200 '"city":"Atlanta"' -X PATCH "${JSON[@]}" -d '{"city":"Atlanta"}' "${BASE}/companies/${ID}"
@@ -504,6 +509,7 @@ expect 200 '"title":"Smoke overdue"' "${BASE}/today"
 for name in tasks_overdue tasks_due leads_unscored top_leads deals_without_task agreements_renewing runs_in_progress; do
     jq -e --arg name "${name}" '.[$name] | type == "array"' "${BODY}" > /dev/null || { echo "FAILED: /today has no list ${name}"; exit 1; }
 done
+jq -e 'all(.top_leads[]; has("need_service"))' "${BODY}" > /dev/null || { echo "FAILED: a top lead of /today has no need_service"; exit 1; }
 # The date is in the configured time zone, which proves the tzdata package works inside the Worker.
 ZONE=$(jq -r '.time_zone' "${BODY}")
 if [[ "${ZONE}" == "UTC" || "$(jq -r '.date' "${BODY}")" != "$(TZ=${ZONE} date +%F)" ]]; then
@@ -556,6 +562,7 @@ if [[ "$(jq -c '[.created_count, .duplicate_count, .error_count, .duplicates[0].
 fi
 echo "ok: the import created 1 company, and reported row 3 as a duplicate and row 4 as an error"
 expect 200 "\"id\":\"${IMPORT}\"" "${BASE}/imports?limit=200"
+jq -e --arg id "${IMPORT}" '.items[] | select(.id == $id) | .status == "DONE"' "${BODY}" > /dev/null || { echo "FAILED: the list does not show the import as DONE"; exit 1; }
 expect 200 '"source":"CSV"' "${BASE}/companies?q=${TAG}"
 IMPORTED=$(jq -r --arg d "${TAG}.example" '.items[] | select(.domain == $d) | .id' "${BODY}")
 expect 200 '"name":"Ann Lee"' "${BASE}/companies/${IMPORTED}/contacts"

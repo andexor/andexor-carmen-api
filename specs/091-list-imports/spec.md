@@ -30,7 +30,9 @@ Author: Ed Jenkins
 ## Requirements
 
 - **FR-001**: `GET /api/v1/imports` answers a page (`items`, `next_cursor`) of `import_batch` rows, newest first, with `limit` (1 to 200, default 50) and `cursor`.
-- **FR-002**: An item holds the row, with `file_name`, the counts, `created_by`, `started_at`, and `finished_at`. Whether a finished import succeeded, with its message, duplicates, and errors, is read from `GET /api/v1/imports/{import_id}`: the list reads no object from the bucket.
+- **FR-002**: An item holds the row, with `status`, `file_name`, the counts, `created_by`, `started_at`, and `finished_at`. The message, duplicates, and errors of one import are read from `GET /api/v1/imports/{import_id}`: the list reads no object from the bucket.
+- **FR-003**: `import_batch.status` is a code of the domain `IMPORT_STATUS`: `RUNNING`, `DONE`, or `FAILED`. It is set in the statement that sets `finished_at`.
+- **FR-004**: A finished import is never `RUNNING`. A trigger sets the state of one that is finished without it, which also covers the moment of a deploy. The migration gives the earlier finished imports their state: `DONE` when every row was counted, else `FAILED`.
 
 ## Endpoints
 
@@ -38,7 +40,7 @@ Author: Ed Jenkins
 |----------|--------|
 | `GET /api/v1/imports` | `READ` |
 
-No data model change.
+Migration: `import_batch.status` and the domain `IMPORT_STATUS`. It only adds.
 
 ## How this breaks
 
@@ -46,6 +48,7 @@ No data model change.
 |-----------------|--------------|
 | A read that fails, also a column that cannot be read back | The failure is logged with the step `list_imports` and answered with the standard error shape |
 | Two requests at once, or a write during the read | A read only. Each statement sees one state of the database |
+| The result of an import is stored and the mark on its row fails | The list says in progress until the scheduler sets the mark; the import itself already answers with its result |
 | An import starts while pages are read | A row can be repeated on the next page, as in every list |
 
 ## Success Criteria

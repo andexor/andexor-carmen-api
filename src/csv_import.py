@@ -162,6 +162,7 @@ async def create_import(request: Request, body: dict[str, Any]) -> JSONResponse:
             # An import that never reached the queue would look as if it were running forever.
             failure: Row = {"status": "FAILED", "message": "The import could not be queued", "duplicates": [], "errors": []}
             await put_json(store, import_key(import_id, "result"), failure)
+            await db(request).prepare(IMPORT_FINISHED).bind(failure["status"], import_id).run()
         except Exception as inner:
             log_error(request, "fail_unqueued_import", inner)
         return error(request, 500)
@@ -261,12 +262,12 @@ async def process_import(env: Any, import_id: str) -> None:
     except Exception as e:
         return import_log(import_id, "result_not_stored", f"{type(e).__name__}: {e}")
     try:
-        await database.prepare(IMPORT_FINISHED).bind(import_id).run()
+        await database.prepare(IMPORT_FINISHED).bind(result["status"], import_id).run()
     except Exception as e:  # the scheduler finds the result and sets the mark
         import_log(import_id, "finish_not_marked", f"{type(e).__name__}: {e}")
 
 
-IMPORT_FINISHED = f"UPDATE import_batch SET finished_at = {NOW} WHERE id = ? AND finished_at IS NULL"
+IMPORT_FINISHED = f"UPDATE import_batch SET finished_at = {NOW}, status = ? WHERE id = ? AND finished_at IS NULL"
 
 
 # The fallback for the setting import.stuck_minutes, and the least it may be: above the longest a queue consumer may work.
@@ -296,16 +297,18 @@ async def stop_stuck_imports(env: Any, settings: dict[str, str]) -> int:
     for row in found["results"]:
         import_id: str = row["id"]
         try:
-            if await get_json(store, import_key(import_id, "result")) is None:
+            stored: Row | None = await get_json(store, import_key(import_id, "result"))
+            if stored is None:
                 # Marked first, and only while it is as read: a delivery that claims it meanwhile wins,
                 # and one that comes after this gets no claim.
                 mark = f"UPDATE import_batch SET started_at = {NOW} WHERE id = ? AND finished_at IS NULL AND started_at IS ? RETURNING id"
                 if not await database.prepare(mark).bind(import_id, row["started_at"]).first():
                     continue
-                await put_json(store, import_key(import_id, "result"), {"status": "FAILED", "message": STUCK_IMPORT, "duplicates": [], "errors": []})
+                stored = {"status": "FAILED", "message": STUCK_IMPORT, "duplicates": [], "errors": []}
+                await put_json(store, import_key(import_id, "result"), stored)
                 import_log(import_id, "failed", STUCK_IMPORT)
                 ended += 1
-            await database.prepare(IMPORT_FINISHED).bind(import_id).run()
+            await database.prepare(IMPORT_FINISHED).bind(stored["status"], import_id).run()
         except Exception as e:
             import_log(import_id, "stop_failed", f"{type(e).__name__}: {e}")
             problem = e
@@ -317,7 +320,7 @@ async def stop_stuck_imports(env: Any, settings: dict[str, str]) -> int:
 @app.get("/api/v1/imports", response_model=Page[models.ImportBatch])
 @action(READ)
 async def list_imports(request: Request, limit: int = Query(50, ge=1, le=200), cursor: Cursor = 0) -> JSONResponse:
-    # The rows only: the state of one import is in its result object, read by GET /imports/{import_id}.
+    # The rows only, with their state: the duplicates and errors of one are read by GET /imports/{import_id}.
     sql = "SELECT * FROM import_batch ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
     try:
         result = await db(request).prepare(sql).bind(limit + 1, cursor).all()

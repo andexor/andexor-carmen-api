@@ -34,7 +34,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -192,7 +192,46 @@ SORTS = {
 }
 
 
-@app.get("/api/v1/companies", response_model=Page[models.Company])
+# The threshold is the one that makes a Reach out (specs/089-need-service-filter/spec.md). Binds: the service.
+NEEDS_SERVICE = (
+    "EXISTS (SELECT 1 FROM company_service cs JOIN service s ON s.id = cs.service_id"
+    " WHERE cs.company_id = company.id AND cs.service_id = ? AND s.active = 1 AND cs.need_score >="
+    " COALESCE((SELECT CAST(value AS REAL) FROM setting WHERE key = 'score.reach_out.min_need'), 60))"
+)
+
+
+TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
+
+
+# The open task that is due first, and the latest entry of any kind that is not dated ahead (specs/088-company-next-task/spec.md).
+LIST_EXTRAS = (
+    "(SELECT json_object('id', id, 'title', title, 'due_date', due_date) FROM task"
+    f" WHERE company_id = company.id AND status = 'OPEN' ORDER BY {TASK_ORDER} LIMIT 1) AS next_task,"
+    " (SELECT MAX(occurred_at) FROM activity WHERE company_id = company.id"
+    " AND julianday(occurred_at) <= julianday('now')) AS last_activity_at"
+)
+
+
+def nested(row: Row, column: str) -> Row:
+    """A row whose column was built as JSON by the database, with that JSON read."""
+    return {**row, column: json.loads(row[column]) if row[column] else None}
+
+
+# The contacts a search matched, by name or email (specs/092-matched-contacts/spec.md). Binds: the text twice.
+CONTACT_MATCH = "(instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))"
+MATCHED_CONTACTS = (
+    "(SELECT json_group_array(json_object('id', id, 'name', name, 'email', email)) FROM contact"
+    f" WHERE company_id = company.id AND {CONTACT_MATCH}) AS matched_contacts"
+)
+
+
+def with_matches(row: Row) -> Row:
+    """A company of the list, with the contacts the database gathered as JSON, in the order of their names."""
+    found: list[Row] = json.loads(row["matched_contacts"])
+    return {**row, "matched_contacts": sorted(found, key=lambda one: ((one["name"] or "").lower(), one["id"]))}
+
+
+@app.get("/api/v1/companies", response_model=Page[contract.CompanyListItem])
 @action(READ)
 async def list_companies(
     request: Request,
@@ -202,6 +241,7 @@ async def list_companies(
     owner_id: str | None = None,
     archived: bool = Query(False, description="With true, the list holds only archived companies. Default false: only those that are not archived."),
     q: str | None = None,
+    need_service_id: Annotated[str | None, Query(description="Only companies whose Need for this service is at or above the setting score.reach_out.min_need.")] = None,
     sort: Literal["name", "created", "fit", "need"] = "name",
     limit: int = Query(50, ge=1, le=200),
     cursor: Cursor = 0,
@@ -217,12 +257,18 @@ async def list_companies(
         where.append(
             # Not LIKE: D1 refuses a LIKE pattern over 50 bytes. The database lowercases both sides.
             "(instr(lower(name), lower(?)) OR instr(lower(domain), lower(?)) OR EXISTS (SELECT 1 FROM contact"
-            " WHERE contact.company_id = company.id AND (instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))))"
+            f" WHERE contact.company_id = company.id AND {CONTACT_MATCH}))"
         )
         params += [q] * 4
-    sql = f"SELECT * FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
+    if need_service_id is not None:
+        where.append(NEEDS_SERVICE)
+        params.append(need_service_id)
+    matched = MATCHED_CONTACTS if q else "'[]' AS matched_contacts"
+    sql = f"SELECT *, {LIST_EXTRAS}, {matched} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
     try:
-        result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+        # The columns come before the conditions in the statement, and so do their values.
+        result = await db(request).prepare(sql).bind(*([q, q] if q else []), *params, limit + 1, cursor).all()
+        result["results"] = [with_matches(nested(row, "next_task")) for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)
     return page(result, limit, cursor)
@@ -748,9 +794,6 @@ async def delete_activity(request: Request, activity_id: str) -> Response:
 
 
 # ---- Tasks ---------------------------------------------------------------------------------------
-
-TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
-
 
 OPEN_TASKS_OF = f"SELECT * FROM task WHERE company_id = ? AND status = 'OPEN' ORDER BY {TASK_ORDER}"
 
@@ -1587,6 +1630,15 @@ async def hand_back_fact(request: Request, company_id: str, body: dict[str, Any]
 
 # ---- Today ---------------------------------------------------------------------------------------
 
+# The offered service with the highest Need of the company (specs/087-today-need-service/spec.md).
+NEED_SERVICE = (
+    "(SELECT json_object('service_id', s.id, 'name', s.name, 'need_score', cs.need_score)"
+    " FROM company_service cs JOIN service s ON s.id = cs.service_id"
+    " WHERE cs.company_id = company.id AND s.offered = 1 AND s.active = 1 AND cs.need_score IS NOT NULL"
+    " ORDER BY cs.need_score DESC, s.sort_order, s.id LIMIT 1) AS need_service"
+)
+
+
 @app.get("/api/v1/today", response_model=contract.Today)
 @action(READ)
 async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONResponse:
@@ -1612,7 +1664,7 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
             TODAY_LEADS.format(
                 "recommendation IN ('REACH_OUT', 'MAYBE') ORDER BY recommendation = 'REACH_OUT' DESC,"
                 " COALESCE(fit_score, 0) + COALESCE(need_score, 0) DESC, id"
-            )
+            ).replace("SELECT *", f"SELECT *, {NEED_SERVICE}", 1)
         ).bind(limit),
         # Open deals with nothing planned, the longest untouched first.
         database.prepare(
@@ -1639,9 +1691,10 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
     )
     try:
         results = await database.batch(statements)
+        lists = {name: result["results"] for name, result in zip(names, results, strict=True)}
+        lists["top_leads"] = [nested(row, "need_service") for row in lists["top_leads"]]
     except Exception as e:
         return failed(request, "load_today", e)
-    lists = {name: result["results"] for name, result in zip(names, results, strict=True)}
     return JSONResponse({"date": date, "time_zone": zone, **lists})
 
 
@@ -1649,7 +1702,11 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
 
 DEAL_SELECT = (
     "SELECT d.*, c.name AS company_name,"
-    " (SELECT group_concat(service_id) FROM deal_service ds WHERE ds.deal_id = d.id) AS service_ids"
+    " (SELECT group_concat(service_id) FROM deal_service ds WHERE ds.deal_id = d.id) AS service_ids,"
+    # The latest stage entry of the deal, which is permanent; a deal that never moved entered its stage
+    # when it was made (specs/090-deal-stage-entered/spec.md).
+    " COALESCE((SELECT MAX(a.created_at) FROM activity a WHERE a.deal_id = d.id AND a.kind = 'STAGE_CHANGE'), d.created_at)"
+    " AS stage_entered_at"
     " FROM deal d JOIN company c ON c.id = d.company_id"
 )
 

@@ -190,12 +190,72 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_a_finished_import_is_never_listed_as_in_progress(self):
+        self.put("INSERT INTO import_batch (id, source, row_count, created_count) VALUES ('s1', 'CSV', 2, 2), ('s2', 'CSV', 2, 1), ('s3', 'CSV', 2, 0)")
+        # As the code from before the column finishes an import: the mark alone.
+        self.put("UPDATE import_batch SET finished_at = '2020-01-01T00:00:00Z' WHERE id IN ('s1', 's2')")
+        listed = self.call(csv_import.list_imports, limit=50, cursor=0)[1]["items"]
+        self.assertEqual({row["id"]: row["status"] for row in listed}, {"s1": "DONE", "s2": "FAILED", "s3": "RUNNING"})
+
     def test_the_import_list_is_paged_newest_first(self):
         self.put("INSERT INTO import_batch (id, source, created_at) VALUES ('i1', 'CSV', '2020-01-01T00:00:00Z'), ('i2', 'CSV', '2021-01-01T00:00:00Z')")
         status, first = self.call(csv_import.list_imports, limit=1, cursor=0)
         self.assertEqual((status, [row["id"] for row in first["items"]], first["next_cursor"]), (200, ["i2"], "1"))
         second = self.call(csv_import.list_imports, limit=1, cursor=1)[1]
         self.assertEqual(([row["id"] for row in second["items"]], second["next_cursor"]), (["i1"], None))
+
+    def test_a_company_search_names_the_contacts_that_matched(self):
+        self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('p1', 'c1', 'Zoe Ray', 'zoe@one.example'), ('p2', 'c1', 'Abe Ray', NULL), ('p3', 'c1', 'Other', NULL)")
+
+        def found(q: str | None) -> dict[str, list[str]]:
+            status, answer = self.call(api.list_companies, archived=False, q=q, stage="LEAD", sort="name", limit=50, cursor=0)
+            self.assertEqual(status, 200)
+            return {row["id"]: [one["id"] for one in row["matched_contacts"]] for row in answer["items"]}
+
+        self.assertEqual(found("ray"), {"c1": ["p2", "p1"]})
+        self.assertEqual(found("acme"), {"c1": []})
+        self.assertEqual(found(None), {"c1": [], "c2": []})
+
+    def test_a_deal_entered_its_stage_when_it_last_moved_or_was_made(self):
+        self.put("INSERT INTO deal (id, company_id, name, created_at) VALUES ('d1', 'c1', 'One', '2020-01-01T00:00:00Z')")
+        self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2020-01-01T00:00:00Z")
+        self.put("INSERT INTO activity (id, company_id, deal_id, kind, created_at) VALUES ('a1', 'c1', 'd1', 'STAGE_CHANGE', '2021-01-01T00:00:00Z'), ('a2', 'c1', 'd1', 'NOTE', '2022-01-01T00:00:00Z')")
+        self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2021-01-01T00:00:00Z")
+        status, moved = self.call(api.update_deal, deal_id="d1", body={"stage": "MEETING"})
+        self.assertEqual(status, 200)
+        self.assertGreater(moved["stage_entered_at"], "2021-01-01T00:00:00Z")
+
+    def test_the_company_list_filters_by_a_needed_service_at_the_threshold(self):
+        self.put("INSERT INTO service (id, name, category) VALUES ('x-web', 'Web', 'TECHNICAL')")
+        self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-web', 60), ('c2', 'x-web', 59)")
+
+        def found(service: str) -> list[str]:
+            status, answer = self.call(api.list_companies, archived=False, need_service_id=service, sort="name", limit=50, cursor=0)
+            self.assertEqual(status, 200)
+            return [row["id"] for row in answer["items"]]
+
+        self.assertEqual(found("x-web"), ["c1"])
+        self.assertEqual(found("no-such-service"), [])
+        self.put("UPDATE setting SET value = '50' WHERE key = 'score.reach_out.min_need'")
+        self.assertEqual(found("x-web"), ["c1", "c2"])
+
+    def test_the_company_list_names_the_next_task_and_the_last_activity(self):
+        self.put("INSERT INTO task (id, company_id, title, due_date, status, completed_at) VALUES ('t1', 'c1', 'Later', '2030-02-01', 'OPEN', NULL), ('t2', 'c1', 'Sooner', '2030-01-01', 'OPEN', NULL), ('t3', 'c1', 'Done', '2020-01-01', 'DONE', '2020-01-02T00:00:00Z')")
+        self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c1', 'NOTE', '2020-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2021-01-01T00:00:00Z'), ('a3', 'c1', 'SYSTEM', '2022-01-01T00:00:00Z'), ('a4', 'c1', 'MEETING', '2999-01-01T00:00:00Z')")
+        status, answer = self.call(api.list_companies, archived=False, sort="name", limit=50, cursor=0)
+        self.assertEqual(status, 200)
+        found = {row["id"]: (row["next_task"], row["last_activity_at"]) for row in answer["items"]}
+        self.assertEqual(found["c1"], ({"id": "t2", "title": "Sooner", "due_date": "2030-01-01"}, "2022-01-01T00:00:00Z"))
+        self.assertEqual(found["c2"], (None, None))
+
+    def test_a_top_lead_names_the_offered_service_with_the_highest_need(self):
+        self.put("UPDATE company SET recommendation = 'MAYBE' WHERE id IN ('c1', 'c2')")
+        self.put("INSERT INTO service (id, name, category, offered) VALUES ('x-low', 'Low', 'TECHNICAL', 1), ('x-high', 'High', 'TECHNICAL', 1), ('x-off', 'Off', 'TECHNICAL', 0)")
+        self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-low', 20), ('c1', 'x-high', 80), ('c1', 'x-off', 99)")
+        status, answer = self.call(api.today, limit=50)
+        self.assertEqual(status, 200)
+        found = {lead["id"]: lead["need_service"] for lead in answer["top_leads"]}
+        self.assertEqual(found, {"c1": {"service_id": "x-high", "name": "High", "need_score": 80}, "c2": None})
 
     def test_the_user_list_holds_every_user_also_an_inactive_one(self):
         self.put("UPDATE app_user SET active = 0 WHERE id = 'u2'")
