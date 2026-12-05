@@ -209,6 +209,20 @@ async def process_rescore(env: Any, force: bool = False, redelivered: bool = Fal
 
 RESCORE_CLAIM = "rescore"
 RESCORE_MINUTES = 20  # longer than a queue delivery may run
+# A second row of job_claim: unfinished from the moment a job that was cut off is tried again until a
+# job records how it ended (specs/100-rescore-cut-off-retry/spec.md).
+RESCORE_RETRY = "rescore.retry"
+
+
+async def take_retry(database: Any, mine: str) -> bool:
+    """Take the one retry of a job that was cut off, and say whether it was there to take. The test and
+    the taking are one statement."""
+    sql = (
+        "INSERT INTO job_claim (key, holder, claimed_at) VALUES (?1, ?2, ?2) ON CONFLICT (key) DO UPDATE SET"
+        " holder = ?2, claimed_at = ?2, done_at = NULL WHERE done_at IS NOT NULL RETURNING key"
+    )
+    found = await database.prepare(sql).bind(RESCORE_RETRY, mine).all()
+    return bool(found["results"])
 
 
 async def rescore_job(env: Any, job: str, force: bool = False, redelivered: bool = False, delivery: str = "") -> int | None:
@@ -245,20 +259,37 @@ async def rescore_job(env: Any, job: str, force: bool = False, redelivered: bool
         if outcome == "BUSY":
             logger.info(json.dumps({"event": "carmen_rescore_busy", "job": job}))
             return 0
+        cut = outcome == "CUT_OFF"
+        retry = cut and await take_retry(database, mine)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_error", "step": "claim_rescore", "error": type(e).__name__, "description": str(e)}))
         return None
     count: int | None = None
+    if retry:
+        # The platform ended the last job before it could record anything. Nothing says the work is at
+        # fault, and it is safe to repeat, so it is tried once more.
+        record = {"event": "carmen_rescore_cut_off", "job": job, "requested": settings.get(RESCORE), "detail": "the earlier rescore job was cut off before it finished, and is tried once more"}
+        logger.error(json.dumps(record))
+        outcome = "OURS"
     if outcome == "CUT_OFF":
-        # The platform ended the last job before it could record anything. That is a failure: with no
-        # record of it, the scheduler would start the same work again every hour.
+        # Cut off twice in a row. That is a failure: with no record of it, the scheduler would start the
+        # same work again every hour.
         failures += 1
-        await rescore_failed(env, job, RuntimeError("the earlier rescore job was cut off before it finished"), settings, failures, limit)
+        await rescore_failed(env, job, RuntimeError("the rescore job was cut off twice in a row before it finished"), settings, failures, limit)
     if outcome != "CUT_OFF" or asks:  # a person who asks now is not answered with the earlier job's failure
         try:
             count = await rescore_all(job_request(env, job))
         except Exception as e:
             await rescore_failed(env, job, e, settings, failures + 1, limit)
+    if cut:
+        try:
+            # This job recorded how it ended, so the next one that is cut off has a retry again. Only the
+            # holder of the claim gives it back.
+            sql = f"UPDATE job_claim SET done_at = {NOW} WHERE key = ?1 AND done_at IS NULL AND EXISTS (SELECT 1 FROM job_claim WHERE key = ?2 AND claimed_at = ?3)"
+            await database.prepare(sql).bind(RESCORE_RETRY, RESCORE_CLAIM, mine).run()
+        except Exception as e:
+            # Left taken: the next job that is cut off is then not tried again, and is reported.
+            logger.error(json.dumps({"event": "carmen_error", "step": "release_rescore_retry", "error": type(e).__name__, "description": str(e)}))
     try:
         asked = await finish_job(database, RESCORE_CLAIM, mine)
         # A change that came while this job worked left its own request. A person who asked meanwhile
