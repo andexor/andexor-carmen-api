@@ -10,13 +10,14 @@ import json
 import uuid
 from typing import Any
 
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 import contract
 import imports
-from contract import takes
-from core import NOW, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_hosts
+import models
+from contract import Page, takes
+from core import Cursor, NOW, page, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_hosts
 from records import BadBody, COMPANY_FIELDS, RESERVED_SOURCES, describe_change, file_name_of, whole_setting
 from roles import READ, WRITE, action
 from runs import STUCK_RUN_FLOOR
@@ -311,6 +312,18 @@ async def stop_stuck_imports(env: Any, settings: dict[str, str]) -> int:
     if problem:
         raise RuntimeError(f"a stuck import could not be ended: {type(problem).__name__}") from problem
     return ended
+
+
+@app.get("/api/v1/imports", response_model=Page[models.ImportBatch])
+@action(READ)
+async def list_imports(request: Request, limit: int = Query(50, ge=1, le=200), cursor: Cursor = 0) -> JSONResponse:
+    # The rows only: the state of one import is in its result object, read by GET /imports/{import_id}.
+    sql = "SELECT * FROM import_batch ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
+    try:
+        result = await db(request).prepare(sql).bind(limit + 1, cursor).all()
+    except Exception as e:
+        return failed(request, "list_imports", e)
+    return page(result, limit, cursor)
 
 
 @app.get("/api/v1/imports/{import_id}", response_model=contract.ImportStatus)

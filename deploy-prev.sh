@@ -550,6 +550,7 @@ for _ in $(seq 30); do
 done
 expect 200 '"status":"DONE"' "${BASE}/imports/${IMPORT}"
 expect 200 '"finished_at":"20' "${BASE}/imports/${IMPORT}"
+expect 200 "\"id\":\"${IMPORT}\"" "${BASE}/imports?limit=200"
 if [[ "$(jq -c '[.created_count, .duplicate_count, .error_count, .duplicates[0].row, .duplicates[0].of_row, .errors[0].row]' "${BODY}")" != "[1,1,1,3,2,4]" ]]; then
     echo "FAILED: the import counted $(cat "${BODY}")"
     exit 1

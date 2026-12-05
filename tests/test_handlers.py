@@ -190,6 +190,13 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_the_import_list_is_paged_newest_first(self):
+        self.put("INSERT INTO import_batch (id, source, created_at) VALUES ('i1', 'CSV', '2020-01-01T00:00:00Z'), ('i2', 'CSV', '2021-01-01T00:00:00Z')")
+        status, first = self.call(csv_import.list_imports, limit=1, cursor=0)
+        self.assertEqual((status, [row["id"] for row in first["items"]], first["next_cursor"]), (200, ["i2"], "1"))
+        second = self.call(csv_import.list_imports, limit=1, cursor=1)[1]
+        self.assertEqual(([row["id"] for row in second["items"]], second["next_cursor"]), (["i1"], None))
+
     def test_the_user_list_holds_every_user_also_an_inactive_one(self):
         self.put("UPDATE app_user SET active = 0 WHERE id = 'u2'")
         self.put("UPDATE app_user SET display_name = 'Zed' WHERE id = 'u1'")
