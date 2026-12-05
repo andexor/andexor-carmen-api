@@ -242,6 +242,38 @@ class Handlers(Harness):
         self.assertEqual([row["findings"] for row in self.report(finding="STRONG", until=date(2020, 1, 1))], [1])
         self.assertEqual(self.report(ai_model_id=model_uuid("02")), [])
 
+    def detail(self, **given: Any) -> dict[str, Any]:
+        asked: dict[str, Any] = dict.fromkeys(("ai_model_id", "criterion_id", "finding", "since", "until"))
+        sent: dict[str, Any] = {**asked, "limit": 50, "cursor": 0, **given}
+        status, body = self.call(reports.model_findings, **sent)
+        self.assertEqual(status, 200)
+        return body
+
+    def test_a_finding_keeps_its_words_without_what_points_to_the_company(self):
+        self.findings()
+        self.put("UPDATE company SET name = 'Acme Roofing, LLC', domain = 'acme.example', city = 'Marietta' WHERE id = 'c1'")
+        self.put("INSERT INTO contact (id, company_id, name) VALUES ('p1', 'c1', 'May Quill')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value) VALUES ('f1', 'c1', 'current_provider_name', 'Pixel Barn'), ('f2', 'c1', 'cms', 'WordPress')")
+        said = "ACME ROOFING of Marietta (acme.example, (770) 555-0100, boss@other.org) may use WordPress by Pixel Barn; ask Quill."
+        self.put("UPDATE ai_run_answer SET rationale = ?, question = 'Does Acme Roofing have a site?' WHERE ai_run_id = 'r1' AND basis = 'STRONG'", said)
+        found = self.detail(finding="STRONG", until=date(2020, 1, 1))["items"][0]
+        self.assertEqual(found["explanation"], "[removed] of [removed] ([removed], [removed], [removed]) may use WordPress by [removed]; ask [removed].")
+        self.assertEqual(found["question_asked"], "Does [removed] have a site?")
+        self.assertNotIn("company_id", found)
+
+    def test_findings_are_paged_newest_first_and_a_number_has_no_answer(self):
+        self.findings()
+        first = self.detail(limit=1)
+        self.assertEqual((first["items"][0]["run_date"], first["next_cursor"]), ("2021-01-01", "1"))
+        self.assertEqual([row["answer"] for row in self.detail(finding="NOT_RATED")["items"]], [None])
+
+    def test_no_explanation_is_given_when_the_words_to_remove_cannot_be_read(self):
+        self.findings()
+        with unittest.mock.patch.object(reports, "IDENTIFIERS", "SELECT nothing"):
+            status, body = self.call(reports.model_findings, ai_model_id=None, criterion_id=None, finding=None, since=None, until=None, limit=50, cursor=0)
+        self.assertGreaterEqual(status, 500)
+        self.assertNotIn("items", body)
+
     def test_a_company_search_names_the_contacts_that_matched(self):
         self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('p1', 'c1', 'Zoe Ray', 'zoe@one.example'), ('p2', 'c1', 'Abe Ray', NULL), ('p3', 'c1', 'Other', NULL)")
 

@@ -470,6 +470,12 @@ expect 200 '"agreement_rate":' "${BASE}/ai/models/stats"
 # Reports on the models name no company (specs/094-model-report-counts/spec.md).
 expect 200 '"findings":' "${BASE}/reports/models?ai_model_id=${STUB}"
 expect 400 '"error":' "${BASE}/reports/models?since=yesterday"
+# The findings one by one (specs/095-model-report-findings/spec.md): this run's are the newest.
+expect 200 '"explanation":' "${BASE}/reports/models/findings?ai_model_id=${STUB}&limit=100"
+if jq -e 'any(.items[]; has("company_id") or has("ai_run_id"))' "${BODY}" > /dev/null; then
+    echo "FAILED: a finding names its company or run"
+    exit 1
+fi
 expect 200 '"kind":"RESEARCH"' "${BASE}/companies/${ID}/runs"
 # With apply false nothing reaches the company, and its facts wait for a person. The research is scored all the same.
 expect 202 '"run_ids"' -X POST "${JSON[@]}" -d "{\"kind\":\"RESEARCH\",\"ai_model_ids\":[\"${STUB}\"],\"apply\":false}" "${BASE}/companies/${ID}/runs"

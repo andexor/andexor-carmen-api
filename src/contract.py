@@ -301,6 +301,18 @@ class ModelReportCount(ModelFindingBase):
     companies: int = Field(description="For how many different companies")
 
 
+class ModelFinding(ModelFindingBase):
+    """One finding of one run, without its company."""
+
+    question_asked: str | None = Field(description="The question as the model was asked it")
+    probability: float | None = Field(description="The model's probability, when it gives one. For NOT_SURE: the probability of yes")
+    evidence: float | None = Field(description="The score of whether there was enough information")
+    evidence_needed: float | None = Field(description="The score that was needed when the run was made")
+    explanation: str | None = Field(description="The rationale or note of the run, with what is known to point to the company replaced by [removed]")
+    run_date: str = Field(description="The day the run was made (UTC), as YYYY-MM-DD")
+    run_rating: int | None = Field(description="The rating a person gave the run, 1 to 5")
+
+
 # ---- Uptime, Today, imports, and small results ---------------------------------------------------
 
 
