@@ -1,0 +1,53 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Not generated from the code.
+@startuml rabbitmq-sequence-send-daily-digest
+title SendDailyDigest: one command from its start to its result (new: today the scheduler does this inline)
+skinparam sequenceMessageAlign center
+
+actor Person as person
+participant "andexor-carmen-ui" as ui
+participant "andexor-carmen-api\n(Worker)" as api
+database "D1" as d1
+box "Cloudflare Container, localhost only"
+participant "send-daily-digest\nproducer" as producer
+queue "RabbitMQ\ncarmen.command.send-daily-digest" as q
+participant "send-daily-digest\nconsumer" as consumer
+end box
+api -> d1 : the scheduler: is today in digest.days, and is no digest recorded for today?
+api -> producer : SendDailyDigest { date }
+note right of api : Never sent for a scheduler run of the pipeline.
+
+== Delivery: the same for every command, with parts no other command shares ==
+producer -> q : publish (persistent, mandatory)
+q --> producer : confirm
+producer --> api : 202
+q -> consumer : deliver
+consumer -> consumer : read and check the message
+alt the message cannot be read
+  consumer -> q : reject, no requeue (goes to .dead)
+else
+  consumer -> api : POST /api/v1/commands/send-daily-digest
+  api -> api : nothing to claim: the record below decides
+  api --> consumer : 202 at once
+  consumer -> q : ack
+end
+
+group In the Worker, after the answer: one step, held well under 30 s
+api -> d1 : read every section of the digest, each with its count
+  api -> d1 : record the email as QUEUED, only while no digest exists\nfor this date (the same statement)
+  alt recorded
+    api ->] : send it to digest.recipient, also when it has nothing to report
+    api -> d1 : store the result: SENT or FAILED
+  else another delivery recorded it first
+    api -> api : nothing is sent
+  end
+end
+
+group The sweep of this command
+api -> d1 : hourly: is a digest still due for today?
+  api -> producer : SendDailyDigest again
+end
+
+@enduml

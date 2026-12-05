@@ -1,0 +1,74 @@
+' SPDX-License-Identifier: Apache-2.0
+' Copyright 2026 Andexor Network, Inc.
+' Author: Ed Jenkins <ed@andexor.net>
+' Part of RABBITMQ-MIGRATION-PLAN.md (issue 228). Not generated from the code.
+@startuml rabbitmq-sequence-propose-services
+title ProposeServices: one command from its start to its result (replaces the message with proposal_agreement_id)
+skinparam sequenceMessageAlign center
+
+actor Person as person
+participant "andexor-carmen-ui" as ui
+participant "andexor-carmen-api\n(Worker)" as api
+database "D1" as d1
+box "Cloudflare Container, localhost only"
+participant "propose-services\nproducer" as producer
+queue "RabbitMQ\ncarmen.command.propose-services" as q
+participant "propose-services\nconsumer" as consumer
+end box
+alt a one-time agreement is completed
+  person -> ui : mark the agreement completed
+  ui -> api : PATCH /api/v1/agreements/{id}
+  api -> d1 : the agreement, and proposals_due_at, in one batch
+else a person asks for proposals
+  ui -> api : POST /api/v1/agreements/{id}/proposals
+else the scheduler ends an agreement
+  api -> d1 : end_agreements sets proposals_due_at
+end
+api -> d1 : record the start in proposals_started_at;\na second start inside proposal.reuse_minutes is refused
+api -> producer : ProposeServices { agreement_id, fresh, at }
+api --> ui : 202
+
+== Delivery: the same for every command, with parts no other command shares ==
+producer -> q : publish (persistent, mandatory)
+q --> producer : confirm
+producer --> api : 202
+q -> consumer : deliver
+consumer -> consumer : read and check the message
+alt the message cannot be read
+  consumer -> q : reject, no requeue (goes to .dead)
+else
+  consumer -> api : POST /api/v1/commands/propose-services
+  api -> d1 : claim the job for this start (claim_job, by the message's at)
+  api --> consumer : 202 at once
+  consumer -> q : ack
+end
+
+group In the Worker, after the answer: one step, held well under 30 s
+alt the job has a finished run of its own inside the reuse time
+    api -> d1 : use that run again (by_proposals)
+  else
+    api -> d1 : store a research run and its scoring run,\nmarked by_proposals and proposals_start
+    api ->] : ResearchCompany (its own producer and queue);\nScoreCompany follows it
+    note right of api : The job waits for nothing. It is continued\nwhen the scoring run ends.
+  end
+  ...the scoring run of this start ends...
+  api -> producer : ProposeServices again, for the same start
+  alt the run failed and another model is left
+    api ->] : ResearchCompany with the next model;\nthe failed run stays failed
+  else the run succeeded
+    api -> d1 : apply the result, through the same guards as any apply
+    api ->] : email the list of services (recorded QUEUED first, then sent)
+    api -> d1 : the job is done (finish_job); proposals_due_at emptied
+  else no model is left, or the job's time is used up
+    api ->] : email what was tried, with every run
+    api -> d1 : the job is done
+  end
+end
+
+group The sweep of this command
+api -> d1 : hourly: which agreements have proposals_due_at set and no job running?
+  api -> producer : ProposeServices again for each
+  note right of api : A second delivery for the same start (the same at)\npays for nothing and sends no second email.
+end
+
+@enduml
