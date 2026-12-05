@@ -192,7 +192,24 @@ SORTS = {
 }
 
 
-@app.get("/api/v1/companies", response_model=Page[models.Company])
+TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
+
+
+# The open task that is due first, and the latest entry of any kind that is not dated ahead (specs/088-company-next-task/spec.md).
+LIST_EXTRAS = (
+    "(SELECT json_object('id', id, 'title', title, 'due_date', due_date) FROM task"
+    f" WHERE company_id = company.id AND status = 'OPEN' ORDER BY {TASK_ORDER} LIMIT 1) AS next_task,"
+    " (SELECT MAX(occurred_at) FROM activity WHERE company_id = company.id"
+    " AND julianday(occurred_at) <= julianday('now')) AS last_activity_at"
+)
+
+
+def nested(row: Row, column: str) -> Row:
+    """A row whose column was built as JSON by the database, with that JSON read."""
+    return {**row, column: json.loads(row[column]) if row[column] else None}
+
+
+@app.get("/api/v1/companies", response_model=Page[contract.CompanyListItem])
 @action(READ)
 async def list_companies(
     request: Request,
@@ -220,9 +237,10 @@ async def list_companies(
             " WHERE contact.company_id = company.id AND (instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))))"
         )
         params += [q] * 4
-    sql = f"SELECT * FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
+    sql = f"SELECT *, {LIST_EXTRAS} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
     try:
         result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+        result["results"] = [nested(row, "next_task") for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)
     return page(result, limit, cursor)
@@ -748,9 +766,6 @@ async def delete_activity(request: Request, activity_id: str) -> Response:
 
 
 # ---- Tasks ---------------------------------------------------------------------------------------
-
-TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
-
 
 OPEN_TASKS_OF = f"SELECT * FROM task WHERE company_id = ? AND status = 'OPEN' ORDER BY {TASK_ORDER}"
 
@@ -1594,11 +1609,6 @@ NEED_SERVICE = (
     " WHERE cs.company_id = company.id AND s.offered = 1 AND s.active = 1 AND cs.need_score IS NOT NULL"
     " ORDER BY cs.need_score DESC, s.sort_order, s.id LIMIT 1) AS need_service"
 )
-
-
-def nested(row: Row, column: str) -> Row:
-    """A row whose column was built as JSON by the database, with that JSON read."""
-    return {**row, column: json.loads(row[column]) if row[column] else None}
 
 
 @app.get("/api/v1/today", response_model=contract.Today)

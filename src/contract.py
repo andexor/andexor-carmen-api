@@ -77,6 +77,17 @@ class ServiceScore(Row):
     confidence: int | None
 
 
+class NextTask(Row):
+    id: str
+    title: str
+    due_date: str | None
+
+
+class CompanyListItem(models.Company):
+    next_task: NextTask | None
+    last_activity_at: str | None
+
+
 class CompanyDetail(models.Company):
     contacts: list[models.Contact]
     open_tasks: list[models.Task]
