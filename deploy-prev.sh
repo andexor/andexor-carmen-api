@@ -28,10 +28,18 @@ python3 tools/migrate.py prev
 
 echo "Deploying the preview..."
 ./tools/vendor.sh
-uv run pywrangler deploy --env preview
+DEPLOY_LOG=$(mktemp)
+uv run pywrangler deploy --env preview 2>&1 | tee "${DEPLOY_LOG}"
+VERSION=$(sed -n 's/.*Current Version ID: *\([0-9a-f-]\{36\}\).*/\1/p' "${DEPLOY_LOG}" | tail -1)
+rm -f "${DEPLOY_LOG}"
+if [[ -z "${VERSION}" ]]; then
+    echo "FAILED: the deploy did not say which version it deployed" >&2
+    exit 1
+fi
 
-echo "Health check..."
-./health.sh preview 10
+# The previous version can still answer for a while. The smoke test starts only when the new one does.
+echo "Health check: waiting for version ${VERSION}..."
+./health.sh preview 60 "${VERSION}"
 
 # Smoke test. Each feature adds its calls here.
 if [[ -f .env ]]; then

@@ -13,10 +13,12 @@
 # The token comes from ACCESS_CLIENT_ID and ACCESS_CLIENT_SECRET, in the environment or in .env
 # (git-ignored, see .env.example). The hostname comes from the route in wrangler.jsonc.
 #
-# Usage: ./health.sh [preview|production] [tries]
+# Usage: ./health.sh [preview|production] [tries] [version]
 #
 #   preview|production  Which environment to check. Default: preview.
 #   tries               How many times to try, 3 seconds apart. Default: 1.
+#   version             A Worker version ID. With one, the check passes only after 5 answers in a row
+#                       come from that version.
 #
 # Requires: curl, jq.
 
@@ -27,6 +29,10 @@ cd "$(dirname "$0")"
 
 TARGET=${1:-preview}
 TRIES=${2:-1}
+VERSION=${3:-}
+NEEDED=1
+[[ -n "${VERSION}" ]] && NEEDED=5
+STREAK=0
 
 case "${TARGET}" in
     preview) CONFIG_PATH=.env.preview ;;
@@ -54,10 +60,16 @@ for ((i = 1; i <= TRIES; i++)); do
         -H "CF-Access-Client-Secret: ${ACCESS_CLIENT_SECRET}" \
         "${URL}" || true)
     echo "${TARGET}: try ${i}: status ${STATUS}"
-    if [[ "${STATUS}" == "200" ]] && grep -q '"ok":[[:space:]]*true' "${BODY}"; then
-        cat "${BODY}"
-        echo
-        exit 0
+    if [[ "${STATUS}" == "200" ]] && grep -q '"ok":[[:space:]]*true' "${BODY}" &&
+        { [[ -z "${VERSION}" ]] || grep -q "\"version\":[[:space:]]*\"${VERSION}\"" "${BODY}"; }; then
+        STREAK=$((STREAK + 1))
+        if ((STREAK >= NEEDED)); then
+            cat "${BODY}"
+            echo
+            exit 0
+        fi
+    else
+        STREAK=0
     fi
     [[ ${i} -lt ${TRIES} ]] && sleep 3
 done
@@ -66,5 +78,6 @@ case "${STATUS}" in
     401|403) echo "Cloudflare Access refused the service token at ${URL}. On production that is by design." ;;
     522) echo "Access let the request in, and no Worker answered at ${URL}. Deploy it first." ;;
 esac
+[[ -n "${VERSION}" ]] && echo "Wanted version ${VERSION}. The last answer: $(head -c 300 "${BODY}")"
 echo "Health check failed"
 exit 1

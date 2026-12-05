@@ -122,6 +122,7 @@ class ErrorBody(BaseModel):
 
 class HealthBody(models.Row):
     ok: bool
+    version: str | None
 
 
 class IdentityBody(models.Row):
@@ -436,9 +437,17 @@ async def identify(request: Request, call_next: Callable[[Request], Awaitable[Re
 
 @app.get(HEALTH_PATH, response_model=HealthBody)
 @action(PUBLIC)
-async def health() -> dict[str, bool]:
-    # Liveness only: touches no dependency.
-    return {"ok": True}
+async def health(request: Request) -> dict[str, Any]:
+    # Liveness only: touches no dependency. The version says which deployment answers
+    # (specs/093-health-version/spec.md).
+    version: str | None = None
+    try:
+        found: Any = getattr(request.scope.get("env"), "CF_VERSION_METADATA", None)
+        if found:
+            version = str(found.id)
+    except Exception as e:  # the Worker is alive whether or not its version can be read
+        log_error(request, "read_version", e)
+    return {"ok": True, "version": version}
 
 
 @app.get("/api/v1/me", response_model=IdentityBody)
