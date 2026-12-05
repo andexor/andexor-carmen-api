@@ -163,7 +163,7 @@ class Specification(unittest.TestCase):
 
     def test_an_answer_that_does_not_fit_the_specification_is_found(self):
         spec = self.fetched()
-        good = {"method": "GET", "url": "https://test.invalid/api/v1/health", "status": 200, "request": "", "response": '{"ok": true}'}
+        good = {"method": "GET", "url": "https://test.invalid/api/v1/health", "status": 200, "request": "", "response": '{"ok": true, "version": null}'}
         self.assertEqual(contract_check.problems_of(spec, [good])[0], [])
         for wrong in ('{"ok": true, "extra": 1}', '{"ok": "yes"}', "{}", "not json"):
             self.assertEqual(len(contract_check.problems_of(spec, [{**good, "response": wrong}])[0]), 1, wrong)

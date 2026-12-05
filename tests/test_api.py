@@ -314,6 +314,14 @@ class Routes(unittest.TestCase):
         answer = asyncio.run(scheduler.run_scheduler(SimpleNamespace(DB=None)))
         self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "digest": None, "failed": ["load_settings"]})
 
+    def test_health_names_the_version_that_answers(self):
+        def ask(env: object) -> object:
+            return asyncio.run(core.health(core.Request({"type": "http", "env": env, "state": {"request_id": "test"}})))
+
+        deployed = SimpleNamespace(CF_VERSION_METADATA=SimpleNamespace(id="v-1"))
+        self.assertEqual(ask(deployed), {"ok": True, "version": "v-1"})
+        self.assertEqual(ask(SimpleNamespace()), {"ok": True, "version": None})
+
     def test_only_health_is_public(self):
         routes = [r for r in core.app.routes if isinstance(r, APIRoute)]
         public = [r.path for r in routes if getattr(r.endpoint, "action", None) == PUBLIC]
@@ -874,6 +882,10 @@ class Config(unittest.TestCase):
 
     def test_dev_user_is_never_in_the_config(self):
         self.assertNotIn("DEV_USER_EMAIL", self.text)
+
+    def test_both_environments_can_tell_which_version_answers(self):
+        for environment in (self.config, self.config["env"]["preview"]):
+            self.assertEqual(environment["version_metadata"], {"binding": "CF_VERSION_METADATA"})
 
     def test_preview_never_shares_data_with_production(self):
         preview = self.config["env"]["preview"]
