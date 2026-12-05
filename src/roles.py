@@ -16,10 +16,11 @@ Endpoint = TypeVar("Endpoint", bound=Callable[..., Any])
 PUBLIC = "PUBLIC"  # no identity needed; only the health check
 READ = "READ"
 WRITE = "WRITE"  # create or update a record
+PREFER = "PREFER"  # change how Carmen looks to oneself; no record of the business changes
 DELETE = "DELETE"
 MANAGE = "MANAGE"  # users, settings, the rubric, the service catalog, the AI model list
 MACHINE = "MACHINE"  # a machine method: another Andexor service sends a lead or facts
-ACTIONS = (PUBLIC, READ, WRITE, DELETE, MANAGE, MACHINE)
+ACTIONS = (PUBLIC, READ, WRITE, PREFER, DELETE, MANAGE, MACHINE)
 
 # Roles, the USER_ROLE codes in the System Reference Table (SRT).
 READER = "READER"
@@ -29,9 +30,9 @@ ADMIN = "ADMIN"
 MACHINE_CALLER = "MACHINE"
 
 _ALLOWED: dict[str, frozenset[str]] = {
-    READER: frozenset({READ}),
-    MEMBER: frozenset({READ, WRITE, MACHINE}),
-    ADMIN: frozenset({READ, WRITE, DELETE, MANAGE, MACHINE}),
+    READER: frozenset({READ, PREFER}),
+    MEMBER: frozenset({READ, WRITE, PREFER, MACHINE}),
+    ADMIN: frozenset({READ, WRITE, PREFER, DELETE, MANAGE, MACHINE}),
     MACHINE_CALLER: frozenset({MACHINE}),
 }
 

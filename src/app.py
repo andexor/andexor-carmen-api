@@ -45,6 +45,7 @@ import ai
 import contract
 import models
 import csv_import
+import preferences  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import reports  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import scheduler
 import uptime

@@ -579,5 +579,15 @@ class MachineFactsBody(BaseModel):
     facts: list[FactIn]
 
 
+class PreferenceBody(RootModel[dict[str, Any]]):
+    """Settings of one view with their new values. A null value removes the setting."""
+
+
+class Preference(Row):
+    view: str
+    settings: dict[str, Any]
+    updated_at: str
+
+
 class SettingsBody(RootModel[dict[str, str | int]]):
     """Setting keys with their new values."""

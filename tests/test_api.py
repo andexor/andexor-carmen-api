@@ -37,7 +37,7 @@ import runs  # noqa: E402
 import uptime  # noqa: E402
 import records  # noqa: E402
 import roles  # noqa: E402
-from roles import ADMIN, DELETE, MANAGE, MEMBER, PUBLIC, READ, READER, WRITE  # noqa: E402
+from roles import ADMIN, DELETE, MANAGE, MEMBER, PREFER, PUBLIC, READ, READER, WRITE  # noqa: E402
 
 TEAM = "team.invalid"
 AUD = "a" * 64
@@ -47,12 +47,12 @@ NOW = 1_000_000.0
 class RoleRule(unittest.TestCase):
     def test_every_role_against_every_action(self):
         expected = {
-            READER: {READ},
-            MEMBER: {READ, WRITE},
-            ADMIN: {READ, WRITE, DELETE, MANAGE},
+            READER: {READ, PREFER},
+            MEMBER: {READ, WRITE, PREFER},
+            ADMIN: {READ, WRITE, PREFER, DELETE, MANAGE},
         }
         for role, may in expected.items():
-            for needed in (READ, WRITE, DELETE, MANAGE):
+            for needed in (READ, WRITE, PREFER, DELETE, MANAGE):
                 self.assertEqual(roles.allowed(role, needed), needed in may, f"{role} {needed}")
 
     def test_unknown_role_or_action_is_refused(self):

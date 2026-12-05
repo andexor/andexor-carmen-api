@@ -127,6 +127,11 @@ echo "Smoke test..."
 # The service token is a machine caller: ADMIN on the preview, and it has no app_user row.
 expect 200 '"role":"ADMIN"' "${BASE}/me"
 expect 200 '"machine":true' "${BASE}/me"
+# View preferences (specs/098-user-preferences/spec.md): a change is merged into what is stored.
+expect 200 '"kept":"yes"' -X PATCH -H 'Content-Type: application/json' -d '{"kept":"yes","gone":"yes"}' "${BASE}/me/preferences/smoke"
+expect 200 '"settings":{"kept":"yes","run":"' -X PATCH -H 'Content-Type: application/json' -d "{\"gone\":null,\"run\":\"${RUN}\"}" "${BASE}/me/preferences/smoke"
+expect 200 "\"run\":\"${RUN}\"" "${BASE}/me/preferences"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH -H 'Content-Type: application/json' -d '{}' "${BASE}/me/preferences/Not%20A%20View"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/no-such-path"
 # The users (specs/085-list-users/spec.md).
 expect 200 '"items":\[' "${BASE}/users"
