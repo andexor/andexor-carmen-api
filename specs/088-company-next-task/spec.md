@@ -25,12 +25,12 @@ Author: Ed Jenkins
    **Then** `next_task` is the one due first.
 2. **Given** a company with a note and a later automatic entry,
    **When** the same is read,
-   **Then** `last_activity_at` is the note's time.
+   **Then** `last_activity_at` is the automatic entry's time.
 
 ## Requirements
 
 - **FR-001**: Each item holds `next_task` (`id`, `title`, `due_date`) or null: the open task due first, an undated one last, as the task list orders them.
-- **FR-002**: Each item holds `last_activity_at` or null: the latest `occurred_at` of an entry a person logged. Automatic entries do not count, nor does an entry dated in the future.
+- **FR-002**: Each item holds `last_activity_at` or null: the latest `occurred_at` of any entry on the company's timeline, logged by a person or written by Carmen. An entry dated in the future does not count until its time.
 - **FR-003**: Both are read in the list's own statement, for the page that is returned.
 
 ## Endpoints

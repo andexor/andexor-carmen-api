@@ -195,12 +195,11 @@ SORTS = {
 TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
 
 
-# The open task that is due first, and the latest entry a person logged (specs/088-company-next-task/spec.md).
+# The open task that is due first, and the latest entry of any kind that is not dated ahead (specs/088-company-next-task/spec.md).
 LIST_EXTRAS = (
     "(SELECT json_object('id', id, 'title', title, 'due_date', due_date) FROM task"
     f" WHERE company_id = company.id AND status = 'OPEN' ORDER BY {TASK_ORDER} LIMIT 1) AS next_task,"
     " (SELECT MAX(occurred_at) FROM activity WHERE company_id = company.id"
-    f" AND kind NOT IN ({', '.join(repr(kind) for kind in AUTOMATIC_KINDS)})"
     " AND julianday(occurred_at) <= julianday('now')) AS last_activity_at"
 )
 
@@ -1603,6 +1602,15 @@ async def hand_back_fact(request: Request, company_id: str, body: dict[str, Any]
 
 # ---- Today ---------------------------------------------------------------------------------------
 
+# The offered service with the highest Need of the company (specs/087-today-need-service/spec.md).
+NEED_SERVICE = (
+    "(SELECT json_object('service_id', s.id, 'name', s.name, 'need_score', cs.need_score)"
+    " FROM company_service cs JOIN service s ON s.id = cs.service_id"
+    " WHERE cs.company_id = company.id AND s.offered = 1 AND s.active = 1 AND cs.need_score IS NOT NULL"
+    " ORDER BY cs.need_score DESC, s.sort_order, s.id LIMIT 1) AS need_service"
+)
+
+
 @app.get("/api/v1/today", response_model=contract.Today)
 @action(READ)
 async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONResponse:
@@ -1628,7 +1636,7 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
             TODAY_LEADS.format(
                 "recommendation IN ('REACH_OUT', 'MAYBE') ORDER BY recommendation = 'REACH_OUT' DESC,"
                 " COALESCE(fit_score, 0) + COALESCE(need_score, 0) DESC, id"
-            )
+            ).replace("SELECT *", f"SELECT *, {NEED_SERVICE}", 1)
         ).bind(limit),
         # Open deals with nothing planned, the longest untouched first.
         database.prepare(
@@ -1655,9 +1663,10 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
     )
     try:
         results = await database.batch(statements)
+        lists = {name: result["results"] for name, result in zip(names, results, strict=True)}
+        lists["top_leads"] = [nested(row, "need_service") for row in lists["top_leads"]]
     except Exception as e:
         return failed(request, "load_today", e)
-    lists = {name: result["results"] for name, result in zip(names, results, strict=True)}
     return JSONResponse({"date": date, "time_zone": zone, **lists})
 
 
