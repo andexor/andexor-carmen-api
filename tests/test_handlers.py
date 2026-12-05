@@ -190,6 +190,20 @@ class Harness(unittest.TestCase):
 
 
 class Handlers(Harness):
+    def test_the_company_list_filters_by_a_needed_service_at_the_threshold(self):
+        self.put("INSERT INTO service (id, name, category) VALUES ('x-web', 'Web', 'TECHNICAL')")
+        self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-web', 60), ('c2', 'x-web', 59)")
+
+        def found(service: str) -> list[str]:
+            status, answer = self.call(api.list_companies, archived=False, need_service_id=service, sort="name", limit=50, cursor=0)
+            self.assertEqual(status, 200)
+            return [row["id"] for row in answer["items"]]
+
+        self.assertEqual(found("x-web"), ["c1"])
+        self.assertEqual(found("no-such-service"), [])
+        self.put("UPDATE setting SET value = '50' WHERE key = 'score.reach_out.min_need'")
+        self.assertEqual(found("x-web"), ["c1", "c2"])
+
     def test_the_company_list_names_the_next_task_and_the_last_activity(self):
         self.put("INSERT INTO task (id, company_id, title, due_date, status, completed_at) VALUES ('t1', 'c1', 'Later', '2030-02-01', 'OPEN', NULL), ('t2', 'c1', 'Sooner', '2030-01-01', 'OPEN', NULL), ('t3', 'c1', 'Done', '2020-01-01', 'DONE', '2020-01-02T00:00:00Z')")
         self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c1', 'NOTE', '2020-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2021-01-01T00:00:00Z'), ('a3', 'c1', 'SYSTEM', '2022-01-01T00:00:00Z'), ('a4', 'c1', 'MEETING', '2999-01-01T00:00:00Z')")

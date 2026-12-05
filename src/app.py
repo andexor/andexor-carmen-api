@@ -34,7 +34,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -192,6 +192,14 @@ SORTS = {
 }
 
 
+# The threshold is the one that makes a Reach out (specs/089-need-service-filter/spec.md). Binds: the service.
+NEEDS_SERVICE = (
+    "EXISTS (SELECT 1 FROM company_service cs JOIN service s ON s.id = cs.service_id"
+    " WHERE cs.company_id = company.id AND cs.service_id = ? AND s.active = 1 AND cs.need_score >="
+    " COALESCE((SELECT CAST(value AS REAL) FROM setting WHERE key = 'score.reach_out.min_need'), 60))"
+)
+
+
 TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
 
 
@@ -219,6 +227,7 @@ async def list_companies(
     owner_id: str | None = None,
     archived: bool = Query(False, description="With true, the list holds only archived companies. Default false: only those that are not archived."),
     q: str | None = None,
+    need_service_id: Annotated[str | None, Query(description="Only companies whose Need for this service is at or above the setting score.reach_out.min_need.")] = None,
     sort: Literal["name", "created", "fit", "need"] = "name",
     limit: int = Query(50, ge=1, le=200),
     cursor: Cursor = 0,
@@ -237,6 +246,9 @@ async def list_companies(
             " WHERE contact.company_id = company.id AND (instr(lower(contact.name), lower(?)) OR instr(lower(contact.email), lower(?)))))"
         )
         params += [q] * 4
+    if need_service_id is not None:
+        where.append(NEEDS_SERVICE)
+        params.append(need_service_id)
     sql = f"SELECT *, {LIST_EXTRAS} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
     try:
         result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()

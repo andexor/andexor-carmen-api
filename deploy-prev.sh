@@ -180,6 +180,8 @@ expect 200 '"title":"Tester"' -X PATCH "${JSON[@]}" -d '{"title":"Tester"}' "${B
 expect 200 "\"name\":\"Smoke Contact ${RUN}\"" "${BASE}/companies/${ID}"
 expect 200 '"next_cursor":null' "${BASE}/companies?q=smoke+contact+${RUN}"
 expect 200 '"next_task":null,"last_activity_at":"2' "${BASE}/companies?q=smoke+contact+${RUN}"
+expect 200 '"items":\[\]' "${BASE}/companies?need_service_id=no-such-service"
+expect 200 '"items":\[' "${BASE}/companies?need_service_id=web-development"
 # A change of the primary contact is one plain sentence that names both contacts
 # (specs/043-primary-contact-entry/spec.md), when a new contact takes the mark and when an edit does.
 expect 201 '"is_primary":1' -X POST "${JSON[@]}" -d "{\"name\":\"Smoke Second ${RUN}\",\"is_primary\":true}" "${BASE}/companies/${ID}/contacts"
