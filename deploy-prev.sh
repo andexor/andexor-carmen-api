@@ -276,10 +276,14 @@ if [[ "$(jq -r '.score_token' "${BODY}")" == "${MARK}" ]]; then
     echo "FAILED: a write of scores should give the company a new mark"
     exit 1
 fi
+# A wait for queued work makes this many checks, 2 seconds apart: 600 seconds. The platform has
+# delivered a message 158 seconds late (specs/099-smoke-queue-wait/spec.md). A check that finds the
+# work done ends the wait at once, so a long limit costs a passing run nothing.
+QUEUE_CHECKS=300
 # The rescoring runs on the queue (specs/051-rescore-on-queue/spec.md): an answer shows the request,
 # and the queue clears it soon after. A recompute is queued too (specs/052-recompute-on-queue/spec.md).
 rescored() {
-    for attempt in $(seq 1 60); do
+    for attempt in $(seq "${QUEUE_CHECKS}"); do
         expect 200 '"key":"rescore.requested"' "${BASE}/settings" > /dev/null
         [[ "$(jq -r '.items[] | select(.key == "rescore.requested") | .value' "${BODY}")" == "" ]] && break
         sleep 2
@@ -435,7 +439,7 @@ expect 202 '"run_ids"' -X POST "${JSON[@]}" \
 RESEARCH=$(jq -r '.run_ids[0]' "${BODY}")
 SCORING=$(jq -r '.run_ids[1]' "${BODY}")
 # The work is done from the queue, after the response. The scoring run waits for the research run.
-for attempt in $(seq 1 60); do
+for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"kind":"SCORING"' "${BASE}/runs/${SCORING}" > /dev/null
     STATUS=$(jq -r '.status' "${BODY}")
     [[ "${STATUS}" == "SUCCEEDED" || "${STATUS}" == "FAILED" ]] && break
@@ -445,7 +449,7 @@ echo "ok: the runs finished with ${STATUS} after ${attempt} checks"
 expect 200 '"status":"SUCCEEDED"' "${BASE}/runs/${SCORING}"
 # With no approval, the facts are accepted and the scores applied by themselves (specs/073-no-approval/spec.md).
 # Applying follows the stored result, so it is waited for.
-for attempt in $(seq 1 30); do
+for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"kind":"SCORING"' "${BASE}/runs/${SCORING}" > /dev/null
     [[ "$(jq -r '.applied_at // empty' "${BODY}")" != "" ]] && break
     sleep 2
@@ -490,7 +494,7 @@ expect 200 '"kind":"RESEARCH"' "${BASE}/companies/${ID}/runs"
 expect 202 '"run_ids"' -X POST "${JSON[@]}" -d "{\"kind\":\"RESEARCH\",\"ai_model_ids\":[\"${STUB}\"],\"apply\":false}" "${BASE}/companies/${ID}/runs"
 TRIED=$(jq -r '.run_ids[0]' "${BODY}")
 TRIED_SCORING=$(jq -r '.run_ids[1]' "${BODY}")
-for attempt in $(seq 1 60); do
+for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"kind":"SCORING"' "${BASE}/runs/${TRIED_SCORING}" > /dev/null
     STATUS=$(jq -r '.status' "${BODY}")
     [[ "${STATUS}" == "SUCCEEDED" || "${STATUS}" == "FAILED" ]] && break
@@ -514,7 +518,7 @@ expect 200 '"items":\[\]' -X POST "${JSON[@]}" -d '{"key":"smoke_holds_nothing"}
 expect 201 '"key":"pagespeed_mobile"' -X POST "${JSON[@]}" -d '{"key":"pagespeed_mobile","value":95}' "${BASE}/companies/${ID}/facts"
 expect 202 '"run_ids"' -X POST "${JSON[@]}" -d "{\"kind\":\"SCORING\",\"ai_model_ids\":[\"${STUB}\"]}" "${BASE}/companies/${ID}/runs"
 MEASURED=$(jq -r '.run_ids[0]' "${BODY}")
-for attempt in $(seq 1 60); do
+for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"kind":"SCORING"' "${BASE}/runs/${MEASURED}" > /dev/null
     STATUS=$(jq -r '.status' "${BODY}")
     [[ "${STATUS}" == "SUCCEEDED" || "${STATUS}" == "FAILED" ]] && break
@@ -580,7 +584,7 @@ MAPPING='{"Company":"company.name","Website":"company.website","First Name":"con
 expect 202 '"id"' -X POST -H 'Content-Type: application/json' \
     -d "$(jq -n --arg csv "${CSV}" --argjson mapping "${MAPPING}" '{csv: $csv, file_name: "smoke.csv", mapping: $mapping}')" "${BASE}/imports"
 IMPORT=$(jq -r '.id' "${BODY}")
-for _ in $(seq 30); do
+for _ in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"row_count":3' "${BASE}/imports/${IMPORT}" > /dev/null
     [[ "$(jq -r '.status' "${BODY}")" != "RUNNING" ]] && break
     sleep 2
@@ -676,7 +680,7 @@ expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
 # Whichever run did the work, its records are stored when this run returns. Only the alert's email may
 # still be on its way, when the other run is the one sending it.
 ALERT="${BASE}/notifications?kind=RENEWAL_ALERT&agreement_id=${RENEWING}"
-for attempt in $(seq 1 60); do
+for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"items"' "${ALERT}" > /dev/null
     [[ "$(jq -r '.items | length' "${BODY}")" -ge 1 && "$(jq -r '.items[0].status' "${BODY}")" != "QUEUED" ]] && break
     sleep 2
@@ -701,7 +705,7 @@ expect 200 '"status":"COMPLETED"' "${BASE}/agreements/${PROJECT}"
 # says when the job was started and when it finished. A fresh job is then started by hand.
 PROPOSALS="${BASE}/notifications?kind=SERVICE_PROPOSALS&agreement_id=${PROJECT}"
 for wanted in 1 2; do
-    for attempt in $(seq 1 60); do
+    for attempt in $(seq "${QUEUE_CHECKS}"); do
         expect 200 '"items"' "${PROPOSALS}" > /dev/null
         [[ "$(jq -r '.items | length' "${BODY}")" -ge "${wanted}" ]] && break
         sleep 2
@@ -731,7 +735,7 @@ expect 400 '"error":"BAD_REQUEST"' -X POST "${BASE}/agreements/${PROJECT}/propos
 expect 202 '"queued":true' -X POST "${BASE}/agreements/${PROJECT}/proposals?run_id=${CHOSEN}&test=true"
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/agreements/${PROJECT}/proposals?run_id=${CHOSEN}&test=true"
 TESTS="${BASE}/notifications?kind=CHOSEN_PROPOSALS&agreement_id=${PROJECT}"
-for attempt in $(seq 1 60); do
+for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"items"' "${TESTS}" > /dev/null
     [[ "$(jq -r '.items | length' "${BODY}")" -ge 1 && "$(jq -r '.items[0].status' "${BODY}")" != "QUEUED" ]] && break
     sleep 2
