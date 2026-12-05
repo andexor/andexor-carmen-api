@@ -49,6 +49,8 @@ import scheduler
 import uptime
 from contract import Items, Page, takes
 from core import (
+    read_lists,
+    read_page,
     Cursor,
     FACT_COLUMNS,
     MOVED,
@@ -265,10 +267,10 @@ async def list_companies(
         where.append(NEEDS_SERVICE)
         params.append(need_service_id)
     matched = MATCHED_CONTACTS if q else "'[]' AS matched_contacts"
-    sql = f"SELECT *, {LIST_EXTRAS}, {matched} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id LIMIT ? OFFSET ?"
+    sql = f"SELECT *, {LIST_EXTRAS}, {matched} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id"
     try:
         # The columns come before the conditions in the statement, and so do their values.
-        result = await db(request).prepare(sql).bind(*([q, q] if q else []), *params, limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [*([q, q] if q else []), *params], limit, cursor)
         result["results"] = [with_matches(nested(row, "next_task")) for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)
@@ -676,11 +678,11 @@ async def list_activities(
     params: list[Any] = [company_id] if kind is None else [company_id, kind]
     sql = (
         f"SELECT * FROM activity WHERE company_id = ?{'' if kind is None else ' AND kind = ?'}"
-        " ORDER BY occurred_at DESC, created_at DESC, id LIMIT ? OFFSET ?"
+        " ORDER BY occurred_at DESC, created_at DESC, id"
     )
     try:
         company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
-        result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [*params], limit, cursor)
     except Exception as e:
         return failed(request, "list_activities", e)
     if not company:
@@ -844,9 +846,9 @@ async def list_tasks(
         if value is not None:
             where.append(condition)
             params.append(value)
-    sql = f"SELECT * FROM task WHERE {' AND '.join(where)} ORDER BY {TASK_ORDER} LIMIT ? OFFSET ?"
+    sql = f"SELECT * FROM task WHERE {' AND '.join(where)} ORDER BY {TASK_ORDER}"
     try:
-        result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [*params], limit, cursor)
     except Exception as e:
         return failed(request, "list_tasks", e)
     return page(result, limit, cursor)
@@ -1396,12 +1398,12 @@ async def list_facts(
 ) -> JSONResponse:
     if latest:
         # The current fact of each key, by key.
-        sql = current_facts(FACT_COLUMNS) + " ORDER BY key LIMIT ? OFFSET ?"
+        sql = current_facts(FACT_COLUMNS) + " ORDER BY key"
     else:
-        sql = f"SELECT {FACT_COLUMNS} FROM enrichment_fact WHERE company_id = ? ORDER BY {NEWEST_FACT} LIMIT ? OFFSET ?"
+        sql = f"SELECT {FACT_COLUMNS} FROM enrichment_fact WHERE company_id = ? ORDER BY {NEWEST_FACT}"
     try:
         company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
-        result = await db(request).prepare(sql).bind(company_id, limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [company_id], limit, cursor)
     except Exception as e:
         return failed(request, "list_facts", e)
     if not company:
@@ -1642,7 +1644,7 @@ NEED_SERVICE = (
 
 @app.get("/api/v1/today", response_model=contract.Today)
 @action(READ)
-async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONResponse:
+async def today(request: Request, limit: int = Query(50, ge=1, le=200), cursor: Cursor = 0) -> JSONResponse:
     database = db(request)
     sql = "SELECT key, value FROM setting WHERE key IN ('digest.time_zone', 'renewal.default_notice_days')"
     try:
@@ -1655,45 +1657,41 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200)) -> JSONR
     # The answer says which zone was used: an unknown name falls back to UTC.
     date, zone = local_date(settings.get("digest.time_zone"))
 
-    statements = [
-        database.prepare(TODAY_TASKS.format("<")).bind(date, limit),
-        database.prepare(TODAY_TASKS.format("=")).bind(date, limit),
+    # Each list with the values it binds. limit and cursor cut every list alike; a screen that pages one list reads that one.
+    queries: dict[str, tuple[str, list[Any]]] = {
+        "tasks_overdue": (TODAY_TASKS.format("<"), [date]),
+        "tasks_due": (TODAY_TASKS.format("="), [date]),
         # Leads waiting for a first score, newest first.
-        database.prepare(TODAY_UNSCORED).bind(limit),
+        "leads_unscored": (TODAY_UNSCORED, []),
         # Reach out before Maybe, then the highest scores.
-        database.prepare(
+        "top_leads": (
             TODAY_LEADS.format(
                 "recommendation IN ('REACH_OUT', 'MAYBE') ORDER BY recommendation = 'REACH_OUT' DESC,"
                 " COALESCE(fit_score, 0) + COALESCE(need_score, 0) DESC, id"
-            ).replace("SELECT *", f"SELECT *, {NEED_SERVICE}", 1)
-        ).bind(limit),
+            ).replace("SELECT *", f"SELECT *, {NEED_SERVICE}", 1),
+            [],
+        ),
         # Open deals with nothing planned, the longest untouched first.
-        database.prepare(
+        "deals_without_task": (
             "SELECT d.*, c.name AS company_name FROM deal d JOIN company c ON c.id = d.company_id"
             " WHERE d.stage NOT IN ('WON', 'LOST') AND NOT EXISTS"
-            " (SELECT 1 FROM task t WHERE t.deal_id = d.id AND t.status = 'OPEN') ORDER BY d.updated_at, d.id LIMIT ?"
-        ).bind(limit),
-        database.prepare(TODAY_RENEWING).bind(notice_days, notice_days, date, limit),
+            " (SELECT 1 FROM task t WHERE t.deal_id = d.id AND t.status = 'OPEN') ORDER BY d.updated_at, d.id",
+            [],
+        ),
+        "agreements_renewing": (TODAY_RENEWING, [notice_days, notice_days, date]),
         # The dossier is left out: it can be long.
-        database.prepare(
+        "runs_in_progress": (
             "SELECT r.id, r.company_id, c.name AS company_name, r.kind, r.ai_model_id, r.status, r.created_at,"
             " r.started_at FROM ai_run r JOIN company c ON c.id = r.company_id"
-            " WHERE r.status IN ('QUEUED', 'RUNNING') ORDER BY r.created_at, r.id LIMIT ?"
-        ).bind(limit),
-    ]
-    names = (
-        "tasks_overdue",
-        "tasks_due",
-        "leads_unscored",
-        "top_leads",
-        "deals_without_task",
-        "agreements_renewing",
-        "runs_in_progress",
-    )
+            " WHERE r.status IN ('QUEUED', 'RUNNING') ORDER BY r.created_at, r.id",
+            [],
+        ),
+    }
     try:
-        results = await database.batch(statements)
-        lists = {name: result["results"] for name, result in zip(names, results, strict=True)}
+        results = await read_lists(database, [(sql, params, limit) for sql, params in queries.values()], cursor)
+        lists: dict[str, Any] = {name: result["results"] for name, result in zip(queries, results, strict=True)}
         lists["top_leads"] = [nested(row, "need_service") for row in lists["top_leads"]]
+        lists["totals"] = {name: result["total"] for name, result in zip(queries, results, strict=True)}
     except Exception as e:
         return failed(request, "load_today", e)
     return JSONResponse({"date": date, "time_zone": zone, **lists})
@@ -1751,9 +1749,9 @@ async def list_deals(
         if value is not None:
             where.append(condition)
             params.append(value)
-    sql = f"{DEAL_SELECT} WHERE {' AND '.join(where)} ORDER BY d.created_at DESC, d.id LIMIT ? OFFSET ?"
+    sql = f"{DEAL_SELECT} WHERE {' AND '.join(where)} ORDER BY d.created_at DESC, d.id"
     try:
-        result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [*params], limit, cursor)
     except Exception as e:
         return failed(request, "list_deals", e)
     result["results"] = [with_services(row) for row in result["results"]]
@@ -1990,9 +1988,9 @@ async def list_agreements(
             params += [local_date(zone["value"] if zone else None)[0], f"+{renewing_within_days} days"]
         sql = (
             f"{AGREEMENT_SELECT} WHERE {' AND '.join(where)}"
-            " ORDER BY a.end_date IS NULL, a.end_date, a.created_at DESC, a.id LIMIT ? OFFSET ?"
+            " ORDER BY a.end_date IS NULL, a.end_date, a.created_at DESC, a.id"
         )
-        result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [*params], limit, cursor)
     except Exception as e:
         return failed(request, "list_agreements", e)
     result["results"] = [with_services(row) for row in result["results"]]

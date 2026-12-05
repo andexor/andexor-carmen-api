@@ -274,6 +274,15 @@ class Handlers(Harness):
         self.assertGreaterEqual(status, 500)
         self.assertNotIn("items", body)
 
+    def test_every_cut_list_says_how_many_rows_it_has_in_all(self):
+        self.put("INSERT INTO import_batch (id, source) VALUES ('i1', 'CSV'), ('i2', 'CSV'), ('i3', 'CSV')")
+        for cursor, shown in ((0, 2), (2, 1), (4, 0)):
+            body = self.call(csv_import.list_imports, limit=2, cursor=cursor)[1]
+            self.assertEqual((len(body["items"]), body["total"]), (shown, 3))
+        self.put("UPDATE company SET recommendation = 'MAYBE'")
+        today = self.call(api.today, limit=1, cursor=1)[1]
+        self.assertEqual((len(today["top_leads"]), today["totals"]["top_leads"], today["totals"]["runs_in_progress"]), (1, 2, 0))
+
     def test_a_company_search_names_the_contacts_that_matched(self):
         self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('p1', 'c1', 'Zoe Ray', 'zoe@one.example'), ('p2', 'c1', 'Abe Ray', NULL), ('p3', 'c1', 'Other', NULL)")
 
@@ -322,7 +331,7 @@ class Handlers(Harness):
         self.put("UPDATE company SET recommendation = 'MAYBE' WHERE id IN ('c1', 'c2')")
         self.put("INSERT INTO service (id, name, category, offered) VALUES ('x-low', 'Low', 'TECHNICAL', 1), ('x-high', 'High', 'TECHNICAL', 1), ('x-off', 'Off', 'TECHNICAL', 0)")
         self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-low', 20), ('c1', 'x-high', 80), ('c1', 'x-off', 99)")
-        status, answer = self.call(api.today, limit=50)
+        status, answer = self.call(api.today, limit=50, cursor=0)
         self.assertEqual(status, 200)
         found = {lead["id"]: lead["need_service"] for lead in answer["top_leads"]}
         self.assertEqual(found, {"c1": {"service_id": "x-high", "name": "High", "need_score": 80}, "c2": None})
@@ -973,7 +982,7 @@ class Handlers(Harness):
 
         message("alert", "RENEWAL_ALERT", "FAILED", 30)
         message("digest-failed", "DAILY_DIGEST", "FAILED", 24)
-        named = lambda: [row[1] for row in self.database.link.execute(scheduler.UNSENT, (50,))]  # noqa: E731
+        named = lambda: [row[1] for row in self.database.link.execute(scheduler.UNSENT)]  # noqa: E731
         self.assertEqual(named(), ["alert", "digest-failed"])
         message("digest-sent", "DAILY_DIGEST", "SENT", 2)
         self.assertEqual(named(), [])
@@ -1430,7 +1439,7 @@ class Patterns(Harness):
 
     def test_every_unsent_message_is_named_in_the_digest(self):
         lists = {"unsent": [{"kind": "RENEWAL_ALERT", "subject": f"S{number}", "status": "FAILED", "created_at": "x"} for number in range(60)]}
-        text = notify.digest_sections(lists, scheduler.DIGEST_ROWS, {"unsent": scheduler.UNSENT_ROWS})
+        text = notify.digest_sections(lists)
         self.assertIn("S59", text)
 
 

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -47,6 +48,16 @@ class Guards(unittest.TestCase):
         for route in api.app.routes:
             if isinstance(route, APIRoute) and "GET" in (route.methods or set()):
                 self.assertIn(getattr(route.endpoint, "action", None), ("READ", "PUBLIC"), route.path)
+
+    def test_a_list_is_cut_in_one_place_which_counts_it(self):
+        # A page with no total reads as "there is more, find out yourself" (specs/096-list-totals/spec.md).
+        for name, text in SOURCES.items():
+            if name != "core.py":
+                self.assertNotIn("OFFSET ?", text, name)
+        for route in api.app.routes:
+            if isinstance(route, APIRoute) and any(field.name == "cursor" for field in route.dependant.query_params):
+                model: Any = route.response_model
+                self.assertTrue({"total", "totals", "row_count"} & set(model.model_fields), route.path)
 
     def test_no_text_from_a_caller_is_a_like_pattern(self):
         # D1 refuses a LIKE pattern over 50 bytes, and local SQLite does not.

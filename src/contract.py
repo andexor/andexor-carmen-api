@@ -37,10 +37,12 @@ def takes(model: type[BaseModel]) -> Callable[[Endpoint], Endpoint]:
 
 
 class Page(Row, Generic[T]):
-    """One page of a list. next_cursor is passed as cursor to read the next page, and is null on the last one."""
+    """One page of a list. next_cursor is passed as cursor to read the next page, and is null on the last one.
+    total is how many rows the whole list holds."""
 
     items: list[T]
     next_cursor: str | None
+    total: int
 
 
 class Items(Row, Generic[T]):
@@ -359,7 +361,20 @@ class TodayLead(models.Company):
     need_service: NeedService | None
 
 
+class TodayTotals(Row):
+    """How many rows each list of Today holds in all."""
+
+    tasks_overdue: int
+    tasks_due: int
+    leads_unscored: int
+    top_leads: int
+    deals_without_task: int
+    agreements_renewing: int
+    runs_in_progress: int
+
+
 class Today(Row):
+    totals: TodayTotals
     date: str
     time_zone: str
     tasks_overdue: list[TaskOfCompany]

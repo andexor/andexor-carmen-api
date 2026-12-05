@@ -19,16 +19,11 @@ DAYS = "MON,TUE,WED,THU,FRI"
 
 
 class DigestWindow(unittest.TestCase):
-    def test_a_list_that_was_cut_says_so(self):
-        tasks = [{"title": f"Task {number}", "due_date": "2026-11-30", "company": "Acme"} for number in range(3)]
+    def test_a_list_that_was_cut_says_how_many_it_holds(self):
+        tasks = [{"title": f"Task {number}", "due_date": "2026-11-30", "company": "Acme"} for number in range(2)]
         name = notify.SECTIONS[0][0]
-        whole = notify.digest_sections({name: tasks}, 3)
-        cut = notify.digest_sections({name: tasks}, 2)
-        self.assertIn("(3)", whole)
-        self.assertNotIn("and more", whole)
-        self.assertIn("(more than 2)", cut)
-        self.assertTrue(cut.endswith("- and more"))
-        self.assertEqual(cut.count("\n- "), 3)  # two rows and the last line
+        self.assertIn("(1-2 of 2)", notify.digest_sections({name: tasks}))
+        self.assertIn("(1-2 of 132)", notify.digest_sections({name: tasks}, {name: 132}))
 
     def test_the_digest_is_due_at_its_hour_and_later_in_the_local_day(self):
         # 2026-11-24 is in standard time: New York is five hours behind UTC.
@@ -68,31 +63,27 @@ class DigestWindow(unittest.TestCase):
 
 
 class Messages(unittest.TestCase):
-    def test_a_digest_with_nothing_to_report_says_so(self):
-        subject, body = notify.render("digest", date="2026-11-24", sections=notify.digest_sections({}) or notify.NOTHING)
+    def test_a_digest_shows_every_section_also_when_all_are_empty(self):
+        subject, body = notify.render("digest", date="2026-11-24", sections=notify.digest_sections({}))
         self.assertEqual(subject, "Carmen digest for 2026-11-24")
-        self.assertEqual(body, "Nothing to report\n")
-
-    def test_the_lists_are_empty_text_when_every_list_is_empty(self):
-        self.assertEqual(notify.digest_sections({}), "")
-        self.assertEqual(notify.digest_sections({"tasks_due": [], "leads_unscored": []}), "")
+        for _, heading in notify.SECTIONS:
+            self.assertIn(f"{heading} (0 of 0)\n- None", body)
 
     def test_a_digest_names_a_message_that_may_not_have_been_sent(self):
         rows = [{"kind": "RENEWAL_ALERT", "subject": "Renewal: Site build ends 2026-12-15", "created_at": "2026-11-28T09:00:00Z"}]
-        self.assertEqual(
+        self.assertIn(
+            "Messages that may not have been sent (1-1 of 1)\n- Renewal: Site build ends 2026-12-15, recorded 2026-11-28T09:00:00Z",
             notify.digest_sections({"unsent": rows}),
-            "Messages that may not have been sent (1)\n- Renewal: Site build ends 2026-12-15, recorded 2026-11-28T09:00:00Z",
         )
 
     def test_a_digest_says_that_automatic_rescoring_is_off_while_a_rescoring_waits(self):
-        text = notify.digest_sections({"rescoring_off": [{"requested": "2026-11-28T14:02:00Z 1a2b3c4d"}]})
-        self.assertEqual(
-            text,
-            "Scores waiting for a rescoring (1)\n"
+        self.assertIn(
+            "Scores waiting for a rescoring (1-1 of 1)\n"
             "- Automatic rescoring is switched off (the setting rescore.auto). Requested: 2026-11-28T14:02:00Z 1a2b3c4d",
+            notify.digest_sections({"rescoring_off": [{"requested": "2026-11-28T14:02:00Z 1a2b3c4d"}]}),
         )
 
-    def test_a_digest_shows_only_the_lists_that_hold_something(self):
+    def test_a_digest_lists_what_each_section_holds(self):
         text = notify.digest_sections(
             {
                 "tasks_overdue": [{"title": "Call back", "company_name": "Acme", "due_date": "2026-11-20"}],
@@ -100,12 +91,13 @@ class Messages(unittest.TestCase):
                 "leads_unscored": [{"name": None, "domain": "new.example"}],
             }
         )
-        self.assertEqual(
-            text,
-            "Tasks overdue (1)\n- Call back (Acme), due 2026-11-20\n\n"
-            "Agreements in their renewal window (1)\n- MSA (Acme), ends 2026-12-01\n\n"
-            "Leads waiting for a score (1)\n- new.example",
-        )
+        for part in (
+            "Tasks due today (0 of 0)\n- None",
+            "Tasks overdue (1-1 of 1)\n- Call back (Acme), due 2026-11-20",
+            "Agreements in their renewal window (1-1 of 1)\n- MSA (Acme), ends 2026-12-01",
+            "Leads waiting for a score (1-1 of 1)\n- new.example",
+        ):
+            self.assertIn(part, text)
 
     def test_proposals_show_the_score_and_the_answers_and_facts_behind_it(self):
         items = [

@@ -526,6 +526,11 @@ expect 200 '"title":"Smoke overdue"' "${BASE}/today"
 for name in tasks_overdue tasks_due leads_unscored top_leads deals_without_task agreements_renewing runs_in_progress; do
     jq -e --arg name "${name}" '.[$name] | type == "array"' "${BODY}" > /dev/null || { echo "FAILED: /today has no list ${name}"; exit 1; }
 done
+jq -e '.totals.tasks_overdue >= 1' "${BODY}" > /dev/null || { echo "FAILED: /today does not count its lists"; exit 1; }
+expect 200 '"total":' "${BASE}/companies?limit=1"
+jq -e '.total >= 1 and (.items | length) == 1' "${BODY}" > /dev/null || { echo "FAILED: a page does not count its list"; exit 1; }
+expect 200 '"totals":' "${BASE}/today?limit=1&cursor=1"
+expect 200 '"top_leads":' "${BASE}/today"
 jq -e 'all(.top_leads[]; has("need_service"))' "${BODY}" > /dev/null || { echo "FAILED: a top lead of /today has no need_service"; exit 1; }
 # The date is in the configured time zone, which proves the tzdata package works inside the Worker.
 ZONE=$(jq -r '.time_zone' "${BODY}")

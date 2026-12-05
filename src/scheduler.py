@@ -19,6 +19,9 @@ import models
 import notify
 from contract import Page
 from core import (
+    ListQuery,
+    read_lists,
+    read_page,
     Cursor,
     NOTICE_DATE,
     NOW,
@@ -78,7 +81,7 @@ UNSENT_ROWS = 500
 UNSENT = (
     "SELECT kind, subject, status, created_at FROM notification WHERE status IN ('QUEUED', 'FAILED')"
     f" AND created_at <= strftime({STAMP}, 'now', '-1 hour') AND created_at > coalesce((SELECT strftime({STAMP}, max(created_at), '-1 hour')"
-    " FROM notification WHERE kind = 'DAILY_DIGEST' AND status IN ('SENT', 'STUBBED')), '') ORDER BY created_at, id LIMIT ?"
+    " FROM notification WHERE kind = 'DAILY_DIGEST' AND status IN ('SENT', 'STUBBED')), '') ORDER BY created_at, id"
 )
 
 
@@ -212,22 +215,19 @@ async def daily_digest(
         sql = "SELECT 1 AS found FROM notification WHERE kind = 'DAILY_DIGEST' AND created_at >= ?"
         if await database.prepare(sql).bind(began).first():
             return "ALREADY_MADE"
-    names = ("tasks_due", "tasks_overdue", "agreements_renewing", "leads_unscored", "unsent")
-    results = await database.batch(
-        [
-            database.prepare(TODAY_TASKS.format("=")).bind(date, DIGEST_ROWS + 1),
-            database.prepare(TODAY_TASKS.format("<")).bind(date, DIGEST_ROWS + 1),
-            database.prepare(TODAY_RENEWING).bind(notice_days, notice_days, date, DIGEST_ROWS + 1),
-            database.prepare(TODAY_UNSCORED).bind(DIGEST_ROWS + 1),
-            database.prepare(UNSENT).bind(UNSENT_ROWS + 1),
-        ]
-    )
-    # A day with nothing to report still gets its digest, which says so (specs/023-weekday-digest/spec.md).
-    lists: dict[str, list[Row]] = {name: result["results"] for name, result in zip(names, results, strict=True)}
+    queries: dict[str, ListQuery] = {
+        "tasks_due": (TODAY_TASKS.format("="), [date], DIGEST_ROWS),
+        "tasks_overdue": (TODAY_TASKS.format("<"), [date], DIGEST_ROWS),
+        "agreements_renewing": (TODAY_RENEWING, [notice_days, notice_days, date], DIGEST_ROWS),
+        "leads_unscored": (TODAY_UNSCORED, [], DIGEST_ROWS),
+        "unsent": (UNSENT, [], UNSENT_ROWS),
+    }
+    found = dict(zip(queries, await read_lists(database, list(queries.values())), strict=True))
+    # Every section is in every digest, also an empty one, each with its count (specs/096-list-totals/spec.md).
+    lists: dict[str, list[Row]] = {name: result["results"] for name, result in found.items()}
     if settings.get(RESCORE_AUTO) == "OFF" and settings.get(RESCORE):
         lists["rescoring_off"] = [{"requested": settings[RESCORE]}]  # so the switch is not left OFF unnoticed
-    sections = notify.digest_sections(lists, DIGEST_ROWS, {"unsent": UNSENT_ROWS})  # one row more was read, to know whether a list was cut
-    sections = sections or notify.NOTHING
+    sections = notify.digest_sections(lists, {name: result["total"] for name, result in found.items()})
     subject, body = notify.render("digest", date=date, sections=sections)
     # Another run at the same moment may have made today's digest since the check above.
     stored = await notification(env, provider, "DAILY_DIGEST", recipient, subject, body, since=None if now else began)
@@ -358,9 +358,9 @@ async def list_notifications(
         if value is not None:
             where.append(condition)
             params.append(value)
-    sql = f"SELECT * FROM notification WHERE {' AND '.join(where)} ORDER BY created_at DESC, id LIMIT ? OFFSET ?"
+    sql = f"SELECT * FROM notification WHERE {' AND '.join(where)} ORDER BY created_at DESC, id"
     try:
-        result = await db(request).prepare(sql).bind(*params, limit + 1, cursor).all()
+        result = await read_page(db(request), sql, [*params], limit, cursor)
     except Exception as e:
         return failed(request, "list_notifications", e)
     return page(result, limit, cursor)
