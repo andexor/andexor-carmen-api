@@ -130,6 +130,15 @@ Rationale: each of these was found by an audit after the code was written, sever
 guardrail that is designed in costs one sentence in a specification; one that is found later costs
 a fix for every place that lacks it.
 
+### XII. Data Is Stored in the United States
+Every store of data MUST be created in the `us` jurisdiction: an R2 bucket, a D1 database, and any
+kind of store added later that offers one. A location hint is not enough, because it is a best
+effort and names no country. A jurisdiction is set when a store is created and cannot be changed, so
+a store outside it is created again, never kept. A bucket binding MUST name the jurisdiction, and a
+unit test fails for one that does not. `tools/migrate.py` MUST refuse a database outside the
+jurisdiction, so no schema and no data reach it. The scripts that create a store create it there.
+Rationale: where data is held is decided once, by Ed, and not left to where a request came from.
+
 ## File Conventions
 
 - Every source, script, and configuration file that allows comments MUST begin with the SPDX
@@ -169,7 +178,11 @@ removing or redefining a principle, MINOR for adding a principle or materially e
 PATCH for wording fixes. Reviewers MUST check each pull request against these principles, and any
 deviation MUST be justified in the pull request.
 
-**Version**: 4.0.0 | **Ratified**: 2026-11-15 | **Last Amended**: 2026-12-01
+**Version**: 4.1.0 | **Ratified**: 2026-11-15 | **Last Amended**: 2026-12-07
+
+Amendment 4.1.0 (2026-12-07) adds principle XII. Reason, decided by Ed: all data is stored in the
+United States. The buckets and the databases were created with a location hint only, which names no
+country; before launch they were deleted and created again, empty, in the `us` jurisdiction (issue #245).
 
 Amendment 4.0.0 (2026-12-01) redefines principle VII, which was "AI Proposes, a Person Decides".
 Reason, decided by Ed: to work with speed at scale, with no approval step, and to adapt and refine

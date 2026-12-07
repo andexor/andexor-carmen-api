@@ -9,7 +9,7 @@
 #   1. The preview D1 database named in env.preview of wrangler.jsonc, if it is missing.
 #   2. Its id, written into env.preview of wrangler.jsonc.
 #   3. Every pending migration in db/carmen, applied to it.
-#   4. The preview R2 bucket for documents named in env.preview, if it is missing.
+#   4. The preview R2 buckets named in env.preview (documents, logos), each if it is missing.
 #   5. The preview queue for AI runs named in env.preview, if it is missing.
 #
 # The preview Worker and its route (carmen-preview.andexor.net/api/*) are created by the deploy
@@ -62,13 +62,21 @@ if [[ -z "${PREVIEW_DB_NAME}" ]]; then
     exit 1
 fi
 
+# All data is stored in the United States (constitution, principle XII). A jurisdiction is set when a
+# store is created and cannot be changed afterward.
+JURISDICTION=us
+
 # 1. Find or create the preview database.
-DB_ID=$(cf d1 list --name "${PREVIEW_DB_NAME}" 2> /dev/null \
-    | jq -r --arg n "${PREVIEW_DB_NAME}" '[.[] | select(.name == $n)][0].uuid // empty')
+DB_FOUND=$(cf d1 list --name "${PREVIEW_DB_NAME}" 2> /dev/null \
+    | jq -c --arg n "${PREVIEW_DB_NAME}" '[.[] | select(.name == $n)][0] // empty')
+DB_ID=$(jq -r '.uuid // empty' <<< "${DB_FOUND:-{\}}")
 
 if [[ -z "${DB_ID}" ]]; then
-    echo "Creating D1 database ${PREVIEW_DB_NAME}"
-    DB_ID=$(cf d1 create --name "${PREVIEW_DB_NAME}" 2> /dev/null | jq -r '.uuid')
+    echo "Creating D1 database ${PREVIEW_DB_NAME} in the jurisdiction ${JURISDICTION}"
+    DB_ID=$(cf d1 create --name "${PREVIEW_DB_NAME}" --jurisdiction "${JURISDICTION}" 2> /dev/null | jq -r '.uuid')
+elif [[ "$(jq -r '.jurisdiction // empty' <<< "${DB_FOUND}")" != "${JURISDICTION}" ]]; then
+    echo "error: the database ${PREVIEW_DB_NAME} exists outside the jurisdiction ${JURISDICTION}; delete it with preview-delete.sh first" >&2
+    exit 1
 else
     echo "D1 database ${PREVIEW_DB_NAME} already exists"
 fi
@@ -84,22 +92,26 @@ if [[ "${DB_ID}" == "${PROD_DB_ID}" ]]; then
     exit 1
 fi
 
-# The preview bucket for documents. A preview must never share a bucket with production.
-PREVIEW_BUCKET=$(jq -r '.env.preview.r2_buckets[0].bucket_name // empty' "${WRANGLER_FILE}")
-PROD_BUCKET=$(jq -r '.r2_buckets[0].bucket_name // empty' "${WRANGLER_FILE}")
-if [[ -n "${PREVIEW_BUCKET}" ]]; then
-    if [[ "${PREVIEW_BUCKET}" == "${PROD_BUCKET}" ]]; then
-        echo "error: the preview bucket name matches the production bucket name" >&2
+# The preview buckets (documents, logos). A preview must never share a bucket with production.
+PROD_BUCKETS=$(jq -r '.r2_buckets[]?.bucket_name' "${WRANGLER_FILE}")
+for PREVIEW_BUCKET in $(jq -r '.env.preview.r2_buckets[]?.bucket_name' "${WRANGLER_FILE}"); do
+    if grep -qxF "${PREVIEW_BUCKET}" <<< "${PROD_BUCKETS}"; then
+        echo "error: the preview bucket ${PREVIEW_BUCKET} is also a production bucket" >&2
         exit 1
     fi
-    if cf r2 buckets list 2> /dev/null | sed -n '/^{/,$p' \
+    # The binding must name the jurisdiction too, or the Worker looks for the bucket outside it.
+    if [[ "$(jq -r --arg n "${PREVIEW_BUCKET}" '.env.preview.r2_buckets[] | select(.bucket_name == $n) | .jurisdiction // empty' "${WRANGLER_FILE}")" != "${JURISDICTION}" ]]; then
+        echo "error: the binding of ${PREVIEW_BUCKET} in ${WRANGLER_FILE} does not name the jurisdiction ${JURISDICTION}" >&2
+        exit 1
+    fi
+    if cf r2 buckets list --cf-r2-jurisdiction "${JURISDICTION}" 2> /dev/null | sed -n '/^{/,$p' \
         | jq -e --arg n "${PREVIEW_BUCKET}" '.buckets[] | select(.name == $n)' > /dev/null; then
         echo "R2 bucket ${PREVIEW_BUCKET} already exists"
     else
-        echo "Creating R2 bucket ${PREVIEW_BUCKET}"
-        cf r2 buckets create --name "${PREVIEW_BUCKET}" --location-hint enam > /dev/null
+        echo "Creating R2 bucket ${PREVIEW_BUCKET} in the jurisdiction ${JURISDICTION}"
+        cf r2 buckets create --name "${PREVIEW_BUCKET}" --cf-r2-jurisdiction "${JURISDICTION}" > /dev/null
     fi
-fi
+done
 
 # The preview queue for AI runs. A preview must never share a queue with production.
 PREVIEW_QUEUE=$(jq -r '.env.preview.queues.producers[0].queue // empty' "${WRANGLER_FILE}")
