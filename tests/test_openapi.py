@@ -150,7 +150,7 @@ class Specification(unittest.TestCase):
                         self.assertNotIn("content", answer, where)
                         continue
                     content = answer.get("content", {})
-                    schema = content.get("application/json", {}).get("schema") or content.get("application/octet-stream", {}).get("schema")
+                    schema = content.get("application/json", {}).get("schema") or content.get("application/octet-stream", {}).get("schema") or content.get("image/*", {}).get("schema")
                     self.assertTrue(schema, f"{where} answers {status} with nothing described")
                     self.assertTrue("$ref" in json.dumps(schema) or schema.get("format") == "binary", f"{where} answers {status} with no model")
                 body = operation.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")

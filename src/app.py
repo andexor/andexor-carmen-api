@@ -45,6 +45,7 @@ import ai
 import contract
 import models
 import csv_import
+import logos
 import preferences  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import reports  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import scheduler
@@ -446,6 +447,7 @@ async def delete_company(request: Request, company_id: str) -> Response:
         await db(request).batch([db(request).prepare("DELETE FROM company WHERE id = ?").bind(company_id)])
     except Exception as e:
         return failed_delete(request, "delete_company", e)
+    await logos.remove(request.scope["env"], [row["logo_key"]])  # the row first, then the object; never raises
     return Response(status_code=204)
 
 

@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 import contract
 import imports
+import logos
 import models
 from contract import Page, takes
 from core import Cursor, NOW, page, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_hosts, read_page
@@ -381,6 +382,7 @@ async def undo_import(request: Request, import_id: str) -> JSONResponse:
             ]
         )
         gone = {row["id"] for row in outcome[0]["results"]}
+        await logos.remove(request.scope["env"], [row["logo_key"] for row in rows if row["id"] in gone])  # never raises
         kept = outcome[1]["results"][0]["n"]
         for row in rows:
             if row["id"] not in gone:

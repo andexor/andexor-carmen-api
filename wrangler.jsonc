@@ -78,6 +78,11 @@
                     "binding": "DOCS",
                     "bucket_name": "andexor-carmen-api-prev",
                     "jurisdiction": "us"
+                },
+                {
+                    "binding": "LOGOS",
+                    "bucket_name": "andexor-carmen-api-logos-prev",
+                    "jurisdiction": "us"
                 }
             ],
             "queues": {
@@ -139,6 +144,11 @@
         {
             "binding": "DOCS",
             "bucket_name": "andexor-carmen-api-prod",
+            "jurisdiction": "us"
+        },
+        {
+            "binding": "LOGOS",
+            "bucket_name": "andexor-carmen-api-logos-prod",
             "jurisdiction": "us"
         }
     ],

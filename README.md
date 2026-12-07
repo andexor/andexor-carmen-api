@@ -35,6 +35,7 @@ src/csv_import.py    CSV imports
 src/preferences.py   how each person likes to see each view
 src/reports.py       reports on the models, with no company named
 src/uptime.py        the uptime checker
+src/logos.py         a company's logo: the icon of its website
 src/proposals.py     service proposals
 src/scheduler.py     the hourly scheduler and the digest
 src/records.py       what a caller may write to each kind of record, the date rule, and the domain rule
@@ -73,6 +74,7 @@ plantuml.sh          draws the diagrams in doc/uml as images (install-plantuml.s
 | Swagger UI, signed in | `https://carmen.andexor.net/api/docs` | `https://carmen-preview.andexor.net/api/docs` |
 | D1 database, in the `us` jurisdiction | `andexor-carmen-api-prod` | `andexor-carmen-api-prev` |
 | R2 bucket for documents and import files (`DOCS`), in the `us` jurisdiction | `andexor-carmen-api-prod` | `andexor-carmen-api-prev` |
+| R2 bucket for company logos (`LOGOS`), in the `us` jurisdiction | `andexor-carmen-api-logos-prod` | `andexor-carmen-api-logos-prev` |
 | Queue for AI runs and CSV imports (`RUNS`) | `andexor-carmen-api-runs-prod` | `andexor-carmen-api-runs-prev` |
 
 Nothing is served from `workers.dev`.
@@ -84,13 +86,13 @@ Nothing is served from `workers.dev`.
 | `setup.sh` | Installs the dependencies and writes the license and vulnerability reports |
 | `test-unit.sh` | The schema checks, the strict type check (Pyright, as Pylance uses), then the unit tests, among them generated requests to every operation but DELETE (Schemathesis) and property tests of the pure code (Hypothesis): roles, token claims, record rules, the scoring engine, allowed origins, every route declares an action |
 | `run.sh` | Local run at `http://localhost:8787`, with a local database built from the migrations. Acts as the user named by `DEV_USER_EMAIL` in `.dev.vars` |
-| `preview-create.sh` | Finds or creates the preview database, bucket, and queue, and applies the migrations. Safe to run again |
+| `preview-create.sh` | Finds or creates the preview database, buckets, and queue, and applies the migrations. Safe to run again |
 | `tools/node.sh` | Installs `wrangler`, `cf`, and `pyright` at the exact versions of `package-lock.json`. The test, deploy, and local run scripts run it |
 | `tools/vendor.sh` | Makes the deploy's lock file from `uv.lock`, vendors the packages, and fails when a deployed version is not the tested one. Every deploy runs it |
 | `deploy-prev.sh` | Runs `test-unit.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
 | `test-digest.sh` | Runs the scheduler on the preview now and sends today's digest at once, without waiting for its hour. The preview sends email by itself, as production does. Not part of the pipeline |
 | `test-ai.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or a scoring-only model such as Jev with `--research`). `run` costs money. Not part of the pipeline |
-| `preview-delete.sh` | Deletes the preview Worker, the preview database, and the preview bucket if it is empty. Never touches production |
+| `preview-delete.sh` | Deletes the preview Worker, the preview database, and each preview bucket that is empty. Never touches production |
 | `test-email.sh` | Sends one real test message straight through Cloudflare Email Sending, without Carmen. Needs the `EMAIL_TEST_*` values in `.env` |
 | `test-carmen.sh` | Prints the HTTP status that production answers to the Access service token in `.env`, which is allowed on the preview only |
 | `test-carmen-preview.sh` | Prints the HTTP status that the preview answers to the same token |

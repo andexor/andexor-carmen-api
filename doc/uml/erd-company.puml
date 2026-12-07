@@ -63,6 +63,9 @@ entity company {
   * updated_at : TEXT
     archived_at : TEXT
     score_token : TEXT
+    logo_website : TEXT
+    logo_at : TEXT
+    logo_key : TEXT
 }
 
 entity company_service {
