@@ -33,6 +33,17 @@ MAX_HTML = 1_000_000  # characters of one page that are parsed
 MAX_BYTES = 5_000_000  # a page that says it is longer is not read: its whole body would be held in memory
 FETCH_MS = 10_000
 FETCH_HEADERS = {"user-agent": "Mozilla/5.0 (compatible; research-fetcher/1.0)", "accept": "text/html"}
+FETCHES_AT_ONCE = 6  # Cloudflare Workers: simultaneous open connections
+MAX_ICONS = 3  # addresses tried for one site's icon
+# What an image starts with. The type of an icon is read from its own bytes, never from what a site says.
+# shortcut: an SVG icon is not taken, because an SVG can hold a script; add it only with a sanitizer.
+IMAGE_STARTS = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"\x00\x00\x01\x00", "image/x-icon"),
+)
 
 
 class _Page(HTMLParser):
@@ -266,3 +277,92 @@ async def read_site(website: object, max_pages: int, fetch: Any = fetch_page) ->
         else:
             skipped.append(_skipped(got[0], "no text could be read from the page"))
     return pages, skipped
+
+
+# ---- A site's icon (specs/102-company-logo/spec.md) ----------------------------------------------
+
+
+class _Icons(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "link":
+            given = dict(attrs)
+            rel, href = (given.get("rel") or "").lower(), (given.get("href") or "").strip()
+            if href and "icon" in rel:
+                self.found.append((rel, href))
+
+
+def image_type(data: bytes) -> str | None:
+    """The content type of an image, told from how it starts, or None when it is not one that is stored."""
+    for start, kind in IMAGE_STARTS:
+        if data.startswith(start):
+            return kind
+    return "image/webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
+
+
+def icon_links(base: str, html: str) -> list[str]:
+    """The addresses where a site's icon may be, at most MAX_ICONS, the best first: the touch icon
+    (the largest), the page's other icons, and last /favicon.ico. Only public web addresses."""
+    page = _Icons()
+    try:
+        page.feed(html[:MAX_HTML])
+        page.close()
+    except Exception as e:  # damaged HTML: keep what was read
+        logger.warning(json.dumps({"event": "carmen_page_damaged", "why": f"{type(e).__name__}: {e}"[:200]}))
+    named = sorted(page.found, key=lambda icon: "apple-touch-icon" not in icon[0])  # stable: the page's order is kept
+    links: list[str] = []
+    for href in [*(href for _, href in named), "/favicon.ico"]:
+        try:
+            url = urldefrag(urljoin(base, href)).url
+        except ValueError:  # a link that is not an address
+            continue
+        if site_url(url) == url and url not in links:
+            links.append(url)
+    return [*links[:-1][: MAX_ICONS - 1], *links[-1:]]  # /favicon.ico, the last, is always tried
+
+
+async def fetch_icon(url: str, max_bytes: int) -> tuple[bytes, str] | None:
+    """The image at an address and its type, or None when there is none that may be stored. Never raises."""
+    # Loaded by name: the module exists only inside a Worker.
+    workers: Any = importlib.import_module("workers")
+    why = ""
+    try:
+        response: Any = await workers.fetch(url, headers={**FETCH_HEADERS, "accept": "image/*"}, signal=js_module().AbortSignal.timeout(FETCH_MS))
+        length = str(response.headers.get("content-length") or "").strip()
+        if int(response.status) != 200:
+            why = f"status {int(response.status)}"
+        elif site_url(str(response.url or url)) is None:
+            why = "redirected to an address that is not allowed"
+        elif length.isascii() and length.isdigit() and int(length) > max_bytes:
+            why = f"content length {length[:20]}"
+        else:
+            # Read as a stream: an icon that states no length, or a false one, is never held whole.
+            data = bytearray()
+            async for piece in response.body:
+                data += piece.to_bytes()
+                if len(data) > max_bytes:
+                    break
+            kind = image_type(bytes(data))
+            if len(data) <= max_bytes and kind:
+                return bytes(data), kind
+            why = f"over {max_bytes} bytes" if len(data) > max_bytes else "not an image that is stored"
+    except Exception as e:
+        why = f"{type(e).__name__}: {str(e)[:200]}"
+    logger.info(json.dumps({"event": "carmen_icon_skipped", "url": url[:300], "why": why}))
+    return None
+
+
+async def find_icon(website: object, max_bytes: int, page: Any = fetch_page, icon: Any = fetch_icon) -> tuple[bytes, str] | None:
+    """The icon of a company's website and its type, or None. A site whose home page cannot be read
+    has no icon here: nothing more is asked of a site that does not answer. Never raises."""
+    start = site_url(website)
+    home = await page(start) if start else "no address"
+    if isinstance(home, str) or site_url(home[0]) is None:
+        return None
+    for url in icon_links(home[0], home[1]):
+        if found := await icon(url, max_bytes):
+            return found
+    return None

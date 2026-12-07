@@ -438,10 +438,15 @@ class Recomputed(Row):
     companies: int
 
 
+class Logo(Row):
+    logo_at: str | None  # when the stored icon was stored; none when the website has no icon that can be used
+
+
 class SchedulerRun(Row):
     completed: int
     expired: int
     uptime: int
+    logos: int  # companies whose website was looked at for an icon, with or without one found
     rescored: int  # 1 when the rescore job was put on the queue, else 0: the scheduler itself rescores nothing
     runs_stopped: int
     imports_stopped: int

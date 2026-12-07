@@ -608,6 +608,10 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _whole(text, 0), "a whole number of minutes"
     elif key == "renewal.default_notice_days":
         ok, wanted = _whole(text, 0, MOST_NOTICE_DAYS), f"a whole number of days, at most {MOST_NOTICE_DAYS}"
+    elif key == "logo.sites_per_run":
+        ok, wanted = _whole(text, 1, 50), "a whole number from 1 to 50"  # each site is up to four requests of one run of the scheduler
+    elif key == "logo.max_bytes":
+        ok, wanted = _whole(text, 1, 5_000_000), "a whole number of bytes from 1 to 5000000"
     elif key == "uptime.sites_per_run":
         ok, wanted = _whole(text, 1, 100), "a whole number from 1 to 100"  # each site is a request of one run of the scheduler
     elif key == "ai.research.max_searches":
