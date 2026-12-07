@@ -268,6 +268,7 @@ async def list_companies(
     source: str | None = None,
     recommendation: str | None = None,
     owner_id: str | None = None,
+    geographic_scale: Annotated[str | None, Query(description="Only companies with this code of the SRT domain GEOGRAPHIC_SCALE: LOCAL, REGIONAL, NATIONAL, INTERNATIONAL, or UNKNOWN.")] = None,
     archived: bool = Query(False, description="With true, the list holds only archived companies. Default false: only those that are not archived."),
     q: str | None = None,
     need_service_id: Annotated[str | None, Query(description="Only companies whose Need for this service is at or above the setting score.reach_out.min_need.")] = None,
@@ -277,7 +278,7 @@ async def list_companies(
 ) -> JSONResponse:
     where = ["archived_at IS NOT NULL" if archived else "archived_at IS NULL"]
     params: list[Any] = []
-    filters = {"stage": stage, "source": source, "recommendation": recommendation, "owner_id": owner_id}
+    filters = {"stage": stage, "source": source, "recommendation": recommendation, "owner_id": owner_id, "geographic_scale": geographic_scale}
     for column, value in filters.items():
         if value is not None:
             where.append(f"{column} = ?")
@@ -318,6 +319,8 @@ async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse
         return failed(request, "read_company", e)
     values["id"] = str(uuid.uuid4())
     values["domain"] = derive_domain(values.get("website"), await shared_hosts(db(request)))
+    if values.get("geographic_scale"):
+        values["geographic_scale_by_person"] = 1  # research never replaces it (specs/104-geographic-scale/spec.md)
 
     try:
         column = await unknown_code(db(request), values, COMPANY_CODES)
@@ -391,15 +394,26 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
     if column:
         return error(request, 400)
 
-    if not changed:
+    # A scale a person names is theirs from then on: research never replaces it (specs/104-geographic-scale/spec.md).
+    # That holds also for the value the company already has: naming UNKNOWN says "do not guess".
+    mark = {"geographic_scale_by_person": 1} if "geographic_scale" in values else {}
+    confirmed = bool(mark) and "geographic_scale" not in changed and not current["geographic_scale_by_person"]
+    if not changed and not confirmed:
         return JSONResponse(current)
 
     # Every edit is recorded: the Worker log first, then the timeline entry with the change, in one transaction.
     edits = {column: value for column, value in changed.items() if column != "stage"}
     statements = await audit(request, company_label(current), company_id, current, edits, guard=("company", company_id)) if edits else []
+    if confirmed:
+        # No value changes, so audit has nothing to say. The entry holds only while the scale is still the one read.
+        kept = f"The geographic scale of {company_label(current)} was confirmed as {current['geographic_scale']}. Research no longer changes it."
+        log_change(request, kept, company_id)
+        entry = {"id": str(uuid.uuid4()), "company_id": company_id, "kind": "SYSTEM", "body": kept, "created_by": request.state.identity["id"]}
+        statements += [edit_guard(db(request), "company", company_id, current, {"geographic_scale": None}), insert(db(request), "activity", entry)]
     # Only what changed is written (specs/063-audit3-edits/spec.md): a field the body repeats with the
     # value that was read must not undo a change another writer made since.
-    statements.append(update(db(request), "company", changed, company_id))
+    # The mark is no field of the entry, so it is added after audit read the change.
+    statements.append(update(db(request), "company", {**changed, **mark}, company_id))
     if "stage" in changed:
         # The stage has its own entry, so it has its own guard: the entry names the stage it replaced.
         statements.insert(0, edit_guard(db(request), "company", company_id, current, {"stage": changed["stage"]}))

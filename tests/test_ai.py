@@ -43,7 +43,7 @@ class StubAdapter(unittest.TestCase):
     def test_research_is_fixed_and_follows_the_company(self):
         with_site = ai.stub_research({"name": "Acme", "website": "https://acme.com"})
         self.assertIn("Acme", with_site["dossier"])
-        self.assertEqual([fact["key"] for fact in with_site["facts"]], ["has_website", "employee_count"])
+        self.assertEqual([fact["key"] for fact in with_site["facts"]], ["has_website", "employee_count", "geographic_scale"])
         self.assertEqual(with_site["facts"][0]["value"], "YES")
         self.assertEqual(ai.stub_research({"name": "Acme"})["facts"][0]["value"], "NO")
         self.assertEqual(ai.stub_research({"name": "Acme"}), ai.stub_research({"name": "Acme"}))

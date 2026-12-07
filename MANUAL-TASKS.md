@@ -97,9 +97,9 @@ Nothing to do. Decided on 2026-11-27: Andexor Grass Spider (AGS) will be a Worke
 
 Decided on 2026-11-30 (`specs/070-merge-main-repo/spec.md`): this repo now holds everything `andexor-carmen-main` held. That repo was not changed by the merge.
 
-- [ ] Archive `andexor-carmen-main` on GitHub (Settings, Danger Zone, Archive this repository), so it stays readable for its history and its pull requests and nobody commits to it by mistake. Do it after the pull request of this merge is merged and its pipeline has passed.
-- [ ] Remove the local clone of `andexor-carmen-main`, or keep it only for reading: no script here uses it any more.
-- [ ] When `andexor-carmen-ui` is started, copy `.specify/memory/constitution.md` from this repo into it, unchanged.
+- [X] Archive `andexor-carmen-main` on GitHub (Settings, Danger Zone, Archive this repository), so it stays readable for its history and its pull requests and nobody commits to it by mistake. Do it after the pull request of this merge is merged and its pipeline has passed.
+- [X] Remove the local clone of `andexor-carmen-main`, or keep it only for reading: no script here uses it any more.
+- [X] When `andexor-carmen-ui` is started, copy `.specify/memory/constitution.md` from this repo into it, unchanged.
 
 ## Launch Plan
 

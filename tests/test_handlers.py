@@ -1626,5 +1626,71 @@ class Logos(Harness):
         self.assertIsNone(asyncio.run(pages.find_icon("localhost", 9, page, icon)))
 
 
+class GeographicScale(Harness):
+    """specs/104-geographic-scale/spec.md: research sets the scale, and never one a person changed."""
+
+    def scale(self) -> tuple[Any, ...]:
+        return tuple(self.database.link.execute("SELECT geographic_scale, geographic_scale_by_person, updated_at = created_at FROM company WHERE id = 'c1'").fetchone())
+
+    def fact(self, value: str, observed: str, source: str = "AI") -> None:
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES (?, 'c1', 'geographic_scale', ?, ?, ?)", f"f{observed}{source}".lower(), value, source, observed)
+
+    def test_research_sets_the_scale_and_says_so_once(self):
+        self.assertEqual(self.scale(), ("UNKNOWN", 0, 1))
+        self.fact("regional", "2026-12-01T00:00:00Z")
+        self.assertEqual((self.scale(), self.entries()), (("REGIONAL", 0, 1), ["The geographic scale of this company has changed from UNKNOWN to REGIONAL, found by research."]))
+        # What is no scale changes nothing, and neither does research that is older than what is stored.
+        self.fact("GLOBAL", "2026-12-03T00:00:00Z")
+        self.fact("UNKNOWN", "2026-12-04T00:00:00Z")
+        self.fact("LOCAL", "2026-11-01T00:00:00Z")
+        self.assertEqual((self.scale()[0], len(self.entries())), ("REGIONAL", 1))
+        self.fact("NATIONAL", "2026-12-05T00:00:00Z")
+        self.assertEqual((self.scale()[0], self.entries()[-1]), ("NATIONAL", "The geographic scale of this company has changed from REGIONAL to NATIONAL, found by research."))
+        self.assertRegex(self.get("SELECT id FROM activity")[0], r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$")
+
+    def test_research_never_replaces_a_scale_a_person_changed(self):
+        self.fact("LOCAL", "2026-12-01T00:00:00Z")
+        status, row = self.call(api.update_company, company_id="c1", body={"geographic_scale": "NATIONAL"})
+        self.assertEqual((status, row["geographic_scale"], row["geographic_scale_by_person"]), (200, "NATIONAL", 1))
+        self.fact("INTERNATIONAL", "2026-12-09T00:00:00Z")
+        self.assertEqual(self.scale()[:2], ("NATIONAL", 1))
+        self.assertNotIn("by_person", " ".join(self.entries()))  # the mark is no part of the entry a person reads
+        # Also back to UNKNOWN: it is still what a person said.
+        self.call(api.update_company, company_id="c1", body={"geographic_scale": "UNKNOWN"})
+        self.fact("LOCAL", "2026-12-10T00:00:00Z")
+        self.assertEqual(self.scale()[:2], ("UNKNOWN", 1))
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"geographic_scale": "GLOBAL"})[0], 400)
+
+    def test_a_person_who_names_the_scale_the_company_has_keeps_it(self):
+        # "Do not guess": UNKNOWN on a company that is UNKNOWN changes no value, and is the person's from then on.
+        status, row = self.call(api.update_company, company_id="c1", body={"geographic_scale": "UNKNOWN"})
+        self.assertEqual((status, row["geographic_scale"], row["geographic_scale_by_person"]), (200, "UNKNOWN", 1))
+        self.assertEqual(self.entries(), ["The geographic scale of the company Acme was confirmed as UNKNOWN. Research no longer changes it."])
+        self.fact("LOCAL", "2026-12-10T00:00:00Z")
+        self.assertEqual(self.scale()[:2], ("UNKNOWN", 1))
+        self.call(api.update_company, company_id="c1", body={"geographic_scale": "UNKNOWN"})
+        self.assertEqual(len(self.entries()), 1)  # said once
+
+    def test_a_confirmation_is_of_the_scale_that_is_there_when_it_is_written(self):
+        # Research changes the scale between the person's read and write: the edit is read again, and is then a change.
+        self.later("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES ('fx', 'c1', 'geographic_scale', 'LOCAL', 'AI', '2026-12-01T00:00:00Z')")
+        status, row = self.call(api.update_company, company_id="c1", body={"geographic_scale": "UNKNOWN"})
+        self.assertEqual((status, row["geographic_scale"], row["geographic_scale_by_person"]), (200, "UNKNOWN", 1))
+        self.assertIn("has changed from LOCAL to UNKNOWN", " ".join(self.entries()))
+        self.assertNotIn("confirmed", " ".join(self.entries()))
+
+    def test_a_scale_given_with_a_new_company_is_a_persons(self):
+        row = self.call(api.create_company, body={"name": "Gamma", "geographic_scale": "REGIONAL"})[1]
+        self.assertEqual((row["geographic_scale"], row["geographic_scale_by_person"]), ("REGIONAL", 1))
+        row = self.call(api.create_company, body={"name": "Delta"})[1]
+        self.assertEqual((row["geographic_scale"], row["geographic_scale_by_person"]), ("UNKNOWN", 0))
+
+    def test_a_persons_fact_does_not_move_the_scale_and_an_import_writes_no_entry(self):
+        self.fact("NATIONAL", "2026-12-01T00:00:00Z", "MANUAL")
+        self.assertEqual(self.scale()[0], "UNKNOWN")
+        self.fact("LOCAL", "2026-12-02T00:00:00Z", "CSV")
+        self.assertEqual((self.scale(), self.entries()), (("LOCAL", 0, 1), []))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -463,6 +463,14 @@ echo "ok: the result was applied with no call to apply it"
 expect 200 '"decision":"ACCEPTED"' "${BASE}/runs/${RESEARCH}"
 expect 200 '"source":"AI"' "${BASE}/companies/${ID}/facts"
 expect 200 '"items"' "${BASE}/companies/${ID}/facts?latest=true"
+# The geographic scale (specs/104-geographic-scale/spec.md): the stub's research says LOCAL, the accepted fact
+# sets the company's field, and the list can be filtered by it. A person's change is marked as theirs.
+expect 200 '"geographic_scale":"LOCAL"' "${BASE}/companies/${ID}"
+expect 200 '"geographic_scale_by_person":0' "${BASE}/companies/${ID}"
+expect 200 'found by research' "${BASE}/companies/${ID}/activities?kind=SYSTEM&limit=200"
+expect 200 "\"id\":\"${ID}\"" "${BASE}/companies?geographic_scale=LOCAL&sort=created&limit=200"
+expect 200 '"geographic_scale_by_person":1' -X PATCH "${JSON[@]}" -d '{"geographic_scale":"NATIONAL"}' "${BASE}/companies/${ID}"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"geographic_scale":"GLOBAL"}' "${BASE}/companies/${ID}"
 # A person can still apply a result, and research is never applied.
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/runs/${RESEARCH}/apply"
 expect 200 '"recommendation":"' -X POST "${BASE}/runs/${SCORING}/apply"
