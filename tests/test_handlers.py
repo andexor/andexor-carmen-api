@@ -34,6 +34,7 @@ import reports  # noqa: E402
 import runs  # noqa: E402
 import scheduler  # noqa: E402
 import scores  # noqa: E402
+import scoring  # noqa: E402
 import uptime  # noqa: E402
 import gen_models  # noqa: E402
 import models  # noqa: E402
@@ -290,7 +291,7 @@ class Handlers(Harness):
         self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('p1', 'c1', 'Zoe Ray', 'zoe@one.example'), ('p2', 'c1', 'Abe Ray', NULL), ('p3', 'c1', 'Other', NULL)")
 
         def found(q: str | None) -> dict[str, list[str]]:
-            status, answer = self.call(api.list_companies, archived=False, q=q, stage="LEAD", sort="name", limit=50, cursor=0)
+            status, answer = self.call(api.list_companies, archived=False, q=q, stage=["LEAD"], sort="name", limit=50, cursor=0)
             self.assertEqual(status, 200)
             return {row["id"]: [one["id"] for one in row["matched_contacts"]] for row in answer["items"]}
 
@@ -303,7 +304,7 @@ class Handlers(Harness):
         self.put("INSERT INTO contact (id, company_id, name, phone) VALUES ('p1', 'c2', 'Zoe', '+1 555.301.9900'), ('p2', 'c2', 'Abe', NULL)")
 
         def found(q: str) -> dict[str, list[str]]:
-            status, answer = self.call(api.list_companies, archived=False, q=q, stage="LEAD", sort="name", limit=50, cursor=0)
+            status, answer = self.call(api.list_companies, archived=False, q=q, stage=["LEAD"], sort="name", limit=50, cursor=0)
             self.assertEqual(status, 200)
             return {row["id"]: [one["id"] for one in row["matched_contacts"]] for row in answer["items"]}
 
@@ -345,7 +346,7 @@ class Handlers(Harness):
         self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-web', 60), ('c2', 'x-web', 59)")
 
         def found(service: str) -> list[str]:
-            status, answer = self.call(api.list_companies, archived=False, need_service_id=service, sort="name", limit=50, cursor=0)
+            status, answer = self.call(api.list_companies, archived=False, need_service_id=[service], sort="name", limit=50, cursor=0)
             self.assertEqual(status, 200)
             return [row["id"] for row in answer["items"]]
 
@@ -1757,6 +1758,122 @@ class Notes(Harness):
         self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["k1"])
         self.put("DELETE FROM company WHERE id = 'k2'")
         self.assertEqual(self.get("SELECT COUNT(*) FROM company_note"), [0])  # the notes go with the company
+
+
+class CompanyList(Harness):
+    """specs/106-company-list-filters/spec.md: several values, counts, sorts, and the quick reason."""
+
+    WEBSITE, METRO, DECIDER = "00000000-0000-4000-8000-000000000203", "00000000-0000-4000-8000-000000000101", "00000000-0000-4000-8000-000000000103"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put("UPDATE company SET city = 'Atlanta', region = 'GA', postal_code = '30301', recommendation = 'REACH_OUT', fit_score = 80, need_score = 70, geographic_scale = 'LOCAL' WHERE id = 'c1'")
+        self.put("UPDATE company SET city = 'Portland', region = 'OR', postal_code = '97201', stage = 'PROSPECT', recommendation = 'SKIP', fit_score = 10, need_score = 50 WHERE id = 'c2'")
+        self.put("INSERT INTO company (id, name, stage, city, region) VALUES ('c3', 'Gamma', 'LEAD', 'Atlanta', 'GA'), ('c4', 'Delta', 'CUSTOMER', 'Macon', NULL)")
+        for company, criterion, value, earned in (("c1", self.WEBSITE, "NO", 0), ("c1", self.DECIDER, "YES", 1), ("c1", self.METRO, "NO", 0), ("c2", self.METRO, "NO", 0), ("c2", self.WEBSITE, "YES", 1)):
+            self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points) VALUES (?, ?, ?, ?)", company, criterion, value, earned)
+
+    def names(self, **given: Any) -> list[str]:
+        status, answer = self.call(api.list_companies, limit=50, cursor=0, **given)
+        self.assertEqual(status, 200)
+        return [item["name"] for item in answer["items"]]
+
+    def test_any_value_of_a_filter_matches_and_the_filters_together_narrow(self):
+        self.assertEqual(self.names(stage=["LEAD", "PROSPECT"]), ["Acme", "Beta", "Gamma"])
+        self.assertEqual(self.names(stage=["LEAD", "PROSPECT"], place=["Atlanta, GA"]), ["Acme", "Gamma"])
+        self.assertEqual(self.names(place=["Portland, OR", "Macon"], postal_code=["97201"]), ["Beta"])
+        self.assertEqual(self.names(recommendation=["SKIP", "REACH_OUT"], geographic_scale=["LOCAL"]), ["Acme"])
+        self.assertEqual(self.names(stage=["NOTHING"]), [])
+
+    def test_a_sort_goes_both_ways_and_puts_an_empty_value_last(self):
+        self.assertEqual(self.names(sort="fit"), ["Acme", "Beta", "Delta", "Gamma"])
+        self.assertEqual(self.names(sort="fit", order="asc"), ["Beta", "Acme", "Delta", "Gamma"])
+        self.assertEqual(self.names(sort="recommendation"), ["Acme", "Beta", "Delta", "Gamma"])  # Reach out first
+        self.assertEqual(self.names(sort="recommendation", order="asc")[:2], ["Beta", "Acme"])
+        self.assertEqual(self.names(sort="stage"), ["Acme", "Gamma", "Beta", "Delta"])  # the order of the codes, not of their letters
+        self.assertEqual(self.names(sort="place", order="desc"), ["Beta", "Delta", "Acme", "Gamma"])
+        self.assertEqual(self.names(sort="postal_code"), ["Acme", "Beta", "Delta", "Gamma"])
+        self.put("INSERT INTO task (id, company_id, title, due_date) VALUES ('t1', 'c3', 'Call', '2027-01-05'), ('t2', 'c2', 'Mail', '2027-02-01')")
+        self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c4', 'CALL', '2026-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2026-06-01T00:00:00Z')")
+        self.assertEqual(self.names(sort="next_task")[:2], ["Gamma", "Beta"])
+        self.assertEqual(self.names(sort="last_activity")[:2], ["Acme", "Delta"])
+        for sort in api.SORTS:  # every sort that exists can be asked for, in both directions
+            self.assertEqual((len(self.names(sort=sort, order="asc")), len(self.names(sort=sort, order="desc"))), (4, 4), sort)
+
+    def test_an_option_is_counted_with_every_other_filter_and_not_its_own(self):
+        def counts(facets: dict[str, Any], name: str) -> dict[str, int]:
+            return {option["value"]: option["count"] for option in facets[name]["items"]}
+
+        facets = self.call(api.company_facets, stage=["LEAD"])[1]
+        # The stage options are counted as if no stage were chosen; every code is there, also with 0.
+        self.assertEqual(counts(facets, "stage"), {"LEAD": 2, "PROSPECT": 1, "CUSTOMER": 1, "FORMER": 0, "DISQUALIFIED": 0})
+        self.assertEqual(counts(facets, "place"), {"Atlanta, GA": 2, "UNKNOWN": 0})  # the other filters apply: only leads
+        self.assertEqual(counts(facets, "recommendation"), {"REACH_OUT": 1, "MAYBE": 0, "SKIP": 0, "UNKNOWN": 1})
+        self.assertEqual((facets["place"]["total"], facets["stage"]["total"]), (2, 5))
+        everything = self.call(api.company_facets)[1]
+        self.assertEqual(counts(everything, "place"), {"Atlanta, GA": 2, "Macon": 1, "Portland, OR": 1, "UNKNOWN": 0})
+        self.assertEqual(counts(everything, "postal_code"), {"30301": 1, "97201": 1, "UNKNOWN": 2})
+        self.assertEqual(counts(everything, "geographic_scale")["LOCAL"], 1)
+        self.assertEqual(sorted(everything), ["geographic_scale", "need_service_id", "place", "postal_code", "recommendation", "source", "stage"])
+        self.assertEqual(counts(self.call(api.company_facets, q="gam")[1], "stage")["LEAD"], 1)  # the search applies too
+
+    def test_many_values_of_every_filter_stay_far_below_what_a_statement_may_bind(self):
+        # D1 takes 100 bound values in a statement; local SQLite takes thousands, so this is counted here.
+        twenty = [f"v{number}" for number in range(api.MAX_VALUES)]
+        chosen = {name: twenty for name in api.COMPANY_FILTERS}
+        _, params = api.company_where(chosen, twenty, "u1", False, "acme")
+        self.assertLessEqual(len(params) + 4 + 1 + 2, 30)  # with the search's columns, the ticked list, and the page
+        every: dict[str, Any] = {name: twenty for name in (*api.COMPANY_FILTERS, "need_service_id")}
+        self.assertEqual(self.call(api.list_companies, limit=50, cursor=0, q="acme", owner_id="u1", **every)[0], 200)
+        self.assertEqual(self.call(api.company_facets, q="acme", owner_id="u1", **every)[0], 200)
+
+    def test_unknown_is_the_companies_with_no_value(self):
+        self.assertEqual(self.names(recommendation=["UNKNOWN"]), ["Delta", "Gamma"])
+        self.assertEqual(self.names(recommendation=["UNKNOWN", "SKIP"]), ["Beta", "Delta", "Gamma"])
+        self.assertEqual(self.names(postal_code=["UNKNOWN"]), ["Delta", "Gamma"])
+        self.put("INSERT INTO company (id, name, stage) VALUES ('c5', 'Nowhere', 'LEAD')")
+        self.assertEqual(self.names(place=["UNKNOWN"]), ["Nowhere"])
+        self.assertEqual(self.names(place=["UNKNOWN", "Macon"]), ["Delta", "Nowhere"])
+        self.assertEqual(self.names(stage=["UNKNOWN"]), [])  # a stage is never missing, so the word is no option there
+        facets = self.call(api.company_facets, place=["UNKNOWN"])[1]
+        last = {name: (facets[name]["items"][-1]["value"], facets[name]["items"][-1]["label"], facets[name]["items"][-1]["count"]) for name in api.UNKNOWN_OPTION}
+        # Its own filter is left out of a count: every company with no place. The others count among those.
+        self.assertEqual(last, {"recommendation": ("UNKNOWN", "Unknown", 1), "place": ("UNKNOWN", "Unknown", 1), "postal_code": ("UNKNOWN", "Unknown", 1)})
+        self.assertEqual((facets["recommendation"]["total"], [option["value"] for option in facets["place"]["items"]].count("UNKNOWN")), (4, 1))
+        self.assertNotIn("UNKNOWN", [option["value"] for option in facets["stage"]["items"]])
+
+    def test_a_ticked_place_that_matches_nothing_is_still_an_option(self):
+        facets = self.call(api.company_facets, stage=["CUSTOMER"], place=["Atlanta, GA", "Nowhere, ZZ"], postal_code=["30301"])[1]
+        places = [(option["value"], option["count"]) for option in facets["place"]["items"]]
+        self.assertEqual((places, facets["place"]["total"]), ([("Atlanta, GA", 0), ("Nowhere, ZZ", 0), ("UNKNOWN", 0)], 3))  # in the order they were ticked, then Unknown
+        self.assertEqual(self.names(stage=["LEAD"], place=["Atlanta, GA", "Nowhere, ZZ"]), ["Acme", "Gamma"])
+
+    def test_a_skip_and_a_reach_out_say_why_in_one_line(self):
+        answer = self.call(api.list_companies, limit=50, cursor=0)[1]
+        reasons = {item["name"]: item["reason"] for item in answer["items"]}
+        self.assertEqual(reasons, {"Acme": "Do they have a website? No. Can I reach a decision maker? Yes.", "Beta": "Is the business in metro Atlanta? No.", "Gamma": None, "Delta": None})
+
+    def test_the_reason_is_the_answer_that_counts_most(self):
+        limits = scoring.DEFAULT_THRESHOLDS
+
+        def answer(section: str, weight: float, earned: float, prompt: str, value: str = "NO", kind: str = "YES_NO", order: int = 1, config: str | None = None) -> dict[str, Any]:
+            return {"id": prompt, "section": section, "weight": weight, "points": earned, "prompt": prompt, "value": value, "answer_type": kind, "sort_order": order, "config_json": config}
+
+        given = [answer("FIT", 3, 0, "Fit A?"), answer("FIT", 2, 1, "Fit B?", "YES"), answer("NEED", 4, 1, "Need A?", "YES"), answer("NEED", 3, 0.2, "Need B?", "1", "RATING")]
+        self.assertEqual(scoring.quick_reason("REACH_OUT", 80, 70, limits, given), "Need B? 1 of 5. Fit B? Yes.")
+        self.assertEqual(scoring.quick_reason("SKIP", 10, 50, limits, given), "Fit A? No.")  # Fit is below its limit
+        self.assertEqual(scoring.quick_reason("SKIP", 50, 5, limits, given), "Need A? Yes.")  # they already have it
+        self.assertEqual(scoring.quick_reason("SKIP", 25, 5, limits, given), "Need A? Yes.")  # both below: the one further below
+        self.assertEqual(scoring.quick_reason("SKIP", 5, 5, limits, given), "Fit A? No.")  # equally far: Fit
+        self.assertIsNone(scoring.quick_reason("MAYBE", 50, 50, limits, given))
+        self.assertIsNone(scoring.quick_reason(None, None, None, limits, given))
+        self.assertIsNone(scoring.quick_reason("SKIP", 10, 50, limits, []))
+        self.assertIsNone(scoring.quick_reason("REACH_OUT", 80, 70, limits, [answer("FIT", 3, 0, "Fit A?")]))
+        choice = answer("FIT", 2, 0.9, "Who?", "OWNER", "CHOICE", config='{"choices":[{"code":"OWNER","label":"The owner, part time","points":0.9}]}')
+        self.assertEqual(scoring.quick_reason("REACH_OUT", 80, 70, limits, [choice, answer("NEED", 1, 0, "Need C?  ")]), "Need C? No. Who? The owner, part time.")
+        # Equal effects: the higher weight, then the order of the questions.
+        tied = [answer("FIT", 2, 0, "Second?", order=2), answer("FIT", 2, 0, "First?", order=1), answer("FIT", 4, 0.5, "Heavier?")]
+        self.assertEqual(scoring.quick_reason("SKIP", 0, 50, limits, tied), "Heavier? No.")
 
 
 if __name__ == "__main__":

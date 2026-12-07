@@ -485,6 +485,22 @@ expect 200 'found by research' "${BASE}/companies/${ID}/activities?kind=SYSTEM&l
 expect 200 "\"id\":\"${ID}\"" "${BASE}/companies?geographic_scale=LOCAL&sort=created&limit=200"
 expect 200 '"geographic_scale_by_person":1' -X PATCH "${JSON[@]}" -d '{"geographic_scale":"NATIONAL"}' "${BASE}/companies/${ID}"
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"geographic_scale":"GLOBAL"}' "${BASE}/companies/${ID}"
+# The company list (specs/106-company-list-filters/spec.md): several values of a filter, every sort in both
+# directions, the quick reason in every item, and the options of each filter with their counts.
+expect 200 "\"id\":\"${ID}\"" "${BASE}/companies?stage=LEAD&stage=PROSPECT&stage=CUSTOMER&stage=FORMER&stage=DISQUALIFIED&geographic_scale=NATIONAL&geographic_scale=LOCAL&sort=created&limit=200"
+expect 200 '"reason":' "${BASE}/companies?sort=recommendation&order=desc&limit=5"
+for SORTED in name created fit need place postal_code stage recommendation next_task last_activity; do
+    expect 200 '"total":' "${BASE}/companies?sort=${SORTED}&order=asc&limit=2" > /dev/null
+done
+echo "ok: every sort of the company list"
+expect 200 '"total":' "${BASE}/companies?recommendation=UNKNOWN&place=UNKNOWN&postal_code=UNKNOWN&limit=2"
+expect 400 '"error":"BAD_REQUEST"' "${BASE}/companies?sort=shoe_size"
+expect 400 '"error":"BAD_REQUEST"' "${BASE}/companies?$(printf 'postal_code=%s&' {1..21})limit=1"
+expect 200 '"need_service_id":{"items":' "${BASE}/companies/facets?geographic_scale=NATIONAL"
+if [[ "$(jq -c '[(.geographic_scale.items | map(select(.value == "NATIONAL"))[0].count >= 1), (.stage.total == (.stage.items | length)), (.stage.items | map(.value) | index("LEAD") != null), (.place | has("total")), ([.recommendation, .place, .postal_code] | map(.items[-1].value) | unique)]' "${BODY}")" != '[true,true,true,true,["UNKNOWN"]]' ]]; then
+    echo "FAILED: the counts of the filters are not as expected: $(cat "${BODY}")" >&2
+    exit 1
+fi
 # A person can still apply a result, and research is never applied.
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/runs/${RESEARCH}/apply"
 expect 200 '"recommendation":"' -X POST "${BASE}/runs/${SCORING}/apply"
