@@ -47,6 +47,8 @@ def record(version: int, name: str) -> str:
 # cf at the version of package-lock.json, which ./tools/node.sh installs; never whatever the machine holds.
 CF = pathlib.Path(__file__).resolve().parent.parent / "node_modules" / ".bin" / "cf"
 
+JURISDICTION = "us"
+
 
 def cf(*args: str) -> list[dict[str, Any]]:
     try:
@@ -73,8 +75,13 @@ def main() -> None:
     args = [a for a in sys.argv[1:] if a != "--dry-run"]
     if len(args) != 1 or args[0] not in NAMES:
         raise SystemExit(__doc__)
-    ids = {d["name"]: d["uuid"] for d in cf("d1", "list")}
-    db_id = ids.get(NAMES[args[0]]) or sys.exit(f"no database named {NAMES[args[0]]}")
+    found = {d["name"]: d for d in cf("d1", "list")}
+    database = found.get(NAMES[args[0]]) or sys.exit(f"no database named {NAMES[args[0]]}")
+    # All data is stored in the United States (constitution, principle XII). A database made anywhere
+    # else gets no schema, so the pipeline stops before any data reaches it.
+    if database.get("jurisdiction") != JURISDICTION:
+        sys.exit(f"{NAMES[args[0]]} is not in the jurisdiction {JURISDICTION} (it is in {database.get('jurisdiction') or 'none'}); create it again there")
+    db_id = database["uuid"]
     has = run(db_id, "SELECT name FROM sqlite_master WHERE name='schema_migration'")
     applied: set[int] = {r["version"] for r in run(db_id, "SELECT version FROM schema_migration")} if has else set()
     todo = pending(applied, migrations())

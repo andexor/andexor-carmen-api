@@ -8,8 +8,8 @@
 #
 #   1. Deletes the preview Worker named in env.preview of wrangler.jsonc, and with it its route.
 #   2. Deletes the preview D1 database, including all of its data.
-#   3. Deletes the preview R2 bucket for documents, if it is empty. Cloudflare refuses to delete a
-#      bucket that holds objects, so delete the documents first if the script says it could not.
+#   3. Deletes the preview R2 buckets (documents, logos), each if it is empty. Cloudflare refuses to delete a
+#      bucket that holds objects, so delete the objects first if the script says it could not.
 #   4. Deletes the preview queue for AI runs.
 #
 # It never touches the production Worker, the production database, the production bucket, or the
@@ -66,8 +66,8 @@ PROD_DB_NAME=$(jq -r '.d1_databases[0].database_name' "${WRANGLER_FILE}")
 PROD_DB_ID=$(jq -r '.d1_databases[0].database_id' "${WRANGLER_FILE}")
 PREVIEW_WORKER_NAME=$(jq -r '.env.preview.name // empty' "${WRANGLER_FILE}")
 PREVIEW_DB_NAME=$(jq -r '.env.preview.d1_databases[0].database_name // empty' "${WRANGLER_FILE}")
-PROD_BUCKET=$(jq -r '.r2_buckets[0].bucket_name // empty' "${WRANGLER_FILE}")
-PREVIEW_BUCKET=$(jq -r '.env.preview.r2_buckets[0].bucket_name // empty' "${WRANGLER_FILE}")
+PROD_BUCKETS=$(jq -r '.r2_buckets[]?.bucket_name' "${WRANGLER_FILE}")
+PREVIEW_BUCKETS=$(jq -r '.env.preview.r2_buckets[]?.bucket_name' "${WRANGLER_FILE}")
 
 if [[ -z "${PREVIEW_WORKER_NAME}" || -z "${PREVIEW_DB_NAME}" ]]; then
     echo "error: env.preview in ${WRANGLER_FILE} needs a name and a d1_databases entry" >&2
@@ -79,10 +79,12 @@ if [[ "${PREVIEW_WORKER_NAME}" == "${PROD_WORKER_NAME}" || "${PREVIEW_DB_NAME}" 
     echo "error: env.preview uses a production name, refusing to delete anything" >&2
     exit 1
 fi
-if [[ -n "${PREVIEW_BUCKET}" && "${PREVIEW_BUCKET}" == "${PROD_BUCKET}" ]]; then
-    echo "error: env.preview uses the production bucket, refusing to delete anything" >&2
-    exit 1
-fi
+for PREVIEW_BUCKET in ${PREVIEW_BUCKETS}; do
+    if grep -qxF "${PREVIEW_BUCKET}" <<< "${PROD_BUCKETS}"; then
+        echo "error: env.preview uses the production bucket ${PREVIEW_BUCKET}, refusing to delete anything" >&2
+        exit 1
+    fi
+done
 
 # Find what exists, so the confirmation can say exactly what will go.
 WORKER_FOUND=$(cf workers list 2> /dev/null \
@@ -90,10 +92,12 @@ WORKER_FOUND=$(cf workers list 2> /dev/null \
 DB_ID=$(cf d1 list --name "${PREVIEW_DB_NAME}" 2> /dev/null \
     | jq -r --arg n "${PREVIEW_DB_NAME}" '[.[] | select(.name == $n)][0].uuid // empty')
 
-BUCKET_FOUND=""
-if [[ -n "${PREVIEW_BUCKET}" ]]; then
-    BUCKET_FOUND=$(cf r2 buckets list 2> /dev/null | sed -n '/^{/,$p' \
-        | jq -r --arg n "${PREVIEW_BUCKET}" '[.buckets[] | select(.name == $n)][0].name // empty')
+# The preview buckets that exist (documents, logos), one name on each line. They are in the
+# jurisdiction that preview-create.sh creates them in (constitution, principle XII).
+JURISDICTION=us
+BUCKETS_FOUND=""
+if [[ -n "${PREVIEW_BUCKETS}" ]]; then
+    BUCKETS_FOUND=$(cf r2 buckets list --cf-r2-jurisdiction "${JURISDICTION}" 2> /dev/null | sed -n '/^{/,$p' | jq -r '.buckets[].name' | grep -xF "${PREVIEW_BUCKETS}" || echo "")
 fi
 
 # Hard stop: never delete the production database.
@@ -105,7 +109,7 @@ fi
 echo "This will delete:"
 echo "  Worker ${PREVIEW_WORKER_NAME}: ${WORKER_FOUND:-not found}"
 echo "  D1 database ${PREVIEW_DB_NAME}: ${DB_ID:-not found}, including all its data"
-echo "  R2 bucket ${PREVIEW_BUCKET:-none configured}: ${BUCKET_FOUND:-not found}, only if it is empty"
+echo "  R2 buckets, each only if it is empty: $(tr '\n' ' ' <<< "${BUCKETS_FOUND:-none found}")"
 echo "  Queue $(jq -r '.env.preview.queues.producers[0].queue // "none configured"' "${WRANGLER_FILE}"), if it is not production's"
 echo "Production is not touched."
 
@@ -128,12 +132,12 @@ if [[ -n "${DB_ID}" ]]; then
         || echo "  warning: could not delete ${PREVIEW_DB_NAME}"
 fi
 
-# 3. The preview bucket. Cloudflare deletes it only when it holds no objects.
-if [[ -n "${BUCKET_FOUND}" ]]; then
+# 3. The preview buckets. Cloudflare deletes one only when it holds no objects.
+for PREVIEW_BUCKET in ${BUCKETS_FOUND}; do
     echo "Deleting R2 bucket ${PREVIEW_BUCKET}"
-    cf r2 buckets delete "${PREVIEW_BUCKET}" --force > /dev/null 2>&1 \
+    cf r2 buckets delete "${PREVIEW_BUCKET}" --cf-r2-jurisdiction "${JURISDICTION}" --force > /dev/null 2>&1 \
         || echo "  warning: could not delete ${PREVIEW_BUCKET}; it must be empty first"
-fi
+done
 
 # 4. The preview queue, after the Worker that consumed it.
 PROD_QUEUE=$(jq -r '.queues.producers[0].queue // empty' "${WRANGLER_FILE}")

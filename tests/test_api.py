@@ -908,6 +908,10 @@ class Config(unittest.TestCase):
         for environment in (self.config, preview):
             self.assertEqual(environment["d1_databases"][0]["binding"], "DB")
             self.assertEqual(environment["r2_buckets"][0]["binding"], "DOCS")
+            # All data is stored in the United States (constitution, principle XII): a bucket binding names the
+            # jurisdiction. A database's is not in this file; tools/migrate.py refuses one outside it.
+            for held in environment["r2_buckets"]:
+                self.assertEqual(held.get("jurisdiction"), "us", held["bucket_name"])
             self.assertEqual(environment["queues"]["producers"][0]["binding"], "RUNS")
             # The provider keys are bound in both, so that an adapter can be tried on the preview first.
             self.assertEqual([secret["binding"] for secret in environment["secrets_store_secrets"]], ["CLAUDE_API_KEY", "TYPESAFE_API_KEY"])

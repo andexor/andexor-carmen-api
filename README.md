@@ -71,8 +71,8 @@ plantuml.sh          draws the diagrams in doc/uml as images (install-plantuml.s
 | Route | `carmen.andexor.net/api/*` | `carmen-preview.andexor.net/api/*` |
 | OpenAPI 3.1 specification, signed in | `https://carmen.andexor.net/api/openapi.json` | `https://carmen-preview.andexor.net/api/openapi.json` |
 | Swagger UI, signed in | `https://carmen.andexor.net/api/docs` | `https://carmen-preview.andexor.net/api/docs` |
-| D1 database | `andexor-carmen-api-prod` | `andexor-carmen-api-prev` |
-| R2 bucket for documents and import files (`DOCS`) | `andexor-carmen-api-prod` | `andexor-carmen-api-prev` |
+| D1 database, in the `us` jurisdiction | `andexor-carmen-api-prod` | `andexor-carmen-api-prev` |
+| R2 bucket for documents and import files (`DOCS`), in the `us` jurisdiction | `andexor-carmen-api-prod` | `andexor-carmen-api-prev` |
 | Queue for AI runs and CSV imports (`RUNS`) | `andexor-carmen-api-runs-prod` | `andexor-carmen-api-runs-prev` |
 
 Nothing is served from `workers.dev`.
