@@ -45,7 +45,12 @@ Online DNS scanners that look only at `carmen.andexor.net` report no SPF, DKIM, 
 - [X] Only when a page at another origin must call the preview API from a browser (for example the UI running on your machine): in Zero Trust, Access, Applications, open the application for `carmen-preview.andexor.net`, and under the Cross-Origin Resource Sharing (CORS) settings turn on "Bypass options requests to origin". A browser sends its preflight request with no sign-in, so without this Cloudflare Access answers it and the API never sees it. Then list that origin in `ALLOWED_ORIGINS` under `env.preview` in `wrangler.jsonc`. Not needed for the deployed UI, which is served from the same hostname as the API.
 - [X] Check that this repo's Account API token (the one the pipeline uses) can deploy a Worker bound to Secrets Store: it needs the Secrets Store permission (read is enough). Feature 010 binds `CLAUDE_API_KEY` in both environments. If the check `Preview and smoke test` fails at the deploy step with a Secrets Store error, add the permission to the token.
 
-- [ ] Optional, a second layer against cross-site requests (`specs/071-audit-quality-fixes/spec.md`): in Zero Trust, Access, Applications, set the cookie setting Same Site Attribute to Lax on `carmen` and `carmen-preview`. Checked on 2026-11-30: neither has it set. The API already refuses a write from another site's page, so nothing waits for this. Cloudflare warns against Strict, which can cause a sign-in loop. Sign in once on each hostname afterward.
+- [X] (2026-12-07) Optional, a second layer against cross-site requests (`specs/071-audit-quality-fixes/spec.md`): the SameSite attribute of the Access cookie is Lax on `carmen` and `carmen-preview`. The API already refuses a write from another site's page, so nothing waited for this. Cloudflare warns against Strict, which can cause a sign-in loop. The setting moved in the dashboard; for each application:
+    1. Go to Zero Trust, then Access controls, then Applications.
+    1. Find the application and select Edit.
+    1. Select Advanced settings and scroll down to Cookie settings.
+    1. Set SameSite Attribute to Lax.
+    1. Select Save, then sign in once on that hostname.
 
 ## GitHub
 
