@@ -155,6 +155,23 @@ class Records(unittest.TestCase):
         self.assertEqual(records.fill("a {{x}} b", {"x": value}), f"a {value} b")
 
 
+class Icons(unittest.TestCase):
+    @CARMEN
+    @given(words, st.lists(words, max_size=6))
+    def test_an_icon_is_looked_for_only_at_a_few_public_addresses(self, base: str, links: list[str]) -> None:
+        html = "".join(f'<link rel="icon" href="{link}">' for link in links)
+        found = pages.icon_links(base, html)
+        self.assertLessEqual(len(found), pages.MAX_ICONS)
+        for url in found:
+            self.assertEqual(pages.site_url(url), url)
+
+    @CARMEN
+    @given(st.binary(max_size=40), st.sampled_from([start for start, _ in pages.IMAGE_STARTS]))
+    def test_only_what_starts_as_an_image_has_a_type(self, data: bytes, start: bytes) -> None:
+        self.assertEqual(pages.image_type(data) is not None, data.startswith(tuple(s for s, _ in pages.IMAGE_STARTS)) or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
+        self.assertTrue(str(pages.image_type(start + data)).startswith("image/"))
+
+
 class Scoring(unittest.TestCase):
     @CARMEN
     @given(criteria(), anything)

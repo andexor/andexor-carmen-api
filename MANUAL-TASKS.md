@@ -66,6 +66,10 @@ Nothing to do in Carmen. Decided on 2026-11-27: Andexor Grass Spider (AGS) holds
 - [ ] Tell Claude when AGS can measure PageSpeed. Carmen's side (the request to AGS) is specified then.
 - [ ] Tell Claude when AGS can use CrUX.
 
+## Company logos (issue #238, `specs/102-company-logo/spec.md`)
+
+- [x] (2026-12-07) The private buckets `andexor-carmen-api-logos-prev` and `andexor-carmen-api-logos-prod` exist, empty, in the `us` jurisdiction (issue #245). They were created with `cf r2 buckets create --name <name> --cf-r2-jurisdiction us`, before the first deploy that names them: a Worker cannot be deployed with a binding to a bucket that does not exist.
+
 ## Later, in the running app
 
 - [X] Apply the migration that sets `ai.research.max_pages` to 16 (`specs/019-research-max-pages/spec.md`). Applied to the preview and production on 2026-11-24.

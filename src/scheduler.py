@@ -40,6 +40,7 @@ from core import (
     pipeline_allowed,
 )
 from csv_import import IMPORT_STUCK_SETTING, stop_stuck_imports
+from logos import logo_checks
 from outbox import notification, scheduler_log
 from proposals import queue_proposals
 from records import describe_change, local_date, whole_setting
@@ -244,10 +245,10 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     Cron Trigger sets neither.
     """
     provider = notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "digest": None, "failed": []}
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
-        f" OR key LIKE 'uptime.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
+        f" OR key LIKE 'uptime.%' OR key LIKE 'logo.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
     )
     try:
         found = await env.DB.prepare(sql).all()
@@ -290,6 +291,11 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     except Exception as e:
         scheduler_log("failed", f"uptime_checks: {type(e).__name__}: {e}")
         summary["failed"].append("uptime_checks")
+    try:
+        summary["logos"] = await logo_checks(env, settings)
+    except Exception as e:
+        scheduler_log("failed", f"logo_checks: {type(e).__name__}: {e}")
+        summary["failed"].append("logo_checks")
     try:
         # A rescore job whose message was lost still waits: its request is set. Not while the switch is OFF.
         # The job runs on the queue, never inside this run: the alerts and the digest below must not

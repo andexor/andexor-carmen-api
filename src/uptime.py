@@ -106,7 +106,7 @@ def uptime_writes(database: Any, company: Row, check: Row, due: tuple[int, str] 
     ]
 
 
-FETCHES_AT_ONCE = 6  # Cloudflare Workers: simultaneous open connections
+FETCHES_AT_ONCE = pages.FETCHES_AT_ONCE
 
 
 async def uptime_checks(env: Any, settings: dict[str, str]) -> int:
