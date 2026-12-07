@@ -1769,7 +1769,13 @@ class Questions(Harness):
         sql = "INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, recommendation) SELECT ?, ?, 'SCORING', id, 'SUCCEEDED', ? FROM ai_model LIMIT 1"
         self.put(sql, run, company, recommendation)
         if apply:
-            self.assertEqual(self.call(runs.apply_run, run_id=run)[0], 200)
+            self.apply(run)
+
+    def apply(self, run: str) -> None:
+        self.assertEqual(self.call(runs.apply_run, run_id=run)[0], 200)
+        # Two applies of a test can fall in one millisecond, which no two applies of one company do: date each one.
+        self.applied = getattr(self, "applied", 0) + 1
+        self.put("UPDATE ai_run SET applied_at = ? WHERE id = ?", f"2026-01-01T00:00:{self.applied:02d}.000Z", run)
 
     def changes(self) -> list[Any]:
         return self.database.link.execute("SELECT previous_run_id, ai_run_id, from_recommendation, to_recommendation FROM qna WHERE kind = 'RECOMMENDATION_CHANGE' ORDER BY rowid").fetchall()
@@ -1790,7 +1796,7 @@ class Questions(Harness):
         self.assertEqual(self.changes(), [])  # the first report, and one that says the same
         self.report("rc", "REACH_OUT")
         self.assertEqual(self.changes(), [("rb", "rc", "MAYBE", "REACH_OUT")])
-        self.assertEqual(self.call(runs.apply_run, run_id="rc")[0], 200)  # applied again: the same pair
+        self.apply("rc")  # applied again: the same pair
         self.report("rd", None)  # a run that gave no recommendation asks nothing
         self.report("never", "SKIP", apply=False)
         self.assertEqual(len(self.changes()), 1)
