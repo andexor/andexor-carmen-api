@@ -51,6 +51,7 @@ CONTACT_FIELDS: dict[str, type] = {
 }
 
 ACTIVITY_FIELDS: dict[str, type] = dict.fromkeys(("kind", "body", "occurred_at", "contact_id", "deal_id"), str)
+NOTE_FIELDS: dict[str, type] = {"body": str, "version": int}
 TASK_FIELDS: dict[str, type] = dict.fromkeys(
     ("title", "company_id", "deal_id", "agreement_id", "due_date", "status", "owner_id"), str
 )

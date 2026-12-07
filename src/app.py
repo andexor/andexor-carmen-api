@@ -46,6 +46,7 @@ import contract
 import models
 import csv_import
 import logos
+import notes  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import preferences  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import reports  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import scheduler
@@ -740,6 +741,10 @@ async def list_activities(
 async def create_activity(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, ACTIVITY_FIELDS)
+        if not values.get("kind"):
+            # The kind NOTE, which an entry with no kind used to get, is retired: a note is a company_note
+            # (specs/105-company-notes/spec.md).
+            raise BadBody("kind is required: what happened, such as CALL, MEETING, or EMAIL")
         if values.get("kind") in AUTOMATIC_KINDS:
             raise BadBody("an automatic kind cannot be logged by hand")
     except BadBody as e:
@@ -2713,7 +2718,9 @@ async def create_lead(database: Any, body: Row) -> Row:
                 statements.append(database.prepare(sql).bind(company_id, contact[who]))
             statements.append(insert(database, "contact", {**contact, "id": contact_id, "company_id": company_id, "is_primary": primary}))
         if lead.get("note"):
-            entry = {"id": str(uuid.uuid4()), "company_id": company_id, "contact_id": contact_id, "kind": "NOTE", "body": lead["note"]}
+            # What came with the lead is an event and stays as it was sent: an automatic entry is permanent.
+            # It is no company_note, which is a person's own and can be edited.
+            entry = {"id": str(uuid.uuid4()), "company_id": company_id, "contact_id": contact_id, "kind": "SYSTEM", "body": f"A message came with the lead: {lead['note']}"}
             statements.append(insert(database, "activity", entry))
         if body.get("facts"):
             statements += fact_inserts(database, company_id, body["facts"], fact_source, types)

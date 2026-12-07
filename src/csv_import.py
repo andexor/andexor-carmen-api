@@ -46,7 +46,7 @@ UNTOUCHED = (
     "import_batch_id = ?1 AND stage = 'LEAD' AND archived_at IS NULL AND updated_at = created_at"
     + "".join(
         f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE company_id = company.id)"
-        for table in ("activity", "task", "deal", "agreement", "document", "ai_run", "rubric_answer", "rubric_cleared", "fact_cleared")
+        for table in ("activity", "company_note", "task", "deal", "agreement", "document", "ai_run", "rubric_answer", "rubric_cleared", "fact_cleared")
     )
     # A fact that the importer or the uptime checker wrote is no person's work (RESERVED_SOURCES).
     + f" AND NOT EXISTS (SELECT 1 FROM enrichment_fact WHERE company_id = company.id AND source NOT IN {RESERVED_SOURCES})"
