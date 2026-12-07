@@ -53,6 +53,7 @@ import scheduler
 import uptime
 from contract import Items, Page, takes
 from core import (
+    ListQuery,
     read_lists,
     read_page,
     Cursor,
@@ -161,7 +162,7 @@ from scores import (
     scores_moved,
 )
 from runs import RUN_COUNTS, by_the_facts, decided_facts
-from scoring import Row, points, score, valid_config
+from scoring import DEFAULT_THRESHOLDS, Row, points, quick_reason, score, valid_config
 
 # ---- Reference codes -----------------------------------------------------------------------------
 
@@ -191,20 +192,43 @@ async def list_users(request: Request) -> JSONResponse:
 
 # ---- Companies -----------------------------------------------------------------------------------
 
-SORTS = {
-    "name": "name COLLATE NOCASE",
-    "created": "created_at DESC",
-    "fit": "fit_score DESC NULLS LAST",
-    "need": "need_score DESC NULLS LAST",
+MAX_VALUES = 20  # values of one filter in one request
+# The values of one filter are bound as one JSON list. D1 takes at most 100 bound values in a statement,
+# and seven filters of 20 values with a search would pass that if each value were bound by itself.
+ANY_OF = "IN (SELECT value FROM json_each(?))"
+FACET_MOST = 100  # options of an open filter (a place, a ZIP code) in one answer; the total says how many there are
+
+# City with state, as one value: "Atlanta, GA". A company with only one of the two has that one.
+PLACE = "NULLIF(trim(COALESCE(city, '') || CASE WHEN city IS NOT NULL AND region IS NOT NULL THEN ', ' ELSE '' END || COALESCE(region, '')), '')"
+
+# The filters that take several values: the name of each, and what its values are compared with
+# (specs/106-company-list-filters/spec.md). Any value of one filter matches; the filters together narrow.
+COMPANY_FILTERS = {
+    "stage": "stage",
+    "source": "source",
+    "recommendation": "recommendation",
+    "geographic_scale": "geographic_scale",
+    "place": PLACE,
+    "postal_code": "postal_code",
 }
+# The filters whose value can be missing. Each has one more option, UNKNOWN, for the companies with no
+# value: no recommendation yet, no city and state, no ZIP code. (A geographic scale is never missing:
+# UNKNOWN is one of its codes.)
+UNKNOWN = "UNKNOWN"
+UNKNOWN_OPTION = ("recommendation", "place", "postal_code")
+
+# The filters whose options are the codes of an SRT domain: every code is an option, also one that matches nothing.
+CODED_FILTERS = {"stage": "COMPANY_STAGE", "source": "LEAD_SOURCE", "recommendation": "RECOMMENDATION", "geographic_scale": "GEOGRAPHIC_SCALE"}
 
 
-# The threshold is the one that makes a Reach out (specs/089-need-service-filter/spec.md). Binds: the service.
-NEEDS_SERVICE = (
-    "EXISTS (SELECT 1 FROM company_service cs JOIN service s ON s.id = cs.service_id"
-    " WHERE cs.company_id = company.id AND cs.service_id = ? AND s.active = 1 AND cs.need_score >="
-    " COALESCE((SELECT CAST(value AS REAL) FROM setting WHERE key = 'score.reach_out.min_need'), 60))"
-)
+def needs_service(which: str) -> str:
+    """Whether a company needs a service: its Need for it is at or above the threshold that makes a Reach
+    out (specs/089-need-service-filter/spec.md). which names the service or services in SQL."""
+    return (
+        "EXISTS (SELECT 1 FROM company_service cs JOIN service needed ON needed.id = cs.service_id"
+        f" WHERE cs.company_id = company.id AND cs.service_id {which} AND needed.active = 1 AND cs.need_score >="
+        " COALESCE((SELECT CAST(value AS REAL) FROM setting WHERE key = 'score.reach_out.min_need'), 60))"
+    )
 
 
 TASK_ORDER = "due_date IS NULL, due_date, created_at, id"  # soonest first, undated last
@@ -217,6 +241,56 @@ LIST_EXTRAS = (
     " (SELECT MAX(occurred_at) FROM activity WHERE company_id = company.id"
     " AND julianday(occurred_at) <= julianday('now')) AS last_activity_at"
 )
+
+
+# What the list can be sorted by: the expression, and the direction when none is asked for. A stage is
+# in the order of its codes. A recommendation is ranked, so that descending puts Reach out first.
+SORTS: dict[str, tuple[str, str]] = {
+    "name": ("name COLLATE NOCASE", "asc"),
+    "created": ("created_at", "desc"),
+    "fit": ("fit_score", "desc"),
+    "need": ("need_score", "desc"),
+    "place": (f"{PLACE} COLLATE NOCASE", "asc"),
+    "postal_code": ("postal_code", "asc"),
+    "stage": ("(SELECT sort_order FROM srt WHERE domain = 'COMPANY_STAGE' AND code = company.stage)", "asc"),
+    "recommendation": ("(SELECT -sort_order FROM srt WHERE domain = 'RECOMMENDATION' AND code = company.recommendation)", "desc"),
+    "next_task": (f"(SELECT due_date FROM task WHERE company_id = company.id AND status = 'OPEN' ORDER BY {TASK_ORDER} LIMIT 1)", "asc"),
+    "last_activity": ("(SELECT MAX(occurred_at) FROM activity WHERE company_id = company.id AND julianday(occurred_at) <= julianday('now'))", "desc"),
+}
+
+
+def order_by(sort: str, order: str | None) -> str:
+    """The ORDER BY of the company list. An empty value comes last in either direction, and companies
+    that are equal are in the order of their names."""
+    expression, usual = SORTS[sort]
+    return f"({expression}) IS NULL, {expression} {(order or usual).upper()}, name COLLATE NOCASE, id"
+
+
+def company_where(chosen: dict[str, list[str]], needs: list[str], owner_id: str | None, archived: bool, q: str | None, leave: str | None = None) -> tuple[str, list[Any]]:
+    """The conditions of the company list and the values they bind. leave names one filter that is left
+    out: the count of a filter's option is made with every other filter applied."""
+    where = ["archived_at IS NOT NULL" if archived else "archived_at IS NULL"]
+    params: list[Any] = []
+    for name, values in chosen.items():
+        if values and name != leave:
+            known = f"{COMPANY_FILTERS[name]} {ANY_OF}"
+            where.append(f"({known} OR {COMPANY_FILTERS[name]} IS NULL)" if name in UNKNOWN_OPTION and UNKNOWN in values else known)
+            params.append(json.dumps(values))
+    if owner_id is not None:
+        where.append("owner_id = ?")
+        params.append(owner_id)
+    if needs and leave != "need_service_id":
+        where.append(needs_service(ANY_OF))
+        params.append(json.dumps(needs))
+    if q:
+        digits = phone_digits(q)
+        where.append(
+            # Not LIKE: D1 refuses a LIKE pattern over 50 bytes. The database lowercases both sides.
+            f"(instr(lower(name), lower(?)) OR instr(lower(domain), lower(?)) OR {phone_match('company.phone')}"
+            f" OR EXISTS (SELECT 1 FROM contact WHERE contact.company_id = company.id AND {CONTACT_MATCH}))"
+        )
+        params += [q, q, digits, digits, q, q, digits, digits]
+    return " AND ".join(where), params
 
 
 def nested(row: Row, column: str) -> Row:
@@ -261,51 +335,164 @@ def with_matches(row: Row) -> Row:
     return {**row, "matched_contacts": sorted(found, key=lambda one: ((one["name"] or "").lower(), one["id"]))}
 
 
+MANY = " Give the parameter more than once for several values: a company with any of them matches. At most 20."
+
+
+def several(description: str) -> Any:
+    return Query(max_length=MAX_VALUES, description=description + MANY)
+
+
+# Declared in the annotation, so that the default is a plain value and a handler can be called by a test.
+Stages = Annotated[list[str] | None, several("Only companies in this stage, a code of the SRT domain COMPANY_STAGE.")]
+Sources = Annotated[list[str] | None, several("Only companies from this source, a code of the SRT domain LEAD_SOURCE.")]
+Recommendations = Annotated[list[str] | None, several("Only companies with this code of the SRT domain RECOMMENDATION. UNKNOWN is the companies with none yet.")]
+Scales = Annotated[list[str] | None, several("Only companies with this code of the SRT domain GEOGRAPHIC_SCALE: LOCAL, REGIONAL, NATIONAL, INTERNATIONAL, or UNKNOWN.")]
+Places = Annotated[list[str] | None, several('Only companies in this city and state, written as the facets give it, such as "Atlanta, GA". UNKNOWN is the companies with neither.')]
+PostalCodes = Annotated[list[str] | None, several("Only companies with this ZIP or postal code, exactly as stored. UNKNOWN is the companies with none.")]
+Needed = Annotated[list[str] | None, several("Only companies whose Need for this service is at or above the setting score.reach_out.min_need.")]
+Archived = Annotated[bool, Query(description="With true, the list holds only archived companies. Default false: only those that are not archived.")]
+CompanySort = Annotated[
+    Literal["name", "created", "fit", "need", "place", "postal_code", "stage", "recommendation", "next_task", "last_activity"],
+    Query(description="What the list is sorted by. Companies with no value for it come last in either direction."),
+]
+SortOrder = Annotated[
+    Literal["asc", "desc"] | None,
+    Query(description="asc or desc. Default: asc for name, place, postal_code, stage, and next_task; desc for created, fit, need, recommendation (Reach out first), and last_activity."),
+]
+
+# The answers that a quick reason is made from: those of the questions in use (specs/106-company-list-filters/spec.md).
+# Binds: the ids of the companies, as one JSON list.
+REASON_ANSWERS = (
+    "SELECT a.company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json"
+    " FROM rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id LEFT JOIN service s ON s.id = c.service_id"
+    " WHERE a.company_id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND (c.service_id IS NULL OR s.active = 1)"
+)
+
+
+async def add_reasons(database: Any, rows: list[Row]) -> None:
+    """Give each company of a page its quick reason: one line for a Skip or a Reach out, else none. One
+    read for the whole page. Nothing is stored: a reason follows the answers that are in effect."""
+    ids = [row["id"] for row in rows if row["recommendation"] in ("SKIP", "REACH_OUT")]
+    answers: dict[str, list[Row]] = {}
+    limits = dict(DEFAULT_THRESHOLDS)
+    if ids:
+        found, settings = await database.batch(
+            [
+                database.prepare(REASON_ANSWERS).bind(json.dumps(ids)),
+                database.prepare("SELECT key, value FROM setting WHERE key IN ('score.skip.max_fit', 'score.skip.max_need')"),
+            ]
+        )
+        for answer in found["results"]:
+            answers.setdefault(answer["company_id"], []).append(answer)
+        for setting in settings["results"]:
+            limits[setting["key"]] = whole_setting(setting["value"], int(limits[setting["key"]]), 0)
+    for row in rows:
+        row["reason"] = quick_reason(row["recommendation"], row["fit_score"], row["need_score"], limits, answers.get(row["id"], []))
+
+
 @app.get("/api/v1/companies", response_model=Page[contract.CompanyListItem])
 @action(READ)
 async def list_companies(
     request: Request,
-    stage: str | None = None,
-    source: str | None = None,
-    recommendation: str | None = None,
+    stage: Stages = None,
+    source: Sources = None,
+    recommendation: Recommendations = None,
+    geographic_scale: Scales = None,
+    place: Places = None,
+    postal_code: PostalCodes = None,
+    need_service_id: Needed = None,
     owner_id: str | None = None,
-    geographic_scale: Annotated[str | None, Query(description="Only companies with this code of the SRT domain GEOGRAPHIC_SCALE: LOCAL, REGIONAL, NATIONAL, INTERNATIONAL, or UNKNOWN.")] = None,
-    archived: bool = Query(False, description="With true, the list holds only archived companies. Default false: only those that are not archived."),
+    archived: Archived = False,
     q: str | None = None,
-    need_service_id: Annotated[str | None, Query(description="Only companies whose Need for this service is at or above the setting score.reach_out.min_need.")] = None,
-    sort: Literal["name", "created", "fit", "need"] = "name",
+    sort: CompanySort = "name",
+    order: SortOrder = None,
     limit: int = Query(50, ge=1, le=200),
     cursor: Cursor = 0,
 ) -> JSONResponse:
-    where = ["archived_at IS NOT NULL" if archived else "archived_at IS NULL"]
-    params: list[Any] = []
-    filters = {"stage": stage, "source": source, "recommendation": recommendation, "owner_id": owner_id, "geographic_scale": geographic_scale}
-    for column, value in filters.items():
-        if value is not None:
-            where.append(f"{column} = ?")
-            params.append(value)
-    contact_binds: list[str] = []
-    if q:
-        digits = phone_digits(q)
-        contact_binds = [q, q, digits, digits]
-        where.append(
-            # Not LIKE: D1 refuses a LIKE pattern over 50 bytes. The database lowercases both sides.
-            f"(instr(lower(name), lower(?)) OR instr(lower(domain), lower(?)) OR {phone_match('company.phone')}"
-            f" OR EXISTS (SELECT 1 FROM contact WHERE contact.company_id = company.id AND {CONTACT_MATCH}))"
-        )
-        params += [q, q, digits, digits, *contact_binds]
-    if need_service_id is not None:
-        where.append(NEEDS_SERVICE)
-        params.append(need_service_id)
+    chosen = {"stage": stage or [], "source": source or [], "recommendation": recommendation or [], "geographic_scale": geographic_scale or [], "place": place or [], "postal_code": postal_code or []}
+    where, params = company_where(chosen, need_service_id or [], owner_id, archived, q)
+    contact_binds: list[str] = [q, q, phone_digits(q), phone_digits(q)] if q else []
     matched = MATCHED_CONTACTS if q else "'[]' AS matched_contacts"
-    sql = f"SELECT *, {LIST_EXTRAS}, {matched} FROM company WHERE {' AND '.join(where)} ORDER BY {SORTS[sort]}, id"
+    sql = f"SELECT *, {LIST_EXTRAS}, {matched} FROM company WHERE {where} ORDER BY {order_by(sort, order)}"
     try:
         # The columns come before the conditions in the statement, and so do their values.
         result = await read_page(db(request), sql, [*contact_binds, *params], limit, cursor)
         result["results"] = [with_matches(nested(row, "next_task")) for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)
+    try:
+        await add_reasons(db(request), result["results"])
+    except Exception as e:
+        return failed(request, "read_reasons", e)
     return page(result, limit, cursor)
+
+
+# For each filter, its options with the number of companies each would match, with every other filter
+# and the search applied (specs/106-company-list-filters/spec.md). Declared before the route of one
+# company, which would otherwise read "facets" as an id.
+@app.get("/api/v1/companies/facets", response_model=contract.CompanyFacets)
+@action(READ)
+async def company_facets(
+    request: Request,
+    stage: Stages = None,
+    source: Sources = None,
+    recommendation: Recommendations = None,
+    geographic_scale: Scales = None,
+    place: Places = None,
+    postal_code: PostalCodes = None,
+    need_service_id: Needed = None,
+    owner_id: str | None = None,
+    archived: Archived = False,
+    q: str | None = None,
+) -> JSONResponse:
+    database = db(request)
+    chosen = {"stage": stage or [], "source": source or [], "recommendation": recommendation or [], "geographic_scale": geographic_scale or [], "place": place or [], "postal_code": postal_code or []}
+    needs = need_service_id or []
+    statements: list[Any] = []
+    for name, domain in CODED_FILTERS.items():
+        where, params = company_where(chosen, needs, owner_id, archived, q, leave=name)
+        sql = (
+            f"SELECT o.code AS value, o.label, (SELECT COUNT(*) FROM company WHERE {where} AND {COMPANY_FILTERS[name]} = o.code) AS count"
+            " FROM srt o WHERE o.domain = ? AND o.active = 1 ORDER BY o.sort_order, o.code"
+        )
+        statements.append(database.prepare(sql).bind(*params, domain))
+    where, params = company_where(chosen, needs, owner_id, archived, q, leave="need_service_id")
+    sql = (
+        f"SELECT o.id AS value, o.name AS label, (SELECT COUNT(*) FROM company WHERE {where} AND {needs_service('= o.id')}) AS count"
+        " FROM service o WHERE o.active = 1 ORDER BY o.sort_order, o.name, o.id"
+    )
+    statements.append(database.prepare(sql).bind(*params))
+    for name in UNKNOWN_OPTION:
+        where, params = company_where(chosen, needs, owner_id, archived, q, leave=name)
+        statements.append(database.prepare(f"SELECT COUNT(*) AS count FROM company WHERE {where} AND {COMPANY_FILTERS[name]} IS NULL").bind(*params))
+    # A place and a ZIP code have as many options as the companies have values: the ticked ones first, then
+    # the ones with the most companies, cut at FACET_MOST with the total beside them.
+    lists: list[ListQuery] = []
+    for name in ("place", "postal_code"):
+        where, params = company_where(chosen, needs, owner_id, archived, q, leave=name)
+        value = COMPANY_FILTERS[name]
+        sql = f"SELECT {value} AS value, {value} AS label, COUNT(*) AS count FROM company WHERE {where} AND {value} IS NOT NULL GROUP BY 1 ORDER BY value {ANY_OF} DESC, count DESC, value"
+        lists.append((sql, [*params, json.dumps(chosen[name])], FACET_MOST))
+    try:
+        coded = await database.batch(statements)
+    except Exception as e:
+        return failed(request, "count_codes", e)
+    try:
+        opened = await read_lists(database, lists)
+    except Exception as e:
+        return failed(request, "count_places", e)
+    answer: Row = {name: {"items": found["results"], "total": len(found["results"])} for name, found in zip([*CODED_FILTERS, "need_service_id"], coded)}
+    for name, found in zip(("place", "postal_code"), opened):
+        # A ticked value that matches nothing under the other filters is still an option, with 0: the
+        # ticked ones come first, so every ticked value with a company is among the rows that were read.
+        seen = {row["value"] for row in found["results"]}
+        gone: list[Row] = [{"value": value, "label": value, "count": 0} for value in dict.fromkeys(chosen[name]) if value not in seen and value != UNKNOWN]
+        answer[name] = {"items": [*gone, *found["results"]], "total": found["total"] + len(gone)}
+    # The companies with no value are the last option of each filter that can have none, also with 0.
+    for name, found in zip(UNKNOWN_OPTION, coded[len(CODED_FILTERS) + 1 :]):
+        answer[name]["items"].append({"value": UNKNOWN, "label": "Unknown", "count": found["results"][0]["count"]})
+        answer[name]["total"] += 1
+    return JSONResponse(answer)
 
 
 @app.post("/api/v1/companies", response_model=models.Company, status_code=201)

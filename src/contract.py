@@ -97,6 +97,28 @@ class CompanyListItem(models.Company):
     next_task: NextTask | None
     last_activity_at: str | None
     matched_contacts: list[MatchedContact]
+    reason: str | None  # one line for a Skip or a Reach out: the question that counts most, with its answer; else none
+
+
+class FacetOption(Row):
+    value: str  # what the filter is given to choose this option
+    label: str | None  # the words for it: the label of a code, the name of a service, or the value itself
+    count: int  # the companies it would match with every other filter and the search applied
+
+
+class Facet(Row):
+    items: list[FacetOption]
+    total: int  # how many options there are; more than items holds when an open filter is cut
+
+
+class CompanyFacets(Row):
+    stage: Facet
+    source: Facet
+    recommendation: Facet
+    geographic_scale: Facet
+    need_service_id: Facet
+    place: Facet
+    postal_code: Facet
 
 
 class CompanyDetail(models.Company):
