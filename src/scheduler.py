@@ -82,7 +82,7 @@ UNSENT_ROWS = 500
 UNSENT = (
     "SELECT kind, subject, status, created_at FROM notification WHERE status IN ('QUEUED', 'FAILED')"
     f" AND created_at <= strftime({STAMP}, 'now', '-1 hour') AND created_at > coalesce((SELECT strftime({STAMP}, max(created_at), '-1 hour')"
-    " FROM notification WHERE kind = 'DAILY_DIGEST' AND status IN ('SENT', 'STUBBED')), '') ORDER BY created_at, id"
+    " FROM notification WHERE kind = 'DAILY_DIGEST' AND status IN ('SENT', 'STUBBED')), '') ORDER BY created_at DESC, id"
 )
 
 

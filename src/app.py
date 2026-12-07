@@ -47,6 +47,7 @@ import models
 import csv_import
 import logos
 import notes  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
+import questions
 import preferences  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import reports  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import scheduler
@@ -239,7 +240,9 @@ LIST_EXTRAS = (
     "(SELECT json_object('id', id, 'title', title, 'due_date', due_date) FROM task"
     f" WHERE company_id = company.id AND status = 'OPEN' ORDER BY {TASK_ORDER} LIMIT 1) AS next_task,"
     " (SELECT MAX(occurred_at) FROM activity WHERE company_id = company.id"
-    " AND julianday(occurred_at) <= julianday('now')) AS last_activity_at"
+    " AND julianday(occurred_at) <= julianday('now')) AS last_activity_at,"
+    # The oldest open question: a screen shows it as the next task when no open task has a due date.
+    f" {questions.NEXT_QUESTION}"
 )
 
 
@@ -417,7 +420,7 @@ async def list_companies(
     try:
         # The columns come before the conditions in the statement, and so do their values.
         result = await read_page(db(request), sql, [*contact_binds, *params], limit, cursor)
-        result["results"] = [with_matches(nested(row, "next_task")) for row in result["results"]]
+        result["results"] = [with_matches(nested(nested(row, "next_task"), "next_question")) for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)
     try:
@@ -1064,7 +1067,10 @@ async def linked_company(database: Any, task: Values) -> str | None:
 @action(READ)
 async def list_tasks(
     request: Request,
-    status: str | None = None,
+    status: Annotated[
+        str,
+        Query(description="OPEN, the default: only the open tasks. ALL: every task. Or one code of TASK_STATUS, for example DONE."),
+    ] = "OPEN",
     company_id: str | None = None,
     owner_id: str | None = None,
     due_before: str | None = None,
@@ -1077,7 +1083,7 @@ async def list_tasks(
         return failed(request, "read_due_before", e)
     where = ["1 = 1"]
     params: list[Any] = []
-    filters = {"status = ?": status, "company_id = ?": company_id, "owner_id = ?": owner_id, "due_date < ?": due_before}
+    filters = {"status = ?": None if status == "ALL" else status, "company_id = ?": company_id, "owner_id = ?": owner_id, "due_date < ?": due_before}
     for condition, value in filters.items():
         if value is not None:
             where.append(condition)
@@ -1907,11 +1913,11 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200), cursor: 
             ).replace("SELECT *", f"SELECT *, {NEED_SERVICE}", 1),
             [],
         ),
-        # Open deals with nothing planned, the longest untouched first.
+        # Open deals with nothing planned, the one touched last first, as every list by date.
         "deals_without_task": (
             "SELECT d.*, c.name AS company_name FROM deal d JOIN company c ON c.id = d.company_id"
             " WHERE d.stage NOT IN ('WON', 'LOST') AND NOT EXISTS"
-            " (SELECT 1 FROM task t WHERE t.deal_id = d.id AND t.status = 'OPEN') ORDER BY d.updated_at, d.id",
+            " (SELECT 1 FROM task t WHERE t.deal_id = d.id AND t.status = 'OPEN') ORDER BY d.updated_at DESC, d.id",
             [],
         ),
         "agreements_renewing": (TODAY_RENEWING, [notice_days, notice_days, date]),
@@ -1919,7 +1925,7 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200), cursor: 
         "runs_in_progress": (
             "SELECT r.id, r.company_id, c.name AS company_name, r.kind, r.ai_model_id, r.status, r.created_at,"
             " r.started_at FROM ai_run r JOIN company c ON c.id = r.company_id"
-            " WHERE r.status IN ('QUEUED', 'RUNNING') ORDER BY r.created_at, r.id",
+            " WHERE r.status IN ('QUEUED', 'RUNNING') ORDER BY r.created_at DESC, r.id",
             [],
         ),
     }
@@ -2289,7 +2295,7 @@ async def get_agreement(request: Request, agreement_id: str) -> JSONResponse:
     database = db(request)
     try:
         row = await database.prepare(f"{AGREEMENT_SELECT} WHERE a.id = ?").bind(agreement_id).first()
-        sql = f"{AGREEMENT_SELECT} WHERE a.parent_agreement_id = ? ORDER BY a.created_at, a.id"
+        sql = f"{AGREEMENT_SELECT} WHERE a.parent_agreement_id = ? ORDER BY a.created_at DESC, a.id"
         children = await database.prepare(sql).bind(agreement_id).all()
         sql = f"SELECT {DOCUMENT_COLUMNS} FROM document WHERE agreement_id = ? ORDER BY uploaded_at DESC, id"
         documents = await database.prepare(sql).bind(agreement_id).all()

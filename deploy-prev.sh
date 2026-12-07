@@ -234,6 +234,23 @@ expect 409 '"error":"CONFLICT"' -X PATCH "${JSON[@]}" -d '{"body":"Too late","ve
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"body":"No version"}' "${BASE}/notes/${NOTE}"
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"body":""}' "${BASE}/companies/${ID}/notes"
 expect 200 '"body":"Smoke note, changed"' "${BASE}/companies/${ID}/notes"
+# Questions (specs/107-questions/spec.md): a person asks, an answer is an entry of its own, and only its
+# author edits it. The question is answered in this run, so no open question of a smoke test stays behind.
+expect 201 '"kind":"ASKED"' -X POST "${JSON[@]}" -d '{"question":"Smoke question: what changed?"}' "${BASE}/companies/${ID}/questions"
+QUESTION=$(jq -r '.id' "${BODY}")
+# The open list is oldest first and the preview keeps every open question, so this one need not be on the first page:
+# the company's own next question, in the next step, shows that it is open.
+expect 200 '"total":' "${BASE}/questions/open"
+expect 200 "\"next_question\":{\"id\":\"${QUESTION}\"" "${BASE}/companies?sort=created&limit=200"
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"question":"About a run that is no report","ai_run_id":"none"}' "${BASE}/companies/${ID}/questions"
+expect 201 '"version":1' -X POST "${JSON[@]}" -d '{"body":"Smoke answer"}' "${BASE}/questions/${QUESTION}/answers"
+ANSWER=$(jq -r '.id' "${BODY}")
+expect 201 '"version":1' -X POST "${JSON[@]}" -d '{"body":"A second entry"}' "${BASE}/questions/${QUESTION}/answers"
+expect 200 '"version":2' -X PATCH "${JSON[@]}" -d '{"body":"Smoke answer, changed","version":1}' "${BASE}/answers/${ANSWER}"
+expect 409 '"error":"CONFLICT"' -X PATCH "${JSON[@]}" -d '{"body":"Too late","version":1}' "${BASE}/answers/${ANSWER}"
+# An answered question is no longer in the default list, which holds the open ones; ALL shows it.
+expect 200 '"total":0' "${BASE}/companies/${ID}/questions"
+expect 200 '"body":"A second entry"' "${BASE}/companies/${ID}/questions?status=ALL"
 # The edit is on the timeline with the text it replaced; the note itself is not.
 expect 200 'Smoke note of the company' "${BASE}/companies/${ID}/activities?kind=SYSTEM"
 # A date in another form is stored in ISO 8601 form.
@@ -847,7 +864,7 @@ if [[ "$(jq -r '.end_date' "${BODY}")" < "$(date -u -d '+5 months' +%F)" ]]; the
 fi
 echo "ok: the renewal moved the end date forward by the term"
 expect 200 "has been approved for 6 months. The end date has changed from" "${BASE}/companies/${SCO}/activities?kind=SYSTEM"
-expect 200 '"status":"DONE"' "${BASE}/tasks?company_id=${SCO}"
+expect 200 '"status":"DONE"' "${BASE}/tasks?status=ALL&company_id=${SCO}"
 # The renewal kept the day of the month the term ended on, so a later renewal goes back to it after a
 # short month. An end date set by hand empties it (specs/061-renewal-day/spec.md).
 expect 200 "\"renewal_day\":$((10#${ENDS:8:2}))[,}]" "${BASE}/agreements/${RENEWING}"

@@ -74,6 +74,18 @@ entity import_batch {
     created_by : TEXT <<FK>>
 }
 
+entity qna {
+  * id : TEXT <<PK>>
+  --
+    created_by : TEXT <<FK>>
+}
+
+entity qna_answer {
+  * id : TEXT <<PK>>
+  --
+    created_by : TEXT <<FK>>
+}
+
 entity rubric_answer {
   * company_id : TEXT <<PK>> <<FK>>
   * criterion_id : TEXT <<PK>> <<FK>>
@@ -108,6 +120,8 @@ deal }o--o| app_user : owner_id
 document }o--o| app_user : uploaded_by
 fact_cleared }o--o| app_user : cleared_by
 import_batch }o--o| app_user : created_by
+qna }o--o| app_user : created_by
+qna_answer }o--o| app_user : created_by
 rubric_answer }o--o| app_user : answered_by
 rubric_cleared }o--o| app_user : cleared_by
 task }o--o| app_user : owner_id

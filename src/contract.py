@@ -93,8 +93,26 @@ class NextTask(Row):
     due_date: str | None
 
 
+class Report(Row):
+    """A scoring run that was applied to the company. applied_at moves when a person applies the run again."""
+
+    id: str
+    created_at: str
+    applied_at: str | None
+
+
+class Question(models.Qna):
+    """A question with its answers, the newest first. It is open while it has none."""
+
+    company_name: str
+    report: Report | None  # the report it is about; none: about the company
+    previous_report: Report | None  # of a RECOMMENDATION_CHANGE: the report before it
+    answers: list[models.QnaAnswer]
+
+
 class CompanyListItem(models.Company):
     next_task: NextTask | None
+    next_question: Question | None  # the oldest open question
     last_activity_at: str | None
     matched_contacts: list[MatchedContact]
     reason: str | None  # one line for a Skip or a Reach out: the question that counts most, with its answer; else none

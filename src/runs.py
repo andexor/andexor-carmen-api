@@ -1076,6 +1076,18 @@ def plan_apply(criteria: list[Row], rows: list[list[Row]]) -> tuple[Row, Row, Ro
     return now, new, {**now, **{key: value for key, (value, _) in new.items()}}, kept
 
 
+# The automatic question (specs/107-questions/spec.md): a report is an applied scoring run, and this one gives
+# another recommendation than the last one applied before it that gave one. It decides in SQL, after the apply's own write in
+# the same batch, and the unique index keeps one question for a pair of reports. Binds: a new id, the run.
+CHANGE_QUESTION = (
+    "INSERT INTO qna (id, company_id, kind, ai_run_id, previous_run_id, from_recommendation, to_recommendation)"
+    " SELECT ?1, me.company_id, 'RECOMMENDATION_CHANGE', me.id, p.id, p.recommendation, me.recommendation FROM ai_run me"
+    " JOIN ai_run p ON p.id = (SELECT id FROM ai_run WHERE company_id = me.company_id AND id <> me.id AND kind = 'SCORING'"
+    " AND applied_at IS NOT NULL AND recommendation IS NOT NULL ORDER BY julianday(applied_at) DESC, id LIMIT 1)"
+    " WHERE me.id = ?2 AND me.applied_at IS NOT NULL AND p.recommendation <> me.recommendation ON CONFLICT DO NOTHING"
+)
+
+
 async def applied_since(database: Any, company_id: str, moment: str) -> bool:
     found = await database.prepare(f"SELECT {NOT_APPLIED_SINCE} AS none").bind(company_id, moment).first()
     return bool(found) and not found["none"]
@@ -1140,6 +1152,7 @@ async def apply_scoring(
             statements.append(insert(database, "activity", run_entry({**run, "requested_by": caller}, said)))
             applied_sql = "UPDATE ai_run SET applied_at = ?, applied_manually = ?, applied_by = ?, apply_skipped = NULL WHERE id = ?"
             statements.append(database.prepare(applied_sql).bind(now_ms(), 1 if manual else 0, caller if manual else None, run_id))
+            statements.append(database.prepare(CHANGE_QUESTION).bind(str(uuid.uuid4()), run_id))
             statements += also() if also else []
             await database.batch(statements)
         except Exception as e:

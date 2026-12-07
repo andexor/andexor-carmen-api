@@ -37,6 +37,7 @@ src/reports.py       reports on the models, with no company named
 src/uptime.py        the uptime checker
 src/logos.py         a company's logo: the icon of its website
 src/notes.py         the notes of a company
+src/questions.py     questions about a company and their answers
 src/proposals.py     service proposals
 src/scheduler.py     the hourly scheduler and the digest
 src/records.py       what a caller may write to each kind of record, the date rule, and the domain rule
