@@ -36,6 +36,7 @@ COMPANY_FIELDS: dict[str, type] = {
             "industry",
             "naics_code",
             "meeting_mode",
+            "geographic_scale",
             "summary",
             "disqualified_reason",
             "owner_id",
@@ -127,7 +128,7 @@ RESERVED_SOURCES = ("CSV", "UPTIME_CHECK")
 AUTOMATIC_KINDS = ("STAGE_CHANGE", "SCORE_CHANGE", "SYSTEM")
 
 # Columns that hold a code, and the System Reference Table (SRT) domain of each.
-COMPANY_CODES = {"stage": "COMPANY_STAGE", "source": "LEAD_SOURCE", "meeting_mode": "MEETING_MODE"}
+COMPANY_CODES = {"stage": "COMPANY_STAGE", "source": "LEAD_SOURCE", "meeting_mode": "MEETING_MODE", "geographic_scale": "GEOGRAPHIC_SCALE"}
 CONTACT_CODES = {"role": "CONTACT_ROLE"}
 ACTIVITY_CODES = {"kind": "ACTIVITY_KIND"}
 TASK_CODES = {"status": "TASK_STATUS"}

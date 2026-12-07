@@ -229,6 +229,8 @@ class Company(Row):
     logo_website: str | None
     logo_at: str | None = Field(description="A time in UTC, ISO 8601")
     logo_key: str | None
+    geographic_scale: str = Field(description="A code of the SRT domain GEOGRAPHIC_SCALE")
+    geographic_scale_by_person: int = Field(description="0 or 1")
 
 
 class CompanyService(Row):
@@ -539,6 +541,7 @@ class CompanyBody(BaseModel):
     industry: str | None = None
     naics_code: str | None = None
     meeting_mode: str | None = Field(None, description="A code of the SRT domain MEETING_MODE")
+    geographic_scale: str | None = Field(None, description="A code of the SRT domain GEOGRAPHIC_SCALE")
     summary: str | None = None
     disqualified_reason: str | None = None
     owner_id: str | None = None

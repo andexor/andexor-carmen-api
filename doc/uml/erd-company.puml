@@ -66,6 +66,8 @@ entity company {
     logo_website : TEXT
     logo_at : TEXT
     logo_key : TEXT
+  * geographic_scale : TEXT <<SRT GEOGRAPHIC_SCALE>>
+  * geographic_scale_by_person : INTEGER
 }
 
 entity company_service {

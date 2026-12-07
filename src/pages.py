@@ -23,7 +23,7 @@ from access import js_module
 logger = logging.getLogger("carmen")
 
 # A link is followed when its address or its label has one of these words.
-WANTED = ("about", "service", "solution", "product", "contact", "team", "company", "who-we-are", "what-we-do")
+WANTED = ("about", "service", "solution", "product", "contact", "team", "company", "who-we-are", "what-we-do", "location")
 NOT_PAGES = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".zip", ".mp4", ".mp3", ".doc", ".docx", ".xls", ".xlsx")
 SKIPPED = ("script", "style", "noscript", "svg", "template")
 BLOCKS = ("p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "title", "td", "th")
