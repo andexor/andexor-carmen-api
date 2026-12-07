@@ -70,6 +70,12 @@ entity company {
   * geographic_scale_by_person : INTEGER
 }
 
+entity company_note {
+  * id : TEXT <<PK>>
+  --
+  * company_id : TEXT <<FK>>
+}
+
 entity company_service {
   * company_id : TEXT <<PK>> <<FK>>
   * service_id : TEXT <<PK>> <<FK>>
@@ -135,6 +141,7 @@ agreement }o--|| company : company_id
 ai_run }o--|| company : company_id
 company }o--o| app_user : owner_id
 company }o--o| import_batch : import_batch_id
+company_note }o--|| company : company_id
 company_service }o--|| company : company_id
 contact }o--|| company : company_id
 deal }o--|| company : company_id

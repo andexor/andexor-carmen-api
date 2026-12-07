@@ -43,6 +43,12 @@ entity company {
     owner_id : TEXT <<FK>>
 }
 
+entity company_note {
+  * id : TEXT <<PK>>
+  --
+    created_by : TEXT <<FK>>
+}
+
 entity deal {
   * id : TEXT <<PK>>
   --
@@ -97,6 +103,7 @@ agreement }o--o| app_user : owner_id
 ai_run }o--o| app_user : applied_by
 ai_run }o--o| app_user : requested_by
 company }o--o| app_user : owner_id
+company_note }o--o| app_user : created_by
 deal }o--o| app_user : owner_id
 document }o--o| app_user : uploaded_by
 fact_cleared }o--o| app_user : cleared_by

@@ -26,6 +26,7 @@ import app as api  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
 import logos  # noqa: E402
+import notes  # noqa: E402
 import outbox  # noqa: E402
 import preferences  # noqa: E402
 import proposals  # noqa: E402
@@ -333,7 +334,7 @@ class Handlers(Harness):
     def test_a_deal_entered_its_stage_when_it_last_moved_or_was_made(self):
         self.put("INSERT INTO deal (id, company_id, name, created_at) VALUES ('d1', 'c1', 'One', '2020-01-01T00:00:00Z')")
         self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2020-01-01T00:00:00Z")
-        self.put("INSERT INTO activity (id, company_id, deal_id, kind, created_at) VALUES ('a1', 'c1', 'd1', 'STAGE_CHANGE', '2021-01-01T00:00:00Z'), ('a2', 'c1', 'd1', 'NOTE', '2022-01-01T00:00:00Z')")
+        self.put("INSERT INTO activity (id, company_id, deal_id, kind, created_at) VALUES ('a1', 'c1', 'd1', 'STAGE_CHANGE', '2021-01-01T00:00:00Z'), ('a2', 'c1', 'd1', 'CALL', '2022-01-01T00:00:00Z')")
         self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2021-01-01T00:00:00Z")
         status, moved = self.call(api.update_deal, deal_id="d1", body={"stage": "MEETING"})
         self.assertEqual(status, 200)
@@ -355,7 +356,7 @@ class Handlers(Harness):
 
     def test_the_company_list_names_the_next_task_and_the_last_activity(self):
         self.put("INSERT INTO task (id, company_id, title, due_date, status, completed_at) VALUES ('t1', 'c1', 'Later', '2030-02-01', 'OPEN', NULL), ('t2', 'c1', 'Sooner', '2030-01-01', 'OPEN', NULL), ('t3', 'c1', 'Done', '2020-01-01', 'DONE', '2020-01-02T00:00:00Z')")
-        self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c1', 'NOTE', '2020-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2021-01-01T00:00:00Z'), ('a3', 'c1', 'SYSTEM', '2022-01-01T00:00:00Z'), ('a4', 'c1', 'MEETING', '2999-01-01T00:00:00Z')")
+        self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c1', 'CALL', '2020-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2021-01-01T00:00:00Z'), ('a3', 'c1', 'SYSTEM', '2022-01-01T00:00:00Z'), ('a4', 'c1', 'MEETING', '2999-01-01T00:00:00Z')")
         status, answer = self.call(api.list_companies, archived=False, sort="name", limit=50, cursor=0)
         self.assertEqual(status, 200)
         found = {row["id"]: (row["next_task"], row["last_activity_at"]) for row in answer["items"]}
@@ -658,7 +659,7 @@ class Handlers(Harness):
     def test_every_other_delete_is_written_with_the_guard_that_holds_all_it_read(self):
         # The smoke test calls no delete, so each one runs here on the real schema.
         self.put("INSERT INTO contact (id, company_id, name) VALUES ('p1', 'c1', 'Ann')")
-        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'NOTE', 'Seen')")
+        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'CALL', 'Seen')")
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'founded', '1999', 'MANUAL')")
         self.put("INSERT INTO document (id, company_id, r2_key, file_name, content_type, size_bytes, sha256, uploaded_by) VALUES ('o1', 'c1', 'c1/o1', 'a.pdf', 'application/pdf', 1, 'x', 'u1')")
 
@@ -675,7 +676,7 @@ class Handlers(Harness):
     def test_an_undo_answers_what_it_deleted_not_what_it_read(self):
         self.put("INSERT INTO import_batch (id, source, file_name, created_by) VALUES ('i1', 'CSV', 'leads.csv', 'u1')")
         self.put("INSERT INTO company (id, name, stage, import_batch_id) VALUES ('k1', 'One', 'LEAD', 'i1')")
-        self.later("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'k1', 'NOTE', 'Called')")
+        self.later("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'k1', 'CALL', 'Called')")
 
         async def done(store: Any, key: str) -> dict[str, Any]:
             return {"status": "DONE"}
@@ -1424,7 +1425,7 @@ class Patterns(Harness):
 
     def test_every_delete_holds_every_field_of_its_record(self):
         self.put("INSERT INTO contact (id, company_id, name) VALUES ('p1', 'c1', 'Ann')")
-        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'NOTE', 'Seen')")
+        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'CALL', 'Seen')")
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'founded', '1999', 'MANUAL')")
         self.put("INSERT INTO deal (id, company_id, name, stage, owner_id) VALUES ('d1', 'c1', 'Renewal', 'QUALIFYING', 'u1')")
         self.put("INSERT INTO task (id, company_id, title, owner_id) VALUES ('t1', 'c1', 'Call', 'u1')")
@@ -1690,6 +1691,72 @@ class GeographicScale(Harness):
         self.assertEqual(self.scale()[0], "UNKNOWN")
         self.fact("LOCAL", "2026-12-02T00:00:00Z", "CSV")
         self.assertEqual((self.scale(), self.entries()), (("LOCAL", 0, 1), []))
+
+
+class Notes(Harness):
+    """specs/105-company-notes/spec.md."""
+
+    def add(self, text: str = "Call after the trade show") -> dict[str, Any]:
+        status, note = self.call(notes.create_note, company_id="c1", body={"body": text})
+        self.assertEqual(status, 201)
+        return note
+
+    def test_a_note_is_added_apart_from_the_timeline(self):
+        note = self.add()
+        self.assertEqual((note["body"], note["version"], note["created_by"], note["company_id"]), ("Call after the trade show", 1, "u1", "c1"))
+        self.assertEqual(self.entries(), [])
+        self.add("A second one")
+        listed = self.call(notes.list_notes, company_id="c1", limit=50, cursor=0)[1]
+        self.assertEqual((listed["total"], len(listed["items"])), (2, 2))
+        for body, status in (({"body": "x" * 4001}, 400), ({"body": "  "}, 400), ({}, 400)):
+            self.assertEqual(self.call(notes.create_note, company_id="c1", body=body)[0], status, body)
+        self.assertEqual(self.call(notes.create_note, company_id="nobody", body={"body": "x"})[0], 404)
+        self.assertEqual(self.call(notes.list_notes, company_id="nobody", limit=50, cursor=0)[0], 404)
+        self.assertEqual(self.get("SELECT COUNT(*) FROM company_note"), [2])
+
+    def test_an_edit_names_the_version_it_read_and_keeps_the_old_text_in_the_timeline(self):
+        note = self.add()
+        status, edited = self.call(notes.update_note, "u2", note_id=note["id"], body={"body": "Call in March", "version": 1})
+        self.assertEqual((status, edited["body"], edited["version"], edited["created_by"]), (200, "Call in March", 2, "u1"))
+        self.assertIn("Call after the trade show", self.entries()[0])
+        # The same version again is stale; no version is refused; the same text changes nothing.
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Other", "version": 1})[0], 409)
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Other"})[0], 400)
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Call in March", "version": 2})[1]["version"], 2)
+        self.assertEqual(self.call(notes.update_note, note_id="nothing", body={"body": "Other", "version": 1})[0], 404)
+        self.assertEqual((self.get("SELECT body FROM company_note"), len(self.entries())), (["Call in March"], 1))
+
+    def test_an_edit_that_another_edit_overtook_is_refused_and_writes_nothing(self):
+        note = self.add()
+        self.later(f"UPDATE company_note SET body = 'Theirs', version = 2 WHERE id = '{note['id']}'")
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Mine", "version": 1})[0], 409)
+        self.assertEqual((self.get("SELECT body FROM company_note"), self.entries()), (["Theirs"], []))
+
+    def test_no_entry_is_written_for_an_edit_of_a_version_that_is_gone_although_the_text_is_back(self):
+        note = self.add("X")
+        # Two edits arrive between the read and the write: to another text and back, so the text is as read.
+        self.later(f"UPDATE company_note SET version = 3 WHERE id = '{note['id']}'")
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Mine", "version": 1})[0], 409)
+        self.assertEqual((self.get("SELECT body, version FROM company_note")[0], self.entries()), ("X", []))
+
+    def test_the_timeline_takes_no_note_any_more(self):
+        for body in ({"body": "No kind"}, {"kind": "NOTE", "body": "A note"}):
+            self.assertEqual(self.call(api.create_activity, company_id="c1", body=body)[0], 400, body)
+        status, entry = self.call(api.create_activity, company_id="c1", body={"kind": "CALL", "body": "Called"})
+        self.assertEqual((status, entry["kind"]), (201, "CALL"))
+        self.assertEqual(self.call(api.update_activity, activity_id=entry["id"], body={"kind": "NOTE"})[0], 400)
+        # The database refuses it too, also for an entry that names no kind.
+        for sql in ("INSERT INTO activity (id, company_id, kind) VALUES ('n9', 'c1', 'NOTE')", "INSERT INTO activity (id, company_id) VALUES ('n9', 'c1')"):
+            with self.assertRaises(Exception):
+                self.put(sql)
+
+    def test_a_note_is_work_on_a_company_so_the_undo_of_its_import_keeps_it(self):
+        self.put("INSERT INTO import_batch (id, source, file_name) VALUES ('i1', 'CSV', 'leads.csv')")
+        self.put("INSERT INTO company (id, name, stage, import_batch_id) VALUES ('k1', 'One', 'LEAD', 'i1'), ('k2', 'Two', 'LEAD', 'i1')")
+        self.assertEqual(self.call(notes.create_note, company_id="k2", body={"body": "Met them"})[0], 201)
+        self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["k1"])
+        self.put("DELETE FROM company WHERE id = 'k2'")
+        self.assertEqual(self.get("SELECT COUNT(*) FROM company_note"), [0])  # the notes go with the company
 
 
 if __name__ == "__main__":

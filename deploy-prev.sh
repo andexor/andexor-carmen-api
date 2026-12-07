@@ -215,13 +215,27 @@ fi
 echo "ok: the timeline does not name the column is_primary"
 
 # The timeline and tasks (specs/003-activities-and-tasks/spec.md). Both hang off the test company.
-expect 201 '"kind":"NOTE"' -X POST "${JSON[@]}" -d '{"body":"Smoke note"}' "${BASE}/companies/${ID}/activities"
-expect 200 '"body":"Smoke note, edited"' -X PATCH "${JSON[@]}" -d '{"body":"Smoke note, edited"}' "${BASE}/activities/$(jq -r '.id' "${BODY}")"
+expect 201 '"kind":"CALL"' -X POST "${JSON[@]}" -d '{"kind":"CALL","body":"Smoke call"}' "${BASE}/companies/${ID}/activities"
+expect 200 '"body":"Smoke call, edited"' -X PATCH "${JSON[@]}" -d '{"body":"Smoke call, edited"}' "${BASE}/activities/$(jq -r '.id' "${BODY}")"
+# The kind NOTE is retired (specs/105-company-notes/spec.md): an entry names what happened, and a note is a company note.
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"body":"No kind"}' "${BASE}/companies/${ID}/activities"
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"kind":"NOTE","body":"A note"}' "${BASE}/companies/${ID}/activities"
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"kind":"SYSTEM"}' "${BASE}/companies/${ID}/activities"
 # The stage change above wrote an automatic entry, and it is permanent.
 expect 200 '"kind":"STAGE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=STAGE_CHANGE"
 ENTRY=$(jq -r '.items[0].id' "${BODY}")
 expect 409 '"error":"CONFLICT"' -X PATCH "${JSON[@]}" -d '{"body":"edited"}' "${BASE}/activities/${ENTRY}"
+# Notes (specs/105-company-notes/spec.md): apart from the timeline, and an edit names the version it read.
+expect 201 '"version":1' -X POST "${JSON[@]}" -d '{"body":"Smoke note of the company"}' "${BASE}/companies/${ID}/notes"
+NOTE=$(jq -r '.id' "${BODY}")
+expect 200 '"total":1' "${BASE}/companies/${ID}/notes"
+expect 200 '"version":2' -X PATCH "${JSON[@]}" -d '{"body":"Smoke note, changed","version":1}' "${BASE}/notes/${NOTE}"
+expect 409 '"error":"CONFLICT"' -X PATCH "${JSON[@]}" -d '{"body":"Too late","version":1}' "${BASE}/notes/${NOTE}"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"body":"No version"}' "${BASE}/notes/${NOTE}"
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"body":""}' "${BASE}/companies/${ID}/notes"
+expect 200 '"body":"Smoke note, changed"' "${BASE}/companies/${ID}/notes"
+# The edit is on the timeline with the text it replaced; the note itself is not.
+expect 200 'Smoke note of the company' "${BASE}/companies/${ID}/activities?kind=SYSTEM"
 # A date in another form is stored in ISO 8601 form.
 expect 201 '"due_date":"2026-12-01"' -X POST "${JSON[@]}" \
     -d "{\"title\":\"Smoke task\",\"company_id\":\"${ID}\",\"due_date\":\"12/1/2026\"}" "${BASE}/tasks"
@@ -637,7 +651,7 @@ if [[ "$(jq -c '[(.items | length), ([.items[] | select(.is_primary == 1)] | len
     exit 1
 fi
 echo "ok: the lead has two contacts, one of them primary"
-expect 200 '"body":"Please call me"' "${BASE}/companies/${LEAD_ID}/activities"
+expect 200 '"body":"A message came with the lead: Please call me"' "${BASE}/companies/${LEAD_ID}/activities?kind=SYSTEM"
 expect 200 '"added":2' "${JSON[@]}" \
     -d "{\"domain\":\"${MTAG}.example\",\"source\":\"GRASS_SPIDER\",\"facts\":[{\"key\":\"registrar\",\"value\":\"Example Registrar\"},{\"key\":\"mx\",\"value\":\"none\"}]}" "${BASE}/machine/facts"
 expect 200 '"source":"GRASS_SPIDER"' "${BASE}/companies/${LEAD_ID}/facts?key=registrar"

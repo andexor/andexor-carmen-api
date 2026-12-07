@@ -233,6 +233,18 @@ class Company(Row):
     geographic_scale_by_person: int = Field(description="0 or 1")
 
 
+class CompanyNote(Row):
+    """One row of the table company_note."""
+
+    id: str
+    company_id: str
+    body: str
+    version: int
+    created_by: str | None
+    created_at: str = Field(description="A time in UTC, ISO 8601")
+    updated_at: str = Field(description="A time in UTC, ISO 8601")
+
+
 class CompanyService(Row):
     """One row of the table company_service."""
 
@@ -616,6 +628,13 @@ class ModelBody(BaseModel):
     sort_order: int | None = None
     input_usd_per_mtok: float | None = None
     output_usd_per_mtok: float | None = None
+
+
+class NoteBody(BaseModel):
+    """The fields a body may set: records.NOTE_FIELDS. Which ones a route needs is checked by the code."""
+
+    body: str | None = None
+    version: int | None = None
 
 
 class RunBody(BaseModel):
