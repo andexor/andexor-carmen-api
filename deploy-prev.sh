@@ -702,6 +702,9 @@ expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-0000
 expect 200 "\"logo_website\":\"https://www.up-${STAG}.example\"" "${BASE}/companies/${UPCO}"
 expect 200 '"logo_at":null' "${BASE}/companies/${UPCO}"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/${UPCO}/logo"
+# A person asks again, in every run, so that the call's answer is compared with the contract in every run
+# (the test company below is asked only until it has its logo). A name under .example still has no icon.
+expect 200 '"logo_at":null' -X POST "${BASE}/companies/${UPCO}/logo"
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${SCO}/logo"
 # A logo that is served needs a real site with an icon. One company holds it and is used again by every
 # run, as in test-ai.sh, so the site is asked only until its icon is stored: by the run that finds none.
