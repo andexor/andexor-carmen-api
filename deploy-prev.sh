@@ -697,6 +697,38 @@ expect 200 '"source":"UPTIME_CHECK"' "${BASE}/companies/${UPCO}/facts?key=uptime
 # A company with no website cannot be measured, and an unknown company is not found.
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${SCO}/uptime"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-00000000dead/uptime"
+# The logo (specs/102-company-logo/spec.md). A scheduler run looked for the icon of the new lead's site,
+# this one or the hourly one. A name under .example has none, so the result is recorded with no logo.
+expect 200 "\"logo_website\":\"https://www.up-${STAG}.example\"" "${BASE}/companies/${UPCO}"
+expect 200 '"logo_at":null' "${BASE}/companies/${UPCO}"
+expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/${UPCO}/logo"
+# A person asks again, in every run, so that the call's answer is compared with the contract in every run
+# (the test company below is asked only until it has its logo). A name under .example still has no icon.
+expect 200 '"logo_at":null' -X POST "${BASE}/companies/${UPCO}/logo"
+expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${SCO}/logo"
+# A logo that is served needs a real site with an icon. One company holds it and is used again by every
+# run, as in test-ai.sh, so the site is asked only until its icon is stored: by the run that finds none.
+expect 200 '"items"' "${BASE}/companies?q=mozilla.org"
+LOGOCO=$(jq -r '[.items[] | select(.domain == "mozilla.org")][0].id // empty' "${BODY}")
+if [[ -z "${LOGOCO}" ]]; then
+    expect 201 '"domain":"mozilla.org"' "${JSON[@]}" -d '{"name":"Logo test","website":"https://www.mozilla.org"}' "${BASE}/companies"
+    LOGOCO=$(jq -r '.id' "${BODY}")
+fi
+expect 200 '"logo_website"' "${BASE}/companies/${LOGOCO}"
+# The site may not answer once: it is asked up to three times before the step fails.
+for attempt in 1 2 3; do
+    [[ "$(jq -r '.logo_at // empty' "${BODY}")" != "" ]] && break
+    expect 200 '"logo_at"' -X POST "${BASE}/companies/${LOGOCO}/logo"
+done
+if [[ "$(jq -r '.logo_at // empty' "${BODY}")" == "" ]]; then
+    echo "FAILED: no icon of www.mozilla.org could be stored in three tries" >&2
+    exit 1
+fi
+expect 200 '' "${BASE}/companies/${LOGOCO}/logo"
+if ! grep -qi '^content-type: image/' "${HEAD}"; then
+    echo "FAILED: the logo was not answered as an image: $(grep -i '^content-type' "${HEAD}")" >&2
+    exit 1
+fi
 expect 200 '"status":"EXPIRED"' "${BASE}/agreements/${ENDED}"
 expect 200 '"status":"COMPLETED"' "${BASE}/agreements/${PROJECT}"
 # Service proposals (specs/025-service-proposals/spec.md). Completing the one-time agreement queued

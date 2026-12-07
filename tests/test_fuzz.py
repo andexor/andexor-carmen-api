@@ -86,6 +86,7 @@ class Queue:
 class Env:
     DB: Database
     DOCS: Bucket
+    LOGOS: Bucket
     RUNS: Queue
     EMAIL_PROVIDER = "STUB"
     DEV_USER_EMAIL = "fuzz@test.example"  # no request here has Cf-Ray, so this is the caller, the first and an ADMIN
@@ -102,7 +103,7 @@ class Env:
             previous.link.close()
         shared.execute("PRAGMA foreign_keys = ON")
         database.link = shared
-        vars(self).update(DB=database, DOCS=Bucket(), RUNS=Queue())
+        vars(self).update(DB=database, DOCS=Bucket(), LOGOS=Bucket(), RUNS=Queue())
         found = {name: str(shared.execute(f"SELECT id FROM {table} LIMIT 1").fetchone()[0]) for name, table in SEEDED_FROM.items()}
         return {**PATH_IDS, **found}
 
@@ -205,7 +206,7 @@ def fuzz() -> tuple[dict[str, list[str]], set[str], int]:
 class Fuzz(unittest.TestCase):
     def test_no_generated_request_is_a_server_error_or_gets_an_undescribed_answer(self) -> None:
         site = unittest.mock.AsyncMock(return_value={"up": 1})  # no website is asked anything
-        with unittest.mock.patch.dict(sys.modules, runtime()), unittest.mock.patch.object(access, "js_module", unittest.mock.MagicMock()), unittest.mock.patch.object(pages, "check_site", site):
+        with unittest.mock.patch.dict(sys.modules, runtime()), unittest.mock.patch.object(access, "js_module", unittest.mock.MagicMock()), unittest.mock.patch.object(pages, "check_site", site), unittest.mock.patch.object(pages, "find_icon", unittest.mock.AsyncMock(return_value=None)):
             logging.disable(logging.CRITICAL)  # thousands of refusals are the point; their lines are not
             try:
                 faults, never, count = fuzz()

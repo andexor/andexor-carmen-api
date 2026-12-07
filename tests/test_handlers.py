@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import app as api  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
+import logos  # noqa: E402
 import outbox  # noqa: E402
 import preferences  # noqa: E402
 import proposals  # noqa: E402
@@ -1504,6 +1505,125 @@ class Patterns(Harness):
         lists = {"unsent": [{"kind": "RENEWAL_ALERT", "subject": f"S{number}", "status": "FAILED", "created_at": "x"} for number in range(60)]}
         text = notify.digest_sections(lists)
         self.assertIn("S59", text)
+
+
+class Logos(Harness):
+    """specs/102-company-logo/spec.md."""
+
+    PNG = (b"\x89PNG\r\n\x1a\n" + b"0" * 20, "image/png")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put("UPDATE company SET website = 'https://acme.example', domain = 'acme.example' WHERE id = 'c1'")
+        self.bucket = unittest.mock.AsyncMock()
+        self.asked: list[object] = []
+        self.keys: list[str] = []
+
+    def step(self, icon: Any, keep: Any = None) -> int:
+        async def find(website: object, most: int) -> Any:
+            self.asked.append(website)
+            return icon
+
+        async def put(env: Any, company_id: str, found: Any) -> str:
+            self.keys.append(f"{company_id}/k{len(self.keys) + 1}")
+            await env.LOGOS.put(self.keys[-1], found)
+            return self.keys[-1]
+
+        env = type("Env", (), {"DB": self.database, "LOGOS": self.bucket})()
+        with unittest.mock.patch.object(pages, "find_icon", find), unittest.mock.patch.object(logos, "keep", keep or put):
+            return asyncio.run(logos.logo_checks(env, {}))
+
+    def marks(self) -> list[Any]:
+        return self.database.link.execute("SELECT logo_website, logo_at IS NOT NULL, updated_at = created_at, logo_key FROM company WHERE id = 'c1'").fetchone()
+
+    def test_an_icon_is_looked_for_once_for_each_website(self):
+        self.assertEqual((self.step(self.PNG), tuple(self.marks())), (1, ("https://acme.example", 1, 1, "c1/k1")))
+        self.bucket.put.assert_awaited_once_with("c1/k1", self.PNG)
+        self.bucket.delete.assert_not_awaited()
+        self.assertEqual((self.step(self.PNG), self.asked), (0, ["https://acme.example"]))  # not asked a second time
+        # A new website is looked at again. It has no icon, so the icon of the earlier website goes, the row first.
+        self.put("UPDATE company SET website = 'https://new.example', domain = 'new.example' WHERE id = 'c1'")
+        self.assertEqual((self.step(None), tuple(self.marks())), (1, ("https://new.example", 0, 1, None)))
+        self.bucket.delete.assert_awaited_once_with("c1/k1")
+
+    def test_a_result_is_not_recorded_for_a_website_that_changed_meanwhile(self):
+        self.later("UPDATE company SET website = 'https://other.example' WHERE id = 'c1'")
+        self.assertEqual((self.step(self.PNG), tuple(self.marks())[:2]), (0, (None, 0)))
+        self.bucket.delete.assert_awaited_once_with("c1/k1")  # the run that lost deletes what it stored, and nothing else
+        self.assertEqual(self.call(logos.fetch_logo, company_id="c2")[0], 409)  # no website
+        with unittest.mock.patch.object(pages, "find_icon", unittest.mock.AsyncMock(return_value=None)):
+            self.later("UPDATE company SET website = 'https://third.example' WHERE id = 'c1'")
+            self.assertEqual(self.call(logos.fetch_logo, company_id="c1")[0], 409)
+        self.assertEqual(tuple(self.marks())[:2], (None, 0))
+
+    def test_the_second_of_two_runs_changes_nothing(self):
+        self.step(self.PNG)
+        # Another run read the company while it was due, found nothing, and writes after the first.
+        asyncio.run(self.database.batch([self.database.prepare(logos.MARK_DUE).bind("https://acme.example", None, "c1")]))
+        self.assertEqual(tuple(self.marks()), ("https://acme.example", 1, 1, "c1/k1"))
+
+    def test_the_row_names_an_icon_that_is_there_whoever_writes_last(self):
+        # A person asks again while the scheduler's result is in: each stores under a key of its own, the
+        # row names the last one recorded, and only the one it named before is deleted.
+        self.step(self.PNG)
+        env = type("Env", (), {"DB": self.database, "LOGOS": self.bucket})()
+        scope = {"type": "http", "env": env, "state": {"identity": {"id": "u1", "role": "ADMIN", "machine": False}, "request_id": "test"}}
+        with unittest.mock.patch.object(pages, "find_icon", unittest.mock.AsyncMock(return_value=self.PNG)), unittest.mock.patch.object(logos, "keep", unittest.mock.AsyncMock(return_value="c1/again")):
+            answer = asyncio.run(logos.fetch_logo(request=api.Request(scope), company_id="c1"))
+        self.assertEqual((answer.status_code, self.marks()[3]), (200, "c1/again"))
+        self.bucket.delete.assert_awaited_once_with("c1/k1")
+
+    def test_a_page_on_a_shared_site_gets_no_logo_and_is_not_asked(self):
+        self.put("UPDATE company SET website = 'https://www.facebook.com/acme', domain = NULL WHERE id = 'c1'")
+        self.assertEqual((self.step(self.PNG), self.asked, tuple(self.marks())[:2]), (1, [], ("https://www.facebook.com/acme", 0)))
+        self.bucket.delete.assert_not_awaited()
+
+    def test_an_icon_that_could_not_be_stored_leaves_the_company_due(self):
+        self.assertEqual((self.step(self.PNG, unittest.mock.AsyncMock(side_effect=OSError("bucket down"))), tuple(self.marks())[:2]), (0, (None, 0)))
+
+    def test_only_an_image_is_served(self):
+        class Piece(bytes):
+            def to_bytes(self) -> bytes:
+                return bytes(self)
+
+        class Stored:
+            def __init__(self, data: bytes) -> None:
+                self.data = data
+
+            @property
+            async def body(self) -> Any:
+                yield Piece(self.data)
+
+        def read(data: bytes | None) -> Any:
+            bucket = unittest.mock.AsyncMock()
+            bucket.get.return_value = None if data is None else Stored(data)
+            scope = {"type": "http", "env": type("Env", (), {"DB": self.database, "LOGOS": bucket})(), "state": {"identity": {"id": "u1"}, "request_id": "test"}}
+            return asyncio.run(logos.read_logo(request=api.Request(scope), company_id="c1"))
+
+        self.assertEqual(read(self.PNG[0]).status_code, 404)  # the row names no logo
+        self.step(self.PNG)
+        answer = read(self.PNG[0])
+        self.assertEqual((answer.status_code, answer.media_type, answer.body, answer.headers["x-content-type-options"]), (200, "image/png", self.PNG[0], "nosniff"))
+        self.assertEqual((read(b"<script>").status_code, read(None).status_code), (404, 404))
+
+    def test_the_icon_links_of_a_page_are_the_touch_icon_first_and_favicon_last(self):
+        html = '<link rel="stylesheet" href="/a.css"><link rel="shortcut icon" href="/s.ico"><link rel="icon" href="data:image/png;base64,AA"><link rel="icon" href="//cdn.acme.example/i.png"><link rel="apple-touch-icon" href="touch.png"><link rel="icon" href="http://10.0.0.1/i.png">'
+        self.assertEqual(pages.icon_links("https://acme.example/home/", html), ["https://acme.example/home/touch.png", "https://acme.example/s.ico", "https://acme.example/favicon.ico"])
+        self.assertEqual(pages.icon_links("https://acme.example", ""), ["https://acme.example/favicon.ico"])
+        for data, kind in ((self.PNG[0], "image/png"), (b"\xff\xd8\xff\xe0", "image/jpeg"), (b"GIF89a", "image/gif"), (b"\x00\x00\x01\x00\x01", "image/x-icon"), (b"RIFF0000WEBPVP8 ", "image/webp"), (b"<svg xmlns", None), (b"<html>", None), (b"", None)):
+            self.assertEqual(pages.image_type(data), kind)
+
+    def test_an_icon_is_found_only_on_a_site_that_answers(self):
+        async def page(url: str) -> Any:
+            return (url, '<link rel="icon" href="/i.png">')
+
+        async def icon(url: str, most: int) -> Any:
+            return self.PNG if url.endswith("favicon.ico") else None
+
+        self.assertEqual(asyncio.run(pages.find_icon("acme.example", 9, page, icon)), self.PNG)
+        down = unittest.mock.AsyncMock(return_value="https://acme.example: no answer in 10 seconds")
+        self.assertIsNone(asyncio.run(pages.find_icon("acme.example", 9, down, icon)))
+        self.assertIsNone(asyncio.run(pages.find_icon("localhost", 9, page, icon)))
 
 
 if __name__ == "__main__":

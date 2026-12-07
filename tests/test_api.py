@@ -312,7 +312,7 @@ class Routes(unittest.TestCase):
 
     def test_a_scheduler_run_with_no_database_fails_as_an_answer(self):
         answer = asyncio.run(scheduler.run_scheduler(SimpleNamespace(DB=None)))
-        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "digest": None, "failed": ["load_settings"]})
+        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "digest": None, "failed": ["load_settings"]})
 
     def test_health_names_the_version_that_answers(self):
         def ask(env: object) -> object:
@@ -890,7 +890,8 @@ class Config(unittest.TestCase):
     def test_preview_never_shares_data_with_production(self):
         preview = self.config["env"]["preview"]
         self.assertNotEqual(preview["d1_databases"][0]["database_id"], self.config["d1_databases"][0]["database_id"])
-        self.assertNotEqual(preview["r2_buckets"][0]["bucket_name"], self.config["r2_buckets"][0]["bucket_name"])
+        # No bucket of the preview is a bucket of production, whichever binding names it.
+        self.assertEqual({bucket["bucket_name"] for bucket in preview["r2_buckets"]} & {bucket["bucket_name"] for bucket in self.config["r2_buckets"]}, set())
         self.assertNotEqual(preview["queues"]["producers"][0]["queue"], self.config["queues"]["producers"][0]["queue"])
         # A missing key under env.preview is inherited from production, so each of these is looked at itself.
         # The preview has a route of its own: with none it would take production's address.
@@ -907,7 +908,13 @@ class Config(unittest.TestCase):
             self.assertNotIn(only_preview, self.config["vars"])
         for environment in (self.config, preview):
             self.assertEqual(environment["d1_databases"][0]["binding"], "DB")
-            self.assertEqual(environment["r2_buckets"][0]["binding"], "DOCS")
+            # Documents and logos are apart (specs/102-company-logo/spec.md). The scripts read the documents' bucket first.
+            self.assertEqual([bucket["binding"] for bucket in environment["r2_buckets"]], ["DOCS", "LOGOS"])
+            self.assertEqual(len({bucket["bucket_name"] for bucket in environment["r2_buckets"]}), 2)
+            # All data is stored in the United States (constitution, principle XII): a bucket binding names the
+            # jurisdiction. A database's is not in this file; tools/migrate.py refuses one outside it.
+            for held in environment["r2_buckets"]:
+                self.assertEqual(held.get("jurisdiction"), "us", held["bucket_name"])
             self.assertEqual(environment["queues"]["producers"][0]["binding"], "RUNS")
             # The provider keys are bound in both, so that an adapter can be tried on the preview first.
             self.assertEqual([secret["binding"] for secret in environment["secrets_store_secrets"]], ["CLAUDE_API_KEY", "TYPESAFE_API_KEY"])
