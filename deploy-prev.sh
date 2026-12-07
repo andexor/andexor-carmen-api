@@ -487,7 +487,7 @@ expect 200 '"geographic_scale_by_person":1' -X PATCH "${JSON[@]}" -d '{"geograph
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"geographic_scale":"GLOBAL"}' "${BASE}/companies/${ID}"
 # The company list (specs/106-company-list-filters/spec.md): several values of a filter, every sort in both
 # directions, the quick reason in every item, and the options of each filter with their counts.
-expect 200 "\"id\":\"${ID}\"" "${BASE}/companies?stage=LEAD&stage=PROSPECT&stage=CUSTOMER&geographic_scale=NATIONAL&geographic_scale=LOCAL&sort=created&limit=200"
+expect 200 "\"id\":\"${ID}\"" "${BASE}/companies?stage=LEAD&stage=PROSPECT&stage=CUSTOMER&stage=FORMER&stage=DISQUALIFIED&geographic_scale=NATIONAL&geographic_scale=LOCAL&sort=created&limit=200"
 expect 200 '"reason":' "${BASE}/companies?sort=recommendation&order=desc&limit=5"
 for SORTED in name created fit need place postal_code stage recommendation next_task last_activity; do
     expect 200 '"total":' "${BASE}/companies?sort=${SORTED}&order=asc&limit=2" > /dev/null
