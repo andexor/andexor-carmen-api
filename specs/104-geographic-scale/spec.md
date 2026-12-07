@@ -64,6 +64,8 @@ The issue asks to remove the rubric question "Do they sell to local customers?" 
 
 Migration `0054_geographic_scale`: the SRT domain, the columns `company.geographic_scale` and `company.geographic_scale_by_person`, the key `geographic_scale` in `enrichment_key`, and the trigger. It only adds, so the code that is running keeps working.
 
+Migration `0055_geographic_scale_wording`: the wording of the key that a model reads. The first real run gave no scale for a company that says it serves "businesses in all geographies", because the first wording read as if only a list of customer locations were evidence. What the business says about whom and where it serves is evidence too.
+
 ## How this breaks
 
 | What goes wrong | What happens |
