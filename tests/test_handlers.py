@@ -13,6 +13,7 @@ import pathlib
 import sqlite3
 import sys
 import unittest
+import uuid
 from datetime import date
 import unittest.mock
 from collections.abc import Callable
@@ -30,6 +31,7 @@ import notes  # noqa: E402
 import outbox  # noqa: E402
 import preferences  # noqa: E402
 import proposals  # noqa: E402
+import questions  # noqa: E402
 import reports  # noqa: E402
 import runs  # noqa: E402
 import scheduler  # noqa: E402
@@ -1020,7 +1022,7 @@ class Handlers(Harness):
         message("alert", "RENEWAL_ALERT", "FAILED", 30)
         message("digest-failed", "DAILY_DIGEST", "FAILED", 24)
         named = lambda: [row[1] for row in self.database.link.execute(scheduler.UNSENT)]  # noqa: E731
-        self.assertEqual(named(), ["alert", "digest-failed"])
+        self.assertEqual(named(), ["digest-failed", "alert"])  # the newest first
         message("digest-sent", "DAILY_DIGEST", "SENT", 2)
         self.assertEqual(named(), [])
 
@@ -1758,6 +1760,141 @@ class Notes(Harness):
         self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["k1"])
         self.put("DELETE FROM company WHERE id = 'k2'")
         self.assertEqual(self.get("SELECT COUNT(*) FROM company_note"), [0])  # the notes go with the company
+
+
+class Questions(Harness):
+    """specs/107-questions/spec.md."""
+
+    def report(self, run: str, recommendation: str | None, company: str = "c1", apply: bool = True) -> None:
+        sql = "INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, recommendation) SELECT ?, ?, 'SCORING', id, 'SUCCEEDED', ? FROM ai_model LIMIT 1"
+        self.put(sql, run, company, recommendation)
+        if apply:
+            self.apply(run)
+
+    def apply(self, run: str) -> None:
+        self.assertEqual(self.call(runs.apply_run, run_id=run)[0], 200)
+        # Two applies of a test can fall in one millisecond, which no two applies of one company do: date each one.
+        self.applied = getattr(self, "applied", 0) + 1
+        self.put("UPDATE ai_run SET applied_at = ? WHERE id = ?", f"2026-01-01T00:00:{self.applied:02d}.000Z", run)
+
+    def changes(self) -> list[Any]:
+        return self.database.link.execute("SELECT previous_run_id, ai_run_id, from_recommendation, to_recommendation FROM qna WHERE kind = 'RECOMMENDATION_CHANGE' ORDER BY rowid").fetchall()
+
+    def ask(self, **body: Any) -> dict[str, Any]:
+        status, question = self.call(questions.create_question, company_id="c1", body={"question": "Why now?", **body})
+        self.assertEqual(status, 201)
+        return question
+
+    def answer(self, question: str, text: str, user: str = "u1") -> dict[str, Any]:
+        status, entry = self.call(questions.create_answer, user, question_id=question, body={"body": text})
+        self.assertEqual(status, 201)
+        return entry
+
+    def test_a_report_with_another_recommendation_raises_one_question(self):
+        self.report("ra", "MAYBE")
+        self.report("rb", "MAYBE")
+        self.assertEqual(self.changes(), [])  # the first report, and one that says the same
+        self.report("rc", "REACH_OUT")
+        self.assertEqual(self.changes(), [("rb", "rc", "MAYBE", "REACH_OUT")])
+        self.apply("rc")  # applied again: the same pair
+        self.report("rd", None)  # a run that gave no recommendation asks nothing
+        self.report("never", "SKIP", apply=False)
+        self.assertEqual(len(self.changes()), 1)
+        self.report("re", "SKIP")  # back and forth: one question for each change, against the last report that recommended
+        self.assertEqual(self.changes()[1:], [("rc", "re", "REACH_OUT", "SKIP")])
+
+    def test_two_scores_that_finish_at_once_raise_one_question(self):
+        self.report("ra", "MAYBE")
+        self.report("rb", "REACH_OUT", apply=False)
+        # The other delivery wrote the question of the same pair between this apply's read and its write.
+        self.later("INSERT INTO qna (id, company_id, kind, ai_run_id, previous_run_id, from_recommendation, to_recommendation) VALUES ('q0', 'c1', 'RECOMMENDATION_CHANGE', 'rb', 'ra', 'MAYBE', 'REACH_OUT')")
+        self.assertEqual(self.call(runs.apply_run, run_id="rb")[0], 200)
+        self.assertEqual(self.changes(), [("ra", "rb", "MAYBE", "REACH_OUT")])
+        for _ in range(2):
+            self.put(runs.CHANGE_QUESTION, str(uuid.uuid4()), "rb")
+        self.assertEqual(self.get("SELECT COUNT(*) FROM qna"), [1])
+
+    def test_a_person_asks_any_number_about_a_report_or_the_company(self):
+        self.report("ra", "MAYBE")
+        self.report("open", "SKIP", apply=False)
+        self.put("INSERT INTO company (id, name, stage) VALUES ('c9', 'Other', 'LEAD')")
+        self.report("theirs", "MAYBE", company="c9")
+        about = self.ask(ai_run_id="ra")
+        self.assertEqual((about["kind"], about["question"], about["report"]["id"], about["answers"], about["created_by"]), ("ASKED", "Why now?", "ra", [], "u1"))
+        self.ask(ai_run_id="ra")  # the same words about the same report
+        self.assertEqual(self.ask()["report"], None)
+        refused: tuple[dict[str, Any], ...] = ({"question": "x" * 1001}, {"question": " "}, {}, {"question": "Q", "ai_run_id": "theirs"}, {"question": "Q", "ai_run_id": "open"}, {"question": "Q", "ai_run_id": "none"})
+        for body in refused:
+            self.assertEqual(self.call(questions.create_question, company_id="c1", body=body)[0], 400, body)
+        self.assertEqual(self.call(questions.create_question, company_id="nobody", body={"question": "Q"})[0], 404)
+        self.assertEqual((self.get("SELECT COUNT(*) FROM qna"), self.entries()[1:]), ([3], []))  # no timeline entry for a question
+        # The database refuses a report of another company too.
+        with self.assertRaises(Exception):
+            self.put("INSERT INTO qna (id, company_id, kind, ai_run_id, question) VALUES ('bad', 'c1', 'ASKED', 'theirs', 'Q')")
+
+    def test_two_answers_at_once_are_two_entries_and_the_question_is_no_longer_open(self):
+        first, second = self.ask(), self.ask(question="And then?")
+        self.put("UPDATE qna SET created_at = '2026-12-01T00:00:00Z' WHERE id = ?", first["id"])  # asked earlier: within one second the order is by id
+        opened = self.call(questions.open_questions, limit=50, cursor=0)[1]
+        self.assertEqual((opened["total"], [item["id"] for item in opened["items"]], opened["items"][0]["company_name"]), (2, [second["id"], first["id"]], "Acme"))  # the newest first
+        listed = self.call(api.list_companies, limit=50, cursor=0)[1]["items"]
+        self.assertEqual([item["next_question"]["id"] for item in listed if item["id"] == "c1"], [first["id"]])
+        # Another person's answer arrives between this one's start and its write: both stay.
+        self.later(f"INSERT INTO qna_answer (id, qna_id, body, created_by) VALUES ('a0', '{first['id']}', 'Theirs', 'u2')")
+        mine = self.answer(first["id"], "Mine")
+        self.assertEqual((mine["version"], mine["created_by"]), (1, "u1"))
+        # The list of a company holds the open questions unless all are asked for, the newest first.
+        status, listed = self.call(questions.list_questions, company_id="c1", limit=50, cursor=0)
+        self.assertEqual((status, listed["total"], [item["id"] for item in listed["items"]]), (200, 1, [second["id"]]))
+        listed = self.call(questions.list_questions, company_id="c1", status="ALL", limit=50, cursor=0)[1]
+        self.assertEqual((listed["total"], [item["id"] for item in listed["items"]]), (2, [second["id"], first["id"]]))
+        self.assertEqual(sorted(entry["body"] for entry in listed["items"][1]["answers"]), ["Mine", "Theirs"])
+        self.put("UPDATE qna_answer SET created_at = '2026-12-02T00:00:00Z' WHERE id = 'a0'")
+        listed = self.call(questions.list_questions, company_id="c1", status="ALL", limit=50, cursor=0)[1]
+        self.assertEqual([entry["body"] for entry in listed["items"][1]["answers"]], ["Mine", "Theirs"])  # the newest entry first
+        opened = self.call(questions.open_questions, limit=50, cursor=0)[1]
+        self.assertEqual((opened["total"], opened["items"][0]["id"]), (1, second["id"]))
+        self.put("UPDATE company SET archived_at = '2026-12-01T00:00:00Z' WHERE id = 'c1'")
+        self.assertEqual(self.call(questions.open_questions, limit=50, cursor=0)[1], {"items": [], "total": 0, "next_cursor": None})
+        for body, status in (({"body": "x" * 4001}, 400), ({"body": ""}, 400), ({}, 400)):
+            self.assertEqual(self.call(questions.create_answer, question_id=first["id"], body=body)[0], status, body)
+        self.assertEqual(self.call(questions.create_answer, question_id="nothing", body={"body": "x"})[0], 404)
+        self.assertEqual(self.call(questions.list_questions, company_id="nobody", limit=50, cursor=0)[0], 404)
+
+    def test_the_task_list_holds_the_open_tasks_unless_all_are_asked_for(self):
+        # specs/108-newest-first-open-first/spec.md.
+        self.put("INSERT INTO task (id, company_id, title, status, completed_at) VALUES ('t1', 'c1', 'Call', 'OPEN', NULL), ('t2', 'c1', 'Called', 'DONE', '2026-12-01T00:00:00Z'), ('t3', 'c1', 'Dropped', 'CANCELLED', NULL)")
+        for given, ids in (({}, ["t1"]), ({"status": "ALL"}, ["t1", "t2", "t3"]), ({"status": "DONE"}, ["t2"])):
+            status, listed = self.call(api.list_tasks, company_id="c1", limit=50, cursor=0, **given)
+            self.assertEqual((status, listed["total"], sorted(item["id"] for item in listed["items"])), (200, len(ids), ids), given)
+
+    def test_only_the_author_edits_an_entry_and_names_the_version_read(self):
+        entry = self.answer(self.ask()["id"], "The owner changed")
+        edit: dict[str, Any] = {"answer_id": entry["id"], "body": {"body": "A new owner", "version": 1}}
+        self.assertEqual(self.call(questions.update_answer, "u2", **edit)[0], 403)
+        status, edited = self.call(questions.update_answer, **edit)
+        self.assertEqual((status, edited["body"], edited["version"]), (200, "A new owner", 2))
+        self.assertIn("The owner changed", self.entries()[0])  # the timeline keeps the text that was replaced
+        self.assertEqual(self.call(questions.update_answer, **edit)[0], 409)  # the same version again is stale
+        self.assertEqual(self.call(questions.update_answer, answer_id=entry["id"], body={"body": "Other"})[0], 400)
+        self.assertEqual(self.call(questions.update_answer, answer_id="nothing", body={"body": "Other", "version": 1})[0], 404)
+        # The author's other device saved between this edit's read and its write.
+        self.later(f"UPDATE qna_answer SET body = 'From the phone', version = 3 WHERE id = '{entry['id']}'")
+        self.assertEqual(self.call(questions.update_answer, answer_id=entry["id"], body={"body": "From the desk", "version": 2})[0], 409)
+        self.assertEqual((self.get("SELECT body FROM qna_answer"), len(self.entries())), (["From the phone"], 1))
+
+    def test_a_question_is_work_on_a_company_and_goes_with_it(self):
+        self.put("INSERT INTO import_batch (id, source, file_name) VALUES ('i1', 'CSV', 'leads.csv')")
+        self.put("INSERT INTO company (id, name, stage, import_batch_id) VALUES ('k1', 'One', 'LEAD', 'i1'), ('k2', 'Two', 'LEAD', 'i1')")
+        status, question = self.call(questions.create_question, company_id="k2", body={"question": "Who referred them?"})
+        self.assertEqual(status, 201)
+        self.answer(question["id"], "A customer")
+        self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["k1"])
+        self.report("ra", "MAYBE")
+        self.report("rb", "SKIP")
+        self.ask(ai_run_id="rb")
+        self.put("DELETE FROM company WHERE id IN ('k2', 'c1')")
+        self.assertEqual((self.get("SELECT COUNT(*) FROM qna"), self.get("SELECT COUNT(*) FROM qna_answer")), ([0], [0]))
 
 
 class CompanyList(Harness):

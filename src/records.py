@@ -52,6 +52,9 @@ CONTACT_FIELDS: dict[str, type] = {
 
 ACTIVITY_FIELDS: dict[str, type] = dict.fromkeys(("kind", "body", "occurred_at", "contact_id", "deal_id"), str)
 NOTE_FIELDS: dict[str, type] = {"body": str, "version": int}
+# A question about a company and an entry that answers it (specs/107-questions/spec.md).
+QUESTION_FIELDS: dict[str, type] = {"question": str, "ai_run_id": str}
+ANSWER_FIELDS: dict[str, type] = {"body": str, "version": int}
 TASK_FIELDS: dict[str, type] = dict.fromkeys(
     ("title", "company_id", "deal_id", "agreement_id", "due_date", "status", "owner_id"), str
 )
@@ -361,6 +364,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "parent_agreement_id": ("agreement", "COALESCE(title, type)"),
     "service_id": ("service", "name"),
     "service_ids": ("service", "name"),
+    "ai_run_id": ("ai_run", "'the report of ' || substr(created_at, 1, 10)"),  # the report a question is about
 }
 SWITCHES = frozenset({"by_proposals", "pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search"})
 

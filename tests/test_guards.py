@@ -59,6 +59,14 @@ class Guards(unittest.TestCase):
                 model: Any = route.response_model
                 self.assertTrue({"total", "totals", "row_count"} & set(model.model_fields), route.path)
 
+    def test_a_list_by_date_is_newest_first(self):
+        # specs/108-newest-first-open-first/spec.md. Ascending by a date that has passed is for a job that
+        # takes the oldest work, which names its own LIMIT; a list gets its LIMIT from core.read_page.
+        dates = "created_at|updated_at|occurred_at|uploaded_at|checked_at|finished_at|observed_at|applied_at"
+        oldest_first = re.compile(rf"ORDER BY (?:julianday\()?(?:\w+\.)?(?:{dates})\)?(?! DESC)(?!.*LIMIT)")
+        found = [f"{path.name}:{number}" for path in sorted((ROOT / "src").glob("*.py")) for number, line in enumerate(path.read_text().splitlines(), 1) if oldest_first.search(line)]
+        self.assertEqual(found, [])
+
     def test_no_text_from_a_caller_is_a_like_pattern(self):
         # D1 refuses a LIKE pattern over 50 bytes, and local SQLite does not.
         for name, text in SOURCES.items():
