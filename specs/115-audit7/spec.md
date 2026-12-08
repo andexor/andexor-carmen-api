@@ -15,3 +15,4 @@ Author: Ed Jenkins
 ## Requirements
 
 - **FR-001** (#259): A fact that the uptime checker owns (`records.CHECKER_FACTS`) is written by the checker alone. Every other door answers 400 for such a key: `POST /api/v1/companies/{company_id}/facts` (`WRITE`), `PATCH /api/v1/facts/{fact_id}` (`WRITE`, for the key the fact has and the key it would get), the machine methods `create_lead` and `add_facts` (`MACHINE`), and a CSV import's mapping (`WRITE`).
+- **FR-002** (#260): A measured question is not answered from a fact that the research gives two values for, as for a judged question (`specs/072-add-ai-models/spec.md`).

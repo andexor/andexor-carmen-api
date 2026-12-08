@@ -1155,7 +1155,7 @@ class Handlers(Harness):
 
         env = self.queued("r0")
         self.put("UPDATE ai_run SET status = 'SUCCEEDED' WHERE id = 'r0'")
-        for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("website_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"))):
+        for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("website_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"), ("pagespeed_mobile", "40"), ("pagespeed_mobile", "97"))):
             self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES (?, 'r0', ?, ?)", f"fact{number}", key, value)
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'mobile_friendly', 'NO', 'MANUAL')")
         # What a person entered beats what the research says.
