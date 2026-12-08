@@ -167,7 +167,7 @@ from scores import (
 )
 from runs import RUN_COUNTS, by_the_facts, decided_facts
 from stages import company_stage_move, set_stage
-from scoring import DEFAULT_THRESHOLDS, Row, about, effect, in_use as questions_in_use, points, quick_reason, score, valid_config
+from scoring import DEFAULT_THRESHOLDS, Row, about, effect, in_use as questions_in_use, need_reason, points, quick_reason, score, valid_config
 
 # ---- Reference codes -----------------------------------------------------------------------------
 
@@ -1261,6 +1261,25 @@ async def list_services(request: Request) -> JSONResponse:
     return JSONResponse({"items": result["results"]})
 
 
+@app.get("/api/v1/services/{service_id}/offerings", response_model=contract.Counted[models.ServiceOffering])
+@action(READ)
+async def list_offerings(request: Request, service_id: str) -> JSONResponse:
+    """Every offering of one service, in the order of the offerings, also one that is retired (active 0)."""
+    database = db(request)
+    try:
+        service, found = await database.batch(
+            [
+                database.prepare("SELECT id FROM service WHERE id = ?").bind(service_id),
+                database.prepare("SELECT * FROM service_offering WHERE service_id = ? ORDER BY sort_order, name, id").bind(service_id),
+            ]
+        )
+    except Exception as e:
+        return failed(request, "list_offerings", e)
+    if not service["results"]:
+        return error(request, 404)
+    return JSONResponse({"items": found["results"], "total": len(found["results"])})
+
+
 @app.post("/api/v1/services", response_model=models.Service, status_code=201)
 @action(MANAGE)
 @takes(models.ServiceBody)
@@ -1542,13 +1561,17 @@ async def company_services(request: Request, company_id: str) -> JSONResponse:
     database = db(request)
     try:
         # One batch, so the scores, the lead service, and the answers are of one moment.
-        company, services, stored, found, settings = await database.batch(
+        company, services, stored, found, settings, offerings, needed, links = await database.batch(
             [
                 database.prepare("SELECT id, lead_service_id FROM company WHERE id = ?").bind(company_id),
                 database.prepare("SELECT * FROM service WHERE active = 1 ORDER BY sort_order, name, id"),
                 database.prepare("SELECT * FROM company_service WHERE company_id = ?").bind(company_id),
                 database.prepare(ANSWERS_OF).bind(company_id, company_id),
                 database.prepare(SKIP_LIMITS),
+                # The offerings (specs/114-offerings/spec.md): all that are active, the company's Need of each, and their questions.
+                database.prepare("SELECT * FROM service_offering WHERE active = 1 ORDER BY sort_order, name, id"),
+                database.prepare("SELECT * FROM company_offering WHERE company_id = ?").bind(company_id),
+                database.prepare("SELECT criterion_id, offering_id FROM rubric_criterion_offering"),
             ]
         )
     except Exception as e:
@@ -1561,11 +1584,27 @@ async def company_services(request: Request, company_id: str) -> JSONResponse:
     except Exception as e:
         return failed(request, "read_company_services", e)
     scores: dict[str, Row] = {row["service_id"]: row for row in stored["results"]}
+    needs: dict[str, Row] = {row["offering_id"]: row for row in needed["results"]}
+    asked: dict[str, set[str]] = {}  # the questions of each offering
+    for link in links["results"]:
+        asked.setdefault(link["offering_id"], set()).add(link["criterion_id"])
     items: list[Row] = []
     for service in services["results"]:
         own: Row = scores.get(service["id"], {})
         numbers: Row = {key: own.get(key) for key in ("fit_score", "need_score", "confidence", "recommendation")}
         about_it = [row for row in answers if about(row, service["id"])]
+        under: list[Row] = [offering for offering in offerings["results"] if offering["service_id"] == service["id"]]
+        with_need: list[Row] = [
+            {
+                "offering_id": offering["id"],
+                **{key: offering[key] for key in ("name", "description", "offered")},
+                **{key: needs[offering["id"]][key] for key in ("need_score", "confidence")},
+                "reason": need_reason([row for row in about_it if row["id"] in asked.get(offering["id"], set()) and service["id"] in row["service_ids"]]),
+            }
+            for offering in under
+            if offering["id"] in needs
+        ]
+        with_need.sort(key=lambda row: -row["need_score"])  # the highest Need first; equal ones keep the order of the offerings
         items.append(
             {
                 "service_id": service["id"],
@@ -1574,6 +1613,8 @@ async def company_services(request: Request, company_id: str) -> JSONResponse:
                 "lead": service["id"] == company["results"][0]["lead_service_id"],
                 **numbers,
                 "reason": quick_reason(numbers["recommendation"], numbers["fit_score"], numbers["need_score"], limits, about_it),
+                "offerings": with_need,
+                "other_offerings": len(under) - len(with_need),
             }
         )
     return JSONResponse({"items": items, "total": len(items)})

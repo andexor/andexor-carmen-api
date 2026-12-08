@@ -241,6 +241,18 @@ class ServiceReason(Answer):
     effect: float | None = Field(description="What the answer does to the score: for FIT its weight times the points it earned, for NEED its weight times the points it did not earn. Null with no answer, and for a question that is not in the score")
 
 
+class CompanyOffering(Row):
+    """One offering of a service that a company needs: its own Need and confidence. It has no Fit of its own; its service's Fit holds."""
+
+    offering_id: str
+    name: str
+    description: str | None
+    offered: int
+    need_score: int
+    confidence: int = Field(description="The weight answered over the weight of all the NEED questions about this offering, 0 to 100")
+    reason: str | None = Field(description="One line: the answer that shows the need most, with its question")
+
+
 class CompanyService(Row):
     """One service for one company: its own Fit, Need, confidence, and recommendation, with the reason in one line."""
 
@@ -256,6 +268,8 @@ class CompanyService(Row):
     confidence: int | None
     recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION, from this service's own numbers")
     reason: str | None = Field(description="One line for a Skip or a Reach out: the question that counts most for this service, with its answer")
+    offerings: list[CompanyOffering] = Field(description="The offerings of this service that have a Need, the highest Need first")
+    other_offerings: int = Field(description="How many more offerings this service has, with no Need yet. GET /api/v1/services/{service_id}/offerings lists all of them")
 
 
 class FactKey(Row):

@@ -145,6 +145,50 @@ class Measured(unittest.TestCase):
         self.assertEqual(scoring.points(self.FAST, "NO"), 0.0)
 
 
+class Offerings(unittest.TestCase):
+    """specs/114-offerings/spec.md: an offering has a Need of its own, from the NEED questions about it, and no Fit."""
+
+    def score(self, answers: Row, offerings: list[Row] | None = None, active: int = 1) -> Row:
+        def about(id: str, weight: int, *offering_ids: str) -> Row:
+            return {**criterion(id, weight=weight, service="web"), "offering_ids": list(offering_ids)}
+
+        criteria = [criterion("f1"), about("n1", 3, "shop", "blog"), about("n2", 1, "shop"), about("n3", 2), {**criterion("f2"), "service_ids": ["web"], "offering_ids": ["shop"]}]
+        given = offerings if offerings is not None else [{"id": "shop", "active": 1}, {"id": "blog", "active": 1}, {"id": "forum", "active": 1}]
+        return scoring.score(criteria, answers, [{**service("web", active=active), "offerings": given}, service("seo")], {})["offerings"]
+
+    def test_the_need_of_an_offering_is_the_share_of_points_not_earned_over_its_own_questions(self):
+        # shop: n1 (3) lost and n2 (1) earned. blog: n1 alone. forum has no question, so no Need.
+        self.assertEqual(self.score({"n1": "NO", "n2": "YES"}), {"shop": {"need_score": 75, "confidence": 100}, "blog": {"need_score": 100, "confidence": 100}})
+        # Half examined: the confidence says so. A question of the service that names no offering counts for none.
+        self.assertEqual(self.score({"n2": "NO", "n3": "NO"}), {"shop": {"need_score": 100, "confidence": 25}})
+        # A FIT question about an offering is no part of its Need, and nothing answered is no Need.
+        self.assertEqual((self.score({"f2": "NO", "f1": "YES"}), self.score({})), ({}, {}))
+        # A link of a question that is not about the service counts for nothing.
+        stray = {**criterion("n9", service="seo"), "offering_ids": ["shop"]}
+        self.assertEqual(scoring.score([stray], {"n9": "NO"}, [{**service("web"), "offerings": [{"id": "shop"}]}, service("seo")], {})["offerings"], {})
+        # An answer that does not suit its question is unknown.
+        self.assertEqual(self.score({"n1": "maybe", "n2": "NO"}), {"shop": {"need_score": 100, "confidence": 25}})
+
+    def test_a_retired_offering_and_the_offerings_of_a_retired_service_have_no_need(self):
+        answers = {"n1": "NO", "n2": "NO"}
+        self.assertEqual(self.score(answers, [{"id": "shop", "active": 0}, {"id": "blog"}]), {"blog": {"need_score": 100, "confidence": 100}})
+        self.assertEqual(self.score(answers, active=0), {})
+        self.assertEqual(self.score(answers, []), {})
+
+    def test_a_service_with_no_offerings_is_scored_as_before(self):
+        plain = scoring.score([criterion("n1", service="web")], {"n1": "NO"}, [service("web")], {})
+        self.assertEqual((plain["offerings"], plain["services"]["web"]["need_score"]), ({}, 100))
+
+    def test_the_reason_of_an_offering_is_the_answer_that_shows_the_need_most(self):
+        def answer(prompt: str, weight: float, earned: float, value: str = "NO") -> Row:
+            return {"id": prompt, "section": "NEED", "weight": weight, "points": earned, "prompt": prompt, "value": value, "answer_type": "YES_NO", "sort_order": 1}
+
+        given = [answer("Small?", 1, 0), answer("Big?", 3, 0), answer("Fine?", 5, 1, "YES"), {**answer("Open?", 9, 0), "points": None, "value": None}]
+        self.assertEqual(scoring.need_reason(given), "Big? No.")
+        self.assertIsNone(scoring.need_reason([answer("Fine?", 5, 1, "YES")]))  # nothing lost, so no need to explain
+        self.assertIsNone(scoring.need_reason([]))
+
+
 def scored(fit: int | None, need: int | None, confidence: int, recommendation: str) -> Row:
     return {"fit_score": fit, "need_score": need, "confidence": confidence, "recommendation": recommendation}
 
@@ -167,7 +211,7 @@ class Score(unittest.TestCase):
         return scoring.score(changes.get("criteria", self.criteria), answers, changes.get("services", self.services), changes.get("thresholds", {}))
 
     def test_nothing_answered(self):
-        nothing: Row = {"fit_score": None, "need_score": None, "confidence": None, "recommendation": None, "services": {}, "lead_service_id": None, "lead_service_name": None}
+        nothing: Row = {"fit_score": None, "need_score": None, "confidence": None, "recommendation": None, "services": {}, "offerings": {}, "lead_service_id": None, "lead_service_name": None}
         self.assertEqual(self.score({}), nothing)
         # General answers alone score no service: every service would show the same Fit.
         self.assertEqual(self.score({"f1": "YES", "f2": "NO"}), nothing)

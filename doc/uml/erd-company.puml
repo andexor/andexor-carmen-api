@@ -81,6 +81,11 @@ entity company_note {
   * company_id : TEXT <<FK>>
 }
 
+entity company_offering {
+  * company_id : TEXT <<PK>> <<FK>>
+  * offering_id : TEXT <<PK>> <<FK>>
+}
+
 entity company_service {
   * company_id : TEXT <<PK>> <<FK>>
   * service_id : TEXT <<PK>> <<FK>>
@@ -165,6 +170,7 @@ company }o--o| service : lead_service_id
 company }o--o| app_user : owner_id
 company }o--o| import_batch : import_batch_id
 company_note }o--|| company : company_id
+company_offering }o--|| company : company_id
 company_service }o--|| company : company_id
 company_stage_history }o--|| company : company_id
 contact }o--|| company : company_id

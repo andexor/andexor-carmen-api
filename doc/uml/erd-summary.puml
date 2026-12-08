@@ -21,6 +21,7 @@ entity ai_run_unknown
 entity app_user
 entity company
 entity company_note
+entity company_offering
 entity company_service
 entity company_stage_history
 entity contact
@@ -38,9 +39,11 @@ entity qna_answer
 entity rubric_answer
 entity rubric_cleared
 entity rubric_criterion
+entity rubric_criterion_offering
 entity rubric_criterion_service
 entity schema_migration
 entity service
+entity service_offering
 entity setting
 entity srt
 entity task
@@ -76,6 +79,8 @@ company }o--o| app_user
 company }o--o| import_batch
 company_note }o--o| app_user
 company_note }o--|| company
+company_offering }o--|| service_offering
+company_offering }o--|| company
 company_service }o--|| service
 company_service }o--|| company
 company_stage_history }o--o| service
@@ -112,8 +117,11 @@ rubric_answer }o--|| company
 rubric_cleared }o--o| app_user
 rubric_cleared }o--|| rubric_criterion
 rubric_cleared }o--|| company
+rubric_criterion_offering }o--|| service_offering
+rubric_criterion_offering }o--|| rubric_criterion
 rubric_criterion_service }o--|| service
 rubric_criterion_service }o--|| rubric_criterion
+service_offering }o--|| service
 task }o--o| app_user
 task }o--o| agreement
 task }o--o| deal

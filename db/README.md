@@ -89,6 +89,7 @@ company ─┬─ contact
          ├─ enrichment_fact            (accepted facts, each with a source)
          ├─ rubric_answer ── rubric_criterion ── rubric_criterion_service ── service
          ├─ company_service ── service (the scores of each service)
+         ├─ company_offering ── service_offering ── service (the Need of each offering)
          ├─ company_stage_history      (every change of the stage; written by triggers, append-only)
          ├─ ai_run ─┬─ ai_run_fact     (RESEARCH: proposed facts)
          │          ├─ ai_run_answer   (SCORING: the run's answers)
@@ -169,6 +170,12 @@ The table is a hint list, not a constraint. `enrichment_fact.key` has no foreign
 
 A task may name a company, a deal, and an agreement. Its deal and its agreement are under its own company, and a task with a deal or an agreement has a company. The triggers `task_links_ins` and `task_links_upd` refuse any other task with the message `task link outside its company`, for every writer. A deal and an agreement never change company.
 
+## Offerings
+
+An offering is one thing that is sold under a service (`specs/114-offerings/spec.md`): a row of `service_offering` with its `service_id`, which the triggers `service_offering_service_upd` and `service_offering_service_ins` keep unchanged. `rubric_criterion_offering` says which questions are about an offering. A link is made only for a question that is about the offering's service: `rubric_criterion_offering_ins` refuses any other. A question that loses the service later keeps its links, and the scoring code counts a link only while the question is about the service, so putting the service back brings the offering back. A link is added or removed, never changed.
+
+`company_offering` holds how much a company needs an offering: `need_score` and `confidence`, by the formula of a service's Need over the `NEED` questions about the offering. An offering has no Fit of its own. The rows are written with the company's scores, under `score_token`.
+
 ## The first score of a company
 
 A company with no score is researched and scored by Carmen itself, once (`specs/112-first-scores/spec.md`). The research run of such a start carries `ai_run.by_first_score`, and the unique index `ai_run_company_id_first_uq` holds one such run for a company. The starts of the last 24 hours are counted from these runs against the setting `first_score.daily_cap`.
@@ -185,7 +192,7 @@ Rows are only added. `company_stage_history_no_update` refuses every update, and
 
 ## The version mark of a company's scores
 
-`company.score_token` changes with every write of the company's scores (`fit_score`, `need_score`, `confidence`, `recommendation`, `lead_service_id`, and its `company_service` rows with their `fit_score`, `need_score`, `confidence`, and `recommendation`). The company's four numbers are those of its lead service, `lead_service_id`: the best of the offered services that have a score, and NULL when none has (`specs/110-service-scores/spec.md`). One batch writes all of it, so a lead service always follows from the service rows beside it. `andexor-carmen-api` computes scores from the answers and the rubric in three steps: read, compute, write. It notes the mark when it reads, and its write goes through only while the mark is unchanged; otherwise it reads again and redoes its work. So two writers at the same moment can never leave scores that do not follow from the answers. The value is a random text with no meaning, NULL until the first write after the column was added. The column is set by the API alone; it is not a field a person edits.
+`company.score_token` changes with every write of the company's scores (`fit_score`, `need_score`, `confidence`, `recommendation`, `lead_service_id`, its `company_service` rows with their `fit_score`, `need_score`, `confidence`, and `recommendation`, and its `company_offering` rows with their `need_score` and `confidence`). The company's four numbers are those of its lead service, `lead_service_id`: the best of the offered services that have a score, and NULL when none has (`specs/110-service-scores/spec.md`). One batch writes all of it, so a lead service always follows from the service rows beside it. `andexor-carmen-api` computes scores from the answers and the rubric in three steps: read, compute, write. It notes the mark when it reads, and its write goes through only while the mark is unchanged; otherwise it reads again and redoes its work. So two writers at the same moment can never leave scores that do not follow from the answers. The value is a random text with no meaning, NULL until the first write after the column was added. The column is set by the API alone; it is not a field a person edits.
 
 ## The proposals job of an agreement
 

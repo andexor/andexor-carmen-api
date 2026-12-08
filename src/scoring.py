@@ -248,6 +248,9 @@ def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thr
     services are ignored, and a question that is not scored counts nowhere. Unknown never lowers a
     score; it lowers confidence.
 
+    services may carry their offerings (a list under "offerings"), and a question its offering_ids; the
+    answer then holds the Need and the confidence of each offering that is scored, under "offerings".
+
     A score is always the score of one service. Its Fit is the share of points earned over its FIT
     questions: the general ones and those about the service. Its Need is the share of points not
     earned over its NEED questions: a good answer to a Need question means little need. A question
@@ -263,11 +266,23 @@ def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thr
     active = [criterion for criterion in in_use(criteria, services) if criterion.get("scored", 1)]
     limits = {**DEFAULT_THRESHOLDS, **thresholds}
     per_service: dict[str, Row] = {}
+    per_offering: dict[str, Row] = {}
     offered: list[tuple[int, int, int, float, str]] = []
     names: dict[str, Any] = {}
     for service in services:
         service_id = service["id"]
-        if not service.get("active", 1) or not _tally([c for c in active if service_id in linked(c)], answers)[1]:
+        if not service.get("active", 1):
+            continue
+        # An offering has a Need of its own, by the formula of its service over the NEED questions that are
+        # about it, and no Fit: it shows the Fit of its service (specs/114-offerings/spec.md). It is scored
+        # once one of those questions has an answer.
+        for offering in cast(list[Row], service.get("offerings") or []):
+            # Only a question that is about the service: a link of a question that lost the service waits, and counts for nothing.
+            own = [c for c in active if c["section"] == "NEED" and service_id in linked(c) and offering["id"] in cast(list[str], c.get("offering_ids") or [])]
+            earned, done, total = _tally(own, answers)
+            if offering.get("active", 1) and done:
+                per_offering[offering["id"]] = {"need_score": _percent(done - earned, done), "confidence": _percent(done, total)}
+        if not _tally([c for c in active if service_id in linked(c)], answers)[1]:
             continue
         earned, fit_done, fit_all = _tally([c for c in active if c["section"] == "FIT" and about(c, service_id)], answers)
         fit = _percent(earned, fit_done) if fit_done else None
@@ -285,7 +300,7 @@ def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thr
             offered.append((RANK[per_service[service_id]["recommendation"]], -low, -(low + high), _number(service.get("sort_order")) or 0, service_id))
     lead = min(offered)[4] if offered else None
     none: Row = {"fit_score": None, "need_score": None, "confidence": None, "recommendation": None}
-    return {**(per_service[lead] if lead else none), "services": per_service, "lead_service_id": lead, "lead_service_name": names.get(lead or "")}
+    return {**(per_service[lead] if lead else none), "services": per_service, "offerings": per_offering, "lead_service_id": lead, "lead_service_name": names.get(lead or "")}
 
 
 def notable(old: Row, new: Row) -> bool:
@@ -339,6 +354,17 @@ def _strongest(answers: list[Row], section: str, lost: bool) -> Row | None:
     return min(found, key=lambda one: one[:4])[4] if found else None
 
 
+def _line(answer: Row) -> str:
+    """One answer as a sentence: the question, on one line, with the answer as a person reads it."""
+    return f"{' '.join(str(answer.get('prompt') or '').split())} {answer_words(answer)}."
+
+
+def need_reason(answers: list[Row]) -> str | None:
+    """Why an offering is needed, in one line: the NEED answer that lost the most. None when no answer shows a need."""
+    strongest = _strongest(answers, "NEED", lost=True)
+    return _line(strongest) if strongest else None
+
+
 def quick_reason(recommendation: object, fit: object, need: object, limits: dict[str, float], answers: list[Row]) -> str | None:
     """Why a company is a Skip or a Reach out, in one line: the question that counts most, with its
     answer. None for any other recommendation, and when no answer explains it.
@@ -359,5 +385,4 @@ def quick_reason(recommendation: object, fit: object, need: object, limits: dict
             chosen = [_strongest(answers, "FIT", lost=True)]
         elif short_need > 0:
             chosen = [_strongest(answers, "NEED", lost=False)]
-    lines = [f"{' '.join(str(answer.get('prompt') or '').split())} {answer_words(answer)}." for answer in chosen if answer]
-    return " ".join(lines) or None
+    return " ".join(_line(answer) for answer in chosen if answer) or None

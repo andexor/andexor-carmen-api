@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import Request
 
 import notify
-from core import NOW, RUBRIC_SERVICES, claim_job, db, finish_job, insert, job_request, log_change, log_error, logger, with_links
+from core import NOW, RUBRIC_OFFERINGS, RUBRIC_SERVICES, claim_job, db, finish_job, insert, job_request, log_change, log_error, logger, with_links
 from outbox import notification
 from records import whole_setting
 from scoring import Row, notable, points, score
@@ -29,18 +29,23 @@ SERVICE_SCORES_OF = (
 
 
 async def read_for_scoring(database: Any, *more: Any) -> tuple[list[Row], list[Row], dict[str, float], list[list[Row]]]:
-    """Every criterion, every service, the score thresholds, and the rows of each further statement,
+    """Every criterion, every service with its offerings, the score thresholds, and the rows of each further statement,
     read on every call and in one batch. One batch is one moment of the database, so a writer of
     scores sees the rubric, the answers, and the company's mark as they were together
     (specs/039-score-version-mark/spec.md)."""
     results = await database.batch(
         [
-            database.prepare(f"SELECT c.*, {RUBRIC_SERVICES} FROM rubric_criterion c"),
+            database.prepare(f"SELECT c.*, {RUBRIC_SERVICES}, {RUBRIC_OFFERINGS} FROM rubric_criterion c"),
             database.prepare("SELECT * FROM service"),
             database.prepare("SELECT key, value FROM setting WHERE key LIKE 'score.%'"),
+            database.prepare("SELECT * FROM service_offering"),
             *more,
         ]
     )
+    # An offering is read under its service, where score looks for it (specs/114-offerings/spec.md).
+    services: list[Row] = [
+        {**service, "offerings": [offering for offering in results[3]["results"] if offering["service_id"] == service["id"]]} for service in results[1]["results"]
+    ]
     thresholds: dict[str, float] = {}
     for row in results[2]["results"]:
         try:
@@ -52,7 +57,7 @@ async def read_for_scoring(database: Any, *more: Any) -> tuple[list[Row], list[R
     if unlinked:
         # The database refuses to take the last service from a NEED question, so this is one that was made without any. It is in no score.
         logger.error(json.dumps({"event": "carmen_error", "step": "read_rubric", "description": "NEED questions with no service are ignored", "criterion_ids": unlinked}))
-    return criteria, results[1]["results"], thresholds, [result["results"] for result in results[3:]]
+    return criteria, services, thresholds, [result["results"] for result in results[4:]]
 
 
 async def load_rubric(database: Any) -> tuple[list[Row], list[Row], dict[str, float]]:
@@ -109,6 +114,10 @@ def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
     for service_id, own in scores["services"].items():
         row = {"company_id": company_id, "service_id": service_id, **own}
         statements.append(insert(database, "company_service", row))
+    # The Need of each offering, in the same batch and under the same mark (specs/114-offerings/spec.md).
+    statements.append(database.prepare("DELETE FROM company_offering WHERE company_id = ?").bind(company_id))
+    for offering_id, own in scores.get("offerings", {}).items():
+        statements.append(insert(database, "company_offering", {"company_id": company_id, "offering_id": offering_id, **own}))
     sql = (
         "UPDATE company SET fit_score = ?, need_score = ?, confidence = ?, recommendation = ?, lead_service_id = ?, score_token = ?,"
         f" scored_at = {NOW}, updated_at = {NOW} WHERE id = ?"
@@ -521,5 +530,5 @@ def scores_body(scores: Row, services: list[Row]) -> Row:
     ]
     per_service.sort(key=lambda row: (row["need_score"] is None, -(row["need_score"] or 0)))  # the highest Need first, none last
     lead = scores["lead_service_id"]
-    body = {key: value for key, value in scores.items() if not key.startswith("lead_service")}
+    body = {key: value for key, value in scores.items() if not key.startswith("lead_service") and key != "offerings"}
     return {**body, "services": per_service, "lead_service": {"id": lead, "name": named[lead]["name"]} if lead else None}

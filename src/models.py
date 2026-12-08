@@ -254,6 +254,15 @@ class CompanyNote(Row):
     updated_at: str = Field(description="A time in UTC, ISO 8601")
 
 
+class CompanyOffering(Row):
+    """One row of the table company_offering."""
+
+    company_id: str
+    offering_id: str
+    need_score: int
+    confidence: int
+
+
 class CompanyService(Row):
     """One row of the table company_service."""
 
@@ -487,6 +496,13 @@ class RubricCriterion(Row):
     scored: int = Field(description="0 or 1")
 
 
+class RubricCriterionOffering(Row):
+    """One row of the table rubric_criterion_offering."""
+
+    criterion_id: str
+    offering_id: str
+
+
 class RubricCriterionService(Row):
     """One row of the table rubric_criterion_service."""
 
@@ -500,6 +516,18 @@ class Service(Row):
     id: str
     name: str
     category: str | None = Field(description="A code of the SRT domain SERVICE_CATEGORY")
+    offered: int = Field(description="0 or 1")
+    sort_order: int
+    active: int = Field(description="0 or 1")
+
+
+class ServiceOffering(Row):
+    """One row of the table service_offering."""
+
+    id: str
+    service_id: str
+    name: str
+    description: str | None
     offered: int = Field(description="0 or 1")
     sort_order: int
     active: int = Field(description="0 or 1")
