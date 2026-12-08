@@ -1401,6 +1401,18 @@ class Patterns(Harness):
         self.job(True, None, later)
         self.assertEqual(self.paid(), (4, 2))
 
+    def test_a_scoring_run_that_waits_for_research_at_work_is_not_stuck(self):
+        model = self.get("SELECT id FROM ai_model WHERE provider = 'STUB'")[0]
+        made = "2026-01-01T00:00:00Z"
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, created_at, started_at) VALUES ('r1', 'c1', 'RESEARCH', ?, 'RUNNING', ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))", model, made)
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, created_at, input_run_id) VALUES ('s1', 'c1', 'SCORING', ?, 'QUEUED', ?, 'r1')", model, made)
+        stuck: Callable[[], list[Any]] = lambda: self.get(runs.STUCK_RUNS, "-60 minutes", "-60 minutes", "-60 minutes")
+        self.assertEqual(stuck(), [])
+        self.put("UPDATE ai_run SET status = 'SUCCEEDED', finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = 'r1'")
+        self.assertEqual(stuck(), [])  # its message has only now been sent
+        self.put("UPDATE ai_run SET finished_at = ? WHERE id = 'r1'", made)
+        self.assertEqual(stuck(), ["s1"])
+
     def test_a_second_message_leaves_a_working_run_alone(self):
         model = self.get("SELECT id FROM ai_model WHERE provider = 'STUB'")[0]
         self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) VALUES ('r1', 'c1', 'RESEARCH', ?, 'RUNNING')", model)

@@ -129,8 +129,8 @@ class RunHandlerTest(unittest.TestCase):
             asked = Stuck(None)
             with self.assertLogs("carmen"):
                 asyncio.run(runs.stop_stuck_runs(SimpleNamespace(DB=asked), {} if setting is None else {"ai.run.stuck_minutes": setting}))
-            self.assertEqual(asked.bound, (age, age), setting)
-        self.assertIn("r.status = 'QUEUED' AND r.created_at <", runs.STUCK_RUNS)
+            self.assertEqual(asked.bound, (age, age, age), setting)
+        self.assertIn("r.status = 'QUEUED' AND r.created_at <", runs.STUCK_RUNS)  # the waiting case: tests/test_handlers.py
         self.assertIn("r.status = 'RUNNING' AND r.started_at <", runs.STUCK_RUNS)
 
     def test_a_run_that_another_delivery_has_is_left_alone(self):

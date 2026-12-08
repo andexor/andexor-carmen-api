@@ -593,9 +593,13 @@ STUCK_RUN_FLOOR = 20  # above the longest a queue consumer may work
 STUCK_RUN = "The run did not finish and was stopped"
 
 
+# A scoring run that waits for research is made with it, so its age says nothing while the research is at work, and
+# for the same time after: its own message is only then sent.
 STUCK_RUNS = (
     "SELECT r.*, m.label, m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
-    " WHERE (r.status = 'QUEUED' AND r.created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
+    " WHERE (r.status = 'QUEUED' AND r.created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)"
+    " AND NOT EXISTS (SELECT 1 FROM ai_run i WHERE i.id = r.input_run_id AND (i.status IN ('QUEUED', 'RUNNING')"
+    " OR i.finished_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))))"
     " OR (r.status = 'RUNNING' AND r.started_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
     " ORDER BY r.created_at LIMIT 25"
 )
@@ -633,7 +637,7 @@ async def stop_stuck_runs(env: Any, settings: dict[str, str]) -> int:
     timeline entry (fail_run). Returns how many. No run is started again."""
     # Never under STUCK_RUN_FLOOR: a run may work for some minutes, and one that is stopped while it works is lost.
     age = f"-{whole_setting(settings.get(STUCK_RUN_SETTING), STUCK_RUN_MINUTES, STUCK_RUN_FLOOR)} minutes"
-    found = await env.DB.prepare(STUCK_RUNS).bind(age, age).all()
+    found = await env.DB.prepare(STUCK_RUNS).bind(age, age, age).all()
     stopped = 0
     for run in found["results"]:
         stopped += await fail_run(env, run, STUCK_RUN)
