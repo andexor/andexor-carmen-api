@@ -725,7 +725,7 @@ class Handlers(Harness):
     # ---- The scheduler ----
 
     def alerts(self, date: str) -> list[Any]:
-        return self.get(scheduler.ALERTS_DUE, 30, date, 30, date, 30, 0, scheduler.DIGEST_ROWS)
+        return self.get(scheduler.ALERTS_DUE, 30, date, 30, date, 0, scheduler.DIGEST_ROWS)
 
     def test_the_pipelines_run_touches_only_its_own_agreements_and_blocks_no_real_message(self):
         fields = "(id, company_id, type, title, status, renewal_policy, end_date, pipeline_test)"
@@ -776,6 +776,13 @@ class Handlers(Harness):
         # The renewal is approved: the new term ends a month later, and its notice date lies before the first alert.
         self.put("UPDATE agreement SET end_date = '2027-03-15' WHERE id = 'a1'")
         self.assertEqual(self.alerts("2027-01-16"), ["a1"])
+
+    def test_lowered_notice_days_make_no_second_alert_for_the_same_end_date(self):
+        fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months, renewal_notice_days)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', '2027-03-01', 12, 60)")
+        self.put("INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, status, created_at) VALUES ('n1', 'RENEWAL_ALERT', 'r', 'Renewal: Hosting ends 2027-03-01', 'b', 'a1', 'SENT', '2026-12-31T12:00:00Z')")
+        self.put("UPDATE agreement SET renewal_notice_days = 30 WHERE id = 'a1'")
+        self.assertEqual(self.alerts("2027-01-30"), [])
 
     def test_the_same_message_is_recorded_once_and_an_alert_for_another_end_date_is_another_message(self):
         class Stub:

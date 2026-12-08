@@ -8,7 +8,6 @@ See specs/015-scheduler-and-notifications/spec.md.
 
 import json
 import uuid
-from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import Query, Request
@@ -59,15 +58,17 @@ from uptime import uptime_checks
 DIGEST_ROWS = 50  # the most rows of one list in a digest, and the most alerts of one run
 
 
-# An alert made up to a day before the notice date counts: the stored moment is UTC, the date is local.
-# It counts only for the end date it was made for, which its subject ends with (the template
-# renewal.txt): after an approved renewal the new term gets its own alert, also when its notice date
-# lies before the day the earlier alert was made.
+# An alert counts for the end date it was made for, which its subject ends with (the template
+# renewal.txt): after an approved renewal the new term gets its own alert.
+# One alert for an end date, whenever it was made: the notice days may be changed afterwards. So a run that
+# found the agreement at the same moment as another makes no second alert either.
+EVER = "1970-01-01"
+
 ALERTS_DUE = (
     f"SELECT a.*, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
     " JOIN company c ON c.id = a.company_id WHERE a.status = 'ACTIVE' AND a.end_date >= ?"
     f" AND {NOTICE_DATE} <= ? AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.kind = 'RENEWAL_ALERT'"
-    f" AND n.agreement_id = a.id AND n.created_at >= date({NOTICE_DATE}, '-1 day') AND n.subject LIKE '%ends ' || a.end_date)"
+    f" AND n.agreement_id = a.id AND n.subject LIKE '%ends ' || a.end_date)"
     " AND (? = 0 OR a.pipeline_test = 1) ORDER BY a.end_date, a.id LIMIT ?"
 )
 
@@ -167,7 +168,7 @@ async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_
     """One alert and one task for each active agreement that has reached its notice date. An agreement
     that renews automatically has no end date, so it gets none. Returns how many alerts this run made.
     The alert of an agreement that the pipeline created is stubbed, whoever makes it."""
-    found = await env.DB.prepare(ALERTS_DUE).bind(notice_days, date, notice_days, date, notice_days, 1 if pipeline else 0, DIGEST_ROWS).all()
+    found = await env.DB.prepare(ALERTS_DUE).bind(notice_days, date, notice_days, date, 1 if pipeline else 0, DIGEST_ROWS).all()
     made = 0
     for agreement in found["results"]:
         title = str(agreement["title"] or agreement["type"])
@@ -189,15 +190,13 @@ async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_
             "due_date": agreement["notice_date"],
             "owner_id": agreement["owner_id"],
         }
-        # The day before the notice date, as in ALERTS_DUE: a run that found the agreement at the same moment makes no second alert.
-        since = (datetime.fromisoformat(str(agreement["notice_date"])) - timedelta(days=1)).date().isoformat()
         # Not for an agreement that was renewed, ended, or changed since it was read.
         holds = (
             "EXISTS (SELECT 1 FROM agreement WHERE id = ? AND status = 'ACTIVE' AND end_date = ? AND renewal_policy IS ?)",
             (agreement["id"], agreement["end_date"], agreement["renewal_policy"]),
         )
         own = notify.PROVIDERS["STUB"] if agreement["pipeline_test"] else provider
-        if await notification(env, own, "RENEWAL_ALERT", recipient, subject, body, agreement["id"], since, task, holds):
+        if await notification(env, own, "RENEWAL_ALERT", recipient, subject, body, agreement["id"], EVER, task, holds):
             made += 1
     return made
 
