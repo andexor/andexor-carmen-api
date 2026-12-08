@@ -1590,6 +1590,15 @@ class Patterns(Harness):
         self.assertEqual(self.get("SELECT terminated_at FROM agreement"), [when])
         self.call(api.update_agreement, "u1", agreement_id="a1", body={"status": "SENT", "terminated_at": when})
         self.assertEqual(self.get("SELECT terminated_at FROM agreement"), [None])
+        # No other status takes one, in an edit that leaves the status alone or in a create.
+        self.assertEqual(self.call(api.update_agreement, "u1", agreement_id="a1", body={"terminated_at": "2026-12-01"})[0], 200)
+        self.assertEqual(self.call(api.create_agreement, body={"company_id": "c1", "type": "SOW", "status": "SENT", "terminated_at": "2026-12-01"})[0], 201)
+        self.assertEqual(self.get("SELECT terminated_at FROM agreement"), [None, None])
+        # A date for a terminated agreement is not written once it is no longer terminated.
+        self.put("UPDATE agreement SET status = 'TERMINATED', terminated_at = '2026-11-01T00:00:00Z' WHERE id = 'a1'")
+        self.later("UPDATE agreement SET status = 'SENT', terminated_at = NULL WHERE id = 'a1'")
+        self.call(api.update_agreement, "u1", agreement_id="a1", body={"terminated_at": "2026-12-01"})
+        self.assertEqual(self.get("SELECT terminated_at FROM agreement WHERE id = 'a1'"), [None])
 
     def test_agreements_never_form_a_circle(self):
         for row in ("a1", "a2", "a3"):

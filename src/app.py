@@ -2481,7 +2481,9 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
 
     values["id"] = str(uuid.uuid4())
     values.setdefault("owner_id", request.state.identity["id"])  # the creator owns it unless the body says otherwise
-    if values.get("status") == "TERMINATED" and not values.get("terminated_at"):
+    if values.get("status") != "TERMINATED":
+        values.pop("terminated_at", None)  # only a terminated agreement holds a termination date
+    elif not values.get("terminated_at"):
         values["terminated_at"] = utc_now()
     statements = [insert(database, "agreement", values), *service_links(database, "agreement", values["id"], services)]
     if values.get("status") == "ACTIVE":
@@ -2550,12 +2552,12 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
     if takes_over(request, changed, current["owner_id"]):
         return error(request, 403)
     if "status" in changed or "terminated_at" in changed:
-        # A terminated agreement always says when; a change to any other status clears it. The rule is
-        # the same on create (specs/078-audit6-patterns/spec.md).
+        # A terminated agreement always says when, and no other holds such a date. The rule is the same
+        # on create (specs/078-audit6-patterns/spec.md, specs/115-audit7/spec.md).
         if changed.get("status", current["status"]) == "TERMINATED":
             if not changed.get("terminated_at"):
                 changed["terminated_at"] = current["terminated_at"] or utc_now()
-        elif "status" in changed and "terminated_at" not in changed:
+        else:
             changed["terminated_at"] = None
         if "terminated_at" in changed and changed["terminated_at"] == current["terminated_at"]:
             del changed["terminated_at"]
@@ -2582,7 +2584,7 @@ async def update_agreement(request: Request, agreement_id: str, body: dict[str, 
     try:
         # The record of the old values comes first, in the same transaction as the edit.
         statements = await audit(request, agreement_label(current), company_id, current, edits, guard=("agreement", agreement_id))
-        if set(RENEWAL_COLUMNS) & set(changed):
+        if set(RENEWAL_COLUMNS) & set(changed) or "terminated_at" in changed:  # the date was judged by the status
             # The renewal rule was checked on the whole agreement, so all it read must still be so.
             read = {column: current[column] for column in RENEWAL_COLUMNS}
             statements.insert(0, edit_guard(database, "agreement", agreement_id, current, read))
