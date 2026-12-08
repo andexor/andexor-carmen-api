@@ -120,11 +120,15 @@ def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
         def moved(key: str) -> str:
             return f"from {company.get(key) if company.get(key) is not None else 'nothing'} to {scores[key] if scores[key] is not None else 'nothing'}"
 
-        change = f"The scores have changed: Fit {moved('fit_score')}, Need {moved('need_score')}, and the recommendation {moved('recommendation')}."
+        sentences: list[str] = []
+        # A new lead service with the same numbers says only that: no "from 40 to 40".
+        if any(company.get(key) != scores[key] for key in ("fit_score", "need_score", "recommendation")):
+            sentences.append(f"The scores have changed: Fit {moved('fit_score')}, Need {moved('need_score')}, and the recommendation {moved('recommendation')}.")
         if company.get("lead_service_id") != scores["lead_service_id"]:
             # By name, as a person reads it. A service whose name cannot be read is named by its id.
             was, now = (row.get("lead_service_name") or row.get("lead_service_id") or "nothing" for row in (company, scores))
-            change += f" The lead service has changed from {was} to {now}."
+            sentences.append(f"The lead service has changed from {was} to {now}.")
+        change = " ".join(sentences)
         log_change(request, change, company_id)
         entry = {
             "id": str(uuid.uuid4()),

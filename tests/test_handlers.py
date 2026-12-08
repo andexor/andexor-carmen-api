@@ -2242,6 +2242,23 @@ class ServiceScores(Harness):
         self.assertEqual((found["lead_service"]["id"], self.company()[1:3]), ("technical-seo", ("technical-seo", "SKIP")))
         self.assertIn("The lead service has changed from Lead Generation to Technical SEO.", self.entries()[-1])  # from what was stored, not from what was read first
 
+    def test_a_new_lead_with_the_same_scores_is_one_sentence(self):
+        self.answer(marketing="NO", technology="YES", fast="NO")
+        # The stored lead is another service, as after a change of the order between two equal services.
+        self.put("UPDATE company SET lead_service_id = 'lead-generation' WHERE id = 'c1'")
+        self.answer(fast="NO")
+        self.assertEqual(self.entries()[-1], "The lead service has changed from Lead Generation to Technical SEO.")
+
+    def test_what_decides_the_lead_service_asks_for_a_rescoring_and_a_name_does_not(self):
+        mark = "SELECT value FROM setting WHERE key = 'rescore.requested'"
+        self.put("UPDATE setting SET value = '' WHERE key = 'rescore.requested'")
+        self.assertEqual(self.call(api.update_service, service_id="technical-seo", body={"name": "Search Engine Work"})[0], 200)
+        self.assertEqual(self.get(mark), [""])
+        for body in ({"sort_order": 99}, {"offered": 0}, {"active": 0}):
+            self.put("UPDATE setting SET value = '' WHERE key = 'rescore.requested'")
+            self.assertEqual(self.call(api.update_service, service_id="technical-seo", body=body)[0], 200, body)
+            self.assertNotEqual(self.get(mark), [""], body)
+
 
 if __name__ == "__main__":
     unittest.main()

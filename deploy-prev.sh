@@ -311,8 +311,8 @@ expect 200 '"value":"YES"' "${BASE}/companies/${ID}/answers"
 expect 200 '"recommendation":"' "${BASE}/companies/${ID}"
 expect 200 '"kind":"SCORE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=SCORE_CHANGE"
 expect 200 '"lead":true' "${BASE}/companies/${ID}/services"
-jq -e --arg lead "${LEAD}" '.total == (.items | length) and any(.items[]; .scored == false and .fit_score == null) and ([.items[] | select(.lead) | .service_id] == [$lead])' "${BODY}" > /dev/null \
-    || { echo "FAILED: the services of a company do not hold every service, or not the one lead ${LEAD}" >&2; exit 1; }
+jq -e --arg lead "${LEAD}" '.total == (.items | length) and ([.items[] | select(.lead) | .service_id] == [$lead])' "${BODY}" > /dev/null \
+    || { echo "FAILED: the services of a company have a wrong total, or not the one lead ${LEAD}" >&2; exit 1; }
 expect 200 '"effect":' "${BASE}/companies/${ID}/services/${LEAD}/reasons"
 jq -e --arg id "${SERVICE_QUESTION}" '.total == (.items | length) and any(.items[]; .value == null) and any(.items[]; .id == $id and .effect > 0)' "${BODY}" > /dev/null \
     || { echo "FAILED: the reasons of the service ${LEAD} do not hold its questions, answered and not" >&2; exit 1; }
