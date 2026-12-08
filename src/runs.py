@@ -498,7 +498,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     # out what the material does not support, and failing it would favor a model that guesses.
     if dropped and not answers:
         raise ai.RunError("None of the model's answers could be used")
-    answers += ai.clean_answers([*told, *(from_fact(criterion, known) for criterion in in_use)], in_use)[0]
+    answers += ai.clean_answers([*told, *(from_fact(criterion, usable) for criterion in in_use)], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)
     # What each answer rests on. Code that took it from a fact says FACT; a decision model's adapter says how strong its
