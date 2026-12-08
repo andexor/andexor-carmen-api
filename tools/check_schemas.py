@@ -78,7 +78,7 @@ expect(c, "INSERT INTO contact(id,company_id,email,is_primary) VALUES('p1','c1',
 expect(c, "INSERT INTO contact(id,company_id,name,is_primary) VALUES('p2','c1','Bea',1)", True, "second primary contact rejected")
 expect(c, "INSERT INTO deal(id,company_id,name,engagement_model) VALUES('d1','c1','Site rebuild','RETAINER')", False, "deal accepted")
 expect(c, "INSERT INTO deal(id,company_id,name,engagement_model) VALUES('d2','c1','X','HOURLY')", True, "unknown engagement model rejected (SRT)")
-expect(c, "INSERT INTO agreement(id,company_id,type,status) VALUES('a1','c1','MSA','ACTIVE')", False, "MSA accepted with only company and type")
+expect(c, "INSERT INTO agreement(id,company_id,type,status) VALUES('a1','c1','MSA','DRAFT')", False, "MSA accepted with only company and type")
 expect(c, "INSERT INTO agreement(id,company_id,parent_agreement_id,type,engagement_model,amount_cents,amount_period) VALUES('a2','c1','a1','SOW','RETAINER',150000,'MONTHLY')", False, "SOW under the MSA accepted")
 expect(c, "INSERT INTO agreement(id,company_id,parent_agreement_id,type) VALUES('a3','c1','a3','SOW')", True, "agreement as its own parent rejected")
 expect(c, "DELETE FROM agreement WHERE id='a1'", True, "deleting an MSA that has a SOW rejected")
@@ -87,6 +87,14 @@ expect(c, "UPDATE agreement SET renewal_policy='FOREVER' WHERE id='a2'", True, "
 expect(c, "UPDATE agreement SET end_basis='HANDSHAKE' WHERE id='a2'", True, "unknown end basis rejected (SRT)")
 expect(c, "UPDATE agreement SET term_months=0 WHERE id='a2'", True, "term of zero months rejected")
 check("an agreement has no renewal policy until one is chosen", c.execute("SELECT renewal_policy FROM agreement WHERE id='a1'").fetchone()[0] is None)
+# What an agreement of one status needs is held by the table (migration 0067).
+expect(c, "UPDATE agreement SET terminated_at='2026-12-01' WHERE id='a1'", True, "a termination date on a draft rejected")
+expect(c, "UPDATE agreement SET status='ACTIVE' WHERE id='a1'", True, "an active agreement with no renewal policy rejected")
+expect(c, "UPDATE agreement SET status='ACTIVE', renewal_policy='ONE_TIME' WHERE id='a1'", True, "an active agreement with no end basis rejected")
+expect(c, "UPDATE agreement SET status='ACTIVE', renewal_policy='ONE_TIME', end_basis='INTERNAL_DECISION' WHERE id='a1'", True, "an internal decision with no reason rejected")
+expect(c, "UPDATE agreement SET status='ACTIVE', renewal_policy='AUTO_RENEW', end_basis='SIGNED_CONTRACT', end_date='2027-01-01' WHERE id='a1'", True, "an automatic renewal with an end date rejected")
+expect(c, "UPDATE agreement SET status='ACTIVE', end_date='2027-01-01' WHERE id='a2'", False, "a complete active agreement accepted")
+expect(c, "UPDATE agreement SET term_months=NULL WHERE id='a2'", True, "a renewal on approval with no term rejected")
 check("the auto_renews flag is gone", "auto_renews" not in [r[1] for r in c.execute("PRAGMA table_info(agreement)")])
 expect(c, "DELETE FROM company WHERE id='c1'", True, "deleting a company that has agreements rejected")
 # A question and its services (specs/109-question-services/spec.md). 203 is a NEED question of one service.

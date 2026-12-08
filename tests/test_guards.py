@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -297,6 +298,36 @@ class AuditSix(unittest.TestCase):
         ):
             self.assertEqual(unmarked("x.sh", call), ["x.sh:1"], call)
         self.assertEqual(unmarked("x.sh", 'expect 200 x "${BASE}/companies?limit=5"\nexpect 200 x -X PATCH -d "{}" "${BASE}/companies/${ID}"'), [])
+
+
+class AgreementMadeAgain(unittest.TestCase):
+    """Migration 0067 drops agreement. What hangs on it must come through (specs/115-audit7/spec.md)."""
+
+    def test_nothing_that_hangs_on_an_agreement_is_lost(self) -> None:
+        files = sorted(f for f in (ROOT / "db" / "carmen").glob("[0-9]*.sql") if not f.name.endswith(".base.sql"))
+        database = sqlite3.connect(":memory:", isolation_level=None)
+        self.addCleanup(database.close)
+        database.execute("PRAGMA foreign_keys = ON")
+        again = next(f for f in files if f.name.startswith("0067"))
+        for file in files[: files.index(again)]:
+            database.executescript(file.read_text())
+        database.executescript("""
+            INSERT INTO company (id, name) VALUES ('c1', 'One');
+            INSERT INTO agreement (id, company_id, type) VALUES ('a1', 'c1', 'SOW');
+            INSERT INTO agreement (id, company_id, type, parent_agreement_id) VALUES ('a2', 'c1', 'SOW', 'a1');
+            INSERT INTO agreement_service (agreement_id, service_id) SELECT 'a1', id FROM service LIMIT 1;
+            INSERT INTO document (id, company_id, agreement_id, file_name, content_type, size_bytes, sha256, r2_key)
+                VALUES ('d1', 'c1', 'a1', 'f', 't', 1, 'ab', 'k');
+            INSERT INTO task (id, title, company_id, agreement_id) VALUES ('t1', 'T', 'c1', 'a1');
+            INSERT INTO notification (id, kind, recipient, agreement_id) SELECT 'n1', code, 'r', 'a1' FROM srt WHERE domain = 'NOTIFICATION_KIND' AND active = 1 LIMIT 1;
+        """)
+        held = ("SELECT * FROM agreement ORDER BY id", "SELECT * FROM agreement_service", "SELECT * FROM document",
+                "SELECT * FROM task", "SELECT * FROM notification")
+        before = [database.execute(sql).fetchall() for sql in held]
+        self.assertTrue(all(before))
+        database.executescript("BEGIN;" + again.read_text() + "COMMIT;")
+        self.assertEqual([database.execute(sql).fetchall() for sql in held], before)
+        self.assertEqual(database.execute("PRAGMA foreign_key_check").fetchall(), [])
 
 
 if __name__ == "__main__":

@@ -588,7 +588,7 @@ UNREAD_RUN = "The run could not be read from the database and was stopped; see t
 STUCK_RUN_SETTING = "ai.run.stuck_minutes"
 
 
-STUCK_RUN_MINUTES = 60
+STUCK_RUN_MINUTES = 30
 
 
 STUCK_RUN_FLOOR = 20  # above the longest a queue consumer may work
