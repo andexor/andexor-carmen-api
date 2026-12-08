@@ -695,7 +695,19 @@ class Handlers(Harness):
             for handler, key, row in ((api.delete_contact, "contact_id", "p1"), (api.delete_activity, "activity_id", "n1"), (api.delete_fact, "fact_id", "f1"), (api.delete_document, "document_id", "o1")):
                 self.assertEqual(self.call(handler, "u1", **{key: row})[0], 204, row)
         self.later("DELETE FROM company WHERE id = 'c2'")
-        self.assertEqual(self.call(api.delete_company, "u1", company_id="c2")[0], 204)
+        self.assertEqual(self.call(api.delete_company, "u1", company_id="c2")[0], 404)
+
+    def test_a_company_changed_while_it_is_deleted_is_read_again_and_its_new_icon_removed(self):
+        removed: list[Any] = []
+
+        async def remove(env: Any, keys: list[Any]) -> None:
+            removed.extend(keys)
+
+        self.put("UPDATE company SET logo_key = 'old' WHERE id = 'c2'")
+        self.later("UPDATE company SET name = 'Renamed', logo_key = 'new' WHERE id = 'c2'")
+        with unittest.mock.patch.object(api.logos, "remove", remove):
+            self.assertEqual(self.call(api.delete_company, "u1", company_id="c2")[0], 204)
+        self.assertEqual(removed, ["new"])
 
     def test_an_undo_answers_what_it_deleted_not_what_it_read(self):
         self.put("INSERT INTO import_batch (id, source, file_name, created_by) VALUES ('i1', 'CSV', 'leads.csv', 'u1')")
@@ -1488,7 +1500,19 @@ class Patterns(Harness):
             (api.delete_deal, "deal_id", "d1", "deal", records.DEAL_FIELDS),
             (api.delete_task, "task_id", "t1", "task", records.TASK_FIELDS),
             (api.delete_agreement, "agreement_id", "a1", "agreement", records.AGREEMENT_FIELDS),
+            (api.delete_document, "document_id", "o1", "document", ("content_type", "size_bytes", "sha256", "agreement_id")),
+            (api.delete_company, "company_id", "c2", "company", records.COMPANY_FIELDS),
         )
+        # Every delete of the API is a case here. An undo of an import is no delete of one record: it holds UNTOUCHED.
+        every: list[Any] = list(api.app.routes)
+        routes: set[str] = {route.endpoint.__name__ for route in every if "DELETE" in getattr(route, "methods", ())}
+        self.assertEqual(routes - {case[0].__name__ for case in cases}, {"undo_import"})
+        self.put("INSERT INTO document (id, company_id, r2_key, file_name, content_type, size_bytes, sha256, uploaded_by) VALUES ('o1', 'c1', 'c1/o1', 'a.pdf', 'application/pdf', 1, 'x', 'u1')")
+
+        class Bucket:
+            async def delete(self, key: str) -> None:
+                return None
+
         for handler, name, row, table, fields in cases:
             held: set[str] = set()
 
@@ -1497,7 +1521,7 @@ class Patterns(Harness):
                 return real(database, of, row_id, before, after)
 
             real = core.edit_guard
-            with unittest.mock.patch.object(core, "edit_guard", guard), unittest.mock.patch.object(api, "edit_guard", guard):
+            with unittest.mock.patch.object(core, "edit_guard", guard), unittest.mock.patch.object(api, "edit_guard", guard), unittest.mock.patch.object(api, "bucket", unittest.mock.Mock(return_value=Bucket())), unittest.mock.patch.object(api.logos, "remove", unittest.mock.AsyncMock()):
                 self.assertEqual(self.call(handler, "u1", **{name: row})[0], 204, table)
             columns = {column[1] for column in self.database.link.execute(f"PRAGMA table_info({table})")}
             self.assertEqual(sorted((set(fields) & columns) - held - {"company_id"}), [], table)

@@ -662,6 +662,7 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
 
 @app.delete("/api/v1/companies/{company_id}", status_code=204)
 @action(DELETE)
+@reread
 async def delete_company(request: Request, company_id: str) -> Response:
     sql = (
         "SELECT *, (SELECT COUNT(*) FROM agreement WHERE company_id = ?1)"
@@ -682,13 +683,16 @@ async def delete_company(request: Request, company_id: str) -> Response:
         return failed(request, "load_stage_history", e)
     try:
         # The timeline is deleted with the company, so the Worker log is the only record of this delete.
-        # audit names the owner and keeps the stored values in the line; with no company it gives no statement.
-        await audit(request, company_label(row), None, {"id": company_id, **held(row, COMPANY_FIELDS)}, None)
-        # Everything else under the company goes with it: the foreign keys cascade.
-        await db(request).batch([db(request).prepare("DELETE FROM company WHERE id = ?").bind(company_id)])
+        # audit names the owner and keeps the stored values in the line; with no company it gives only the guard, so
+        # the delete is written only while the company still holds all of that.
+        guard = await audit(request, company_label(row), None, {"id": company_id, **held(row, COMPANY_FIELDS)}, None, guard=("company", company_id))
+        # Everything else under the company goes with it: the foreign keys cascade. The icon is named by the row as it
+        # is deleted: the logo job may have stored a new one since the read.
+        results = await db(request).batch([*guard, db(request).prepare("DELETE FROM company WHERE id = ? RETURNING logo_key").bind(company_id)])
+        gone: list[Row] = results[-1]["results"]
     except Exception as e:
         return failed_delete(request, "delete_company", e)
-    await logos.remove(request.scope["env"], [row["logo_key"]])  # the row first, then the object; never raises
+    await logos.remove(request.scope["env"], [row["logo_key"] for row in gone])  # the row first, then the object; never raises
     return Response(status_code=204)
 
 
