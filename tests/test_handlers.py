@@ -897,7 +897,7 @@ class Handlers(Harness):
         self.assertEqual(self.call(api.create_facts, company_id="c1", body=owned)[0], 400)
         for door, body in ((api.add_facts, {"company_id": "c1"}), (api.create_lead, {"name": "Lead"})):
             with self.assertRaises(records.BadBody):
-                asyncio.run(door(self.worker, {**body, "source": "API", "facts": [owned]}))
+                asyncio.run(door(self.worker, {**body, "source": "OTHER", "facts": [owned]}))
         with self.assertRaises(records.BadBody):
             imports.check_mapping(["Company", "uptime_percent"], {"Company": "company.name", "uptime_percent": "fact"})
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('m', 'c1', 'uptime_percent', '40', 'UPTIME_CHECK'), ('o', 'c1', 'cms', '100', 'API')")
@@ -994,6 +994,12 @@ class Handlers(Harness):
     def lead(self, **more: Any) -> dict[str, Any]:
         body = {"source": "GRASS_SPIDER", "source_ref": "r-1", "name": "Dana", "contact": {"email": "dana@test.example"}, **more}
         return asyncio.run(api.create_lead(self.worker, body))
+
+    def test_an_unknown_source_is_refused_also_when_the_company_exists(self):
+        self.put("UPDATE company SET website = 'https://acme.example', domain = 'acme.example' WHERE id = 'c1'")
+        with self.assertRaises(records.BadBody):
+            self.lead(source="NO_SUCH_SOURCE", website="acme.example", facts=[{"key": "a", "value": "1"}])
+        self.assertEqual(self.get("SELECT COUNT(*) FROM enrichment_fact"), [0])
 
     def test_the_same_lead_sent_twice_at_once_makes_one_company(self):
         self.database.between = lambda: self.database.link.executescript(

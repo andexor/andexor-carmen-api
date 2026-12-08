@@ -3088,6 +3088,13 @@ async def create_lead(env: Any, body: Row) -> Row:
     source: str | None = lead.get("source")
     if not source:
         raise BadBody("source is required")
+    try:
+        # Checked here, not only by the insert of a new company: a lead that matches one inserts none.
+        unknown = await unknown_code(database, {"source": source}, {"source": "LEAD_SOURCE"})
+    except Exception as e:
+        raise StepFailed("check_lead_source", e) from e
+    if unknown:
+        raise BadBody("source is not a lead source")
     if contact and not (contact.get("name") or contact.get("email")):
         raise BadBody("a contact needs a name or an email")
     # A form may give only a person. Then the company is named after them until someone learns more.

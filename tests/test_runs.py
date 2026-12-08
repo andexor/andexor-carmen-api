@@ -189,6 +189,9 @@ class RunHandlerTest(unittest.TestCase):
             async def all(self) -> dict[str, Any]:
                 return {"results": []}
 
+            async def first(self) -> dict[str, Any] | None:
+                return {"found": 1} if "domain = 'LEAD_SOURCE'" in self.last or "FROM srt WHERE domain = ?" in self.last else None
+
             async def batch(self, statements: list[Any]) -> None:
                 self.batches += 1
                 if self.batches == 1:
