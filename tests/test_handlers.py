@@ -1141,7 +1141,7 @@ class Handlers(Harness):
 
         env = self.queued("r0")
         self.put("UPDATE ai_run SET status = 'SUCCEEDED' WHERE id = 'r0'")
-        for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("current_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"))):
+        for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("website_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"))):
             self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES (?, 'r0', ?, ?)", f"fact{number}", key, value)
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'mobile_friendly', 'NO', 'MANUAL')")
         # What a person entered beats what the research says.
@@ -1154,7 +1154,7 @@ class Handlers(Harness):
             "SELECT c.enrichment_key, a.value, a.basis, a.rationale FROM ai_run_answer a JOIN rubric_criterion c ON c.id = a.criterion_id WHERE a.ai_run_id = 'r1'"
         ).fetchall()
         got = {row[0]: (row[1], row[2]) for row in rows}
-        self.assertEqual(got, {"has_website": ("NO", "FACT"), "core_web_vitals_mobile": ("NO", "FACT"), "current_provider": ("AGENCY", "FACT"), "mobile_friendly": ("NO", "FACT")})
+        self.assertEqual(got, {"has_website": ("NO", "FACT"), "core_web_vitals_mobile": ("NO", "FACT"), "website_provider": ("AGENCY", "FACT"), "mobile_friendly": ("NO", "FACT")})
         said = {row[0]: row[3] for row in rows}
         self.assertTrue(said["has_website"].endswith('It is a fact that a person entered. The research that was scored says "YES", which differs.'))
         # Where the two differ is stored, shown on the run, and said in the timeline; nowhere else.
@@ -1992,7 +1992,7 @@ class CompanyList(Harness):
         self.put("UPDATE company SET city = 'Atlanta', region = 'GA', postal_code = '30301', recommendation = 'REACH_OUT', fit_score = 80, need_score = 70, geographic_scale = 'LOCAL', lead_service_id = 'web-development' WHERE id = 'c1'")
         self.put("UPDATE company SET city = 'Portland', region = 'OR', postal_code = '97201', stage = 'PROSPECT', recommendation = 'SKIP', fit_score = 10, need_score = 50 WHERE id = 'c2'")
         self.put("INSERT INTO company (id, name, stage, city, region) VALUES ('c3', 'Gamma', 'LEAD', 'Atlanta', 'GA'), ('c4', 'Delta', 'CUSTOMER', 'Macon', NULL)")
-        for company, criterion, value, earned in (("c1", self.WEBSITE, "NO", 0), ("c1", self.DECIDER, "YES", 1), ("c1", self.METRO, "NO", 0), ("c2", self.METRO, "NO", 0), ("c2", self.WEBSITE, "YES", 1)):
+        for company, criterion, value, earned in (("c1", self.WEBSITE, "NO", 0), ("c1", self.DECIDER, "YES", 1), ("c1", self.METRO, "NO", 0), ("c2", self.METRO, "NO", 0), ("c2", self.DECIDER, "NO", 0), ("c2", self.WEBSITE, "YES", 1)):  # METRO is asked and is in no score
             self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points) VALUES (?, ?, ?, ?)", company, criterion, value, earned)
 
     def names(self, **given: Any) -> list[str]:
@@ -2073,7 +2073,7 @@ class CompanyList(Harness):
     def test_a_skip_and_a_reach_out_say_why_in_one_line(self):
         answer = self.call(api.list_companies, limit=50, cursor=0)[1]
         reasons = {item["name"]: item["reason"] for item in answer["items"]}
-        self.assertEqual(reasons, {"Acme": "Do they have a website? No. Can I reach a decision maker? Yes.", "Beta": "Is the business in metro Atlanta? No.", "Gamma": None, "Delta": None})
+        self.assertEqual(reasons, {"Acme": "Do they have a website? No. Can I reach a decision maker? Yes.", "Beta": "Can I reach a decision maker? No.", "Gamma": None, "Delta": None})  # never a question that is in no score
 
     def test_the_reason_is_the_answer_that_counts_most(self):
         limits = scoring.DEFAULT_THRESHOLDS
@@ -2608,7 +2608,7 @@ class FirstScores(Harness):
         with unittest.mock.patch.object(scheduler.logger, "disabled", True):
             self.assertEqual(asyncio.run(scheduler.run_scheduler(env, pipeline=True))["first_scores"], 0)
             answer = asyncio.run(scheduler.run_scheduler(env))
-        self.assertEqual((answer["first_scores"], "first_scores" in answer["failed"], len(self.sent)), (2, False, 2))
+        self.assertEqual((answer["first_scores"], "first_scores" in answer["failed"], len([message for message in self.sent if "run_id" in message])), (2, False, 2))
 
 
 if __name__ == "__main__":
