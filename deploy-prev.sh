@@ -184,7 +184,21 @@ expect 201 "\"name\":\"Smoke Test ${RUN} deal\"" -X POST "${JSON[@]}" \
 DEAL=$(jq -r '.id' "${BODY}")
 expect 200 '"stage":"PROSPECT"' "${BASE}/companies/${ID}"
 # A stage can always be set by hand.
-expect 200 '"stage":"CUSTOMER"' -X PATCH "${JSON[@]}" -d '{"stage":"CUSTOMER"}' "${BASE}/companies/${ID}"
+expect 200 '"stage":"CUSTOMER"' -X PATCH "${JSON[@]}" -d '{"stage":"CUSTOMER","stage_change_reason":"Smoke reason"}' "${BASE}/companies/${ID}"
+jq -e '.stage_change_source == null and .stage_changed_by == null and .stage_change_reason == null' "${BODY}" > /dev/null \
+    || { echo "FAILED: the answer of a stage change still holds the hand-off to the stage history" >&2; exit 1; }
+# The database keeps every change of a stage (specs/111-stage-history/spec.md): the creation of the company, the
+# automatic move of its first deal, and the person's change with its reason, newest first. The token of this test
+# has no user, so the rows name no person.
+expect 200 '"source":"AUTOMATIC"' "${BASE}/companies/${ID}/stage-changes"
+jq -e '.total == 3 and ([.items[] | [.from_stage, .to_stage, .source, .reason]] == [["PROSPECT", "CUSTOMER", "PERSON", "Smoke reason"], ["LEAD", "PROSPECT", "AUTOMATIC", "A deal was created."], [null, "LEAD", "AUTOMATIC", null]])' "${BODY}" > /dev/null \
+    || { echo "FAILED: the stage history of company ${ID} is not its creation, its first deal, and the change by hand" >&2; exit 1; }
+expect 200 '"company_name":"' "${BASE}/stage-changes?company_id=${ID}&from_stage=PROSPECT&to_stage=CUSTOMER&source=PERSON&since=2020-01-01&until=2999-01-01&limit=1"
+jq -e --arg id "${ID}" '.total == 1 and .next_cursor == null and .items[0].company_id == $id' "${BODY}" > /dev/null \
+    || { echo "FAILED: the filters of the stage changes do not find the one change by hand of company ${ID}" >&2; exit 1; }
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"stage_change_reason":"A reason with no stage"}' "${BASE}/companies/${ID}"
+expect 400 '"error":"BAD_REQUEST"' "${BASE}/stage-changes?since=tomorrow"
+expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/no-such-company/stage-changes"
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"stage":"NO_SUCH_STAGE"}' "${BASE}/companies/${ID}"
 # The database enforces foreign keys with no PRAGMA: an owner that does not exist is refused.
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"owner_id":"no-such-user"}' "${BASE}/companies/${ID}"

@@ -235,6 +235,9 @@ class Company(Row):
     geographic_scale: str = Field(description="A code of the SRT domain GEOGRAPHIC_SCALE")
     geographic_scale_by_person: int = Field(description="0 or 1")
     lead_service_id: str | None
+    stage_change_source: str | None = Field(description="A code of the SRT domain STAGE_CHANGE_SOURCE")
+    stage_changed_by: str | None
+    stage_change_reason: str | None
 
 
 class CompanyNote(Row):
@@ -258,6 +261,23 @@ class CompanyService(Row):
     confidence: int | None
     fit_score: int | None
     recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
+
+
+class CompanyStageHistory(Row):
+    """One row of the table company_stage_history."""
+
+    id: str
+    company_id: str
+    from_stage: str | None
+    to_stage: str
+    source: str
+    changed_by: str | None
+    reason: str | None
+    recommendation: str | None
+    fit_score: int | None
+    need_score: int | None
+    lead_service_id: str | None
+    changed_at: str = Field(description="A time in UTC, ISO 8601")
 
 
 class Contact(Row):

@@ -48,6 +48,7 @@ A rejected value fails the statement with a message that names the table, column
 | `LEAD_SOURCE` | MANUAL, CONTACT_US, CSV, GRASS_SPIDER, REFERRAL, OTHER, SBE-2026-ATLANTA |
 | `MEETING_MODE` | ONLINE, IN_PERSON, BOTH |
 | `RECOMMENDATION` | REACH_OUT, MAYBE, SKIP |
+| `STAGE_CHANGE_SOURCE` | PERSON, AUTOMATIC |
 | `CONTACT_ROLE` | DECISION_MAKER, INFLUENCER, BILLING, TECHNICAL, OTHER |
 | `SERVICE_CATEGORY` | TECHNICAL, BUSINESS |
 | `ENRICHMENT_SOURCE` | MANUAL, AI, GRASS_SPIDER, CONTACT_US, CSV, API |
@@ -87,7 +88,8 @@ Roles on `app_user`: the first row in an empty table is always `ADMIN` (a trigge
 company ─┬─ contact
          ├─ enrichment_fact            (accepted facts, each with a source)
          ├─ rubric_answer ── rubric_criterion ── rubric_criterion_service ── service
-         ├─ company_service ── service (Need score per service)
+         ├─ company_service ── service (the scores of each service)
+         ├─ company_stage_history      (every change of the stage; written by triggers, append-only)
          ├─ ai_run ─┬─ ai_run_fact     (RESEARCH: proposed facts)
          │          ├─ ai_run_answer   (SCORING: the run's answers)
          │          ├─ ai_run_unknown  (SCORING: questions left unknown, with a note)
@@ -166,6 +168,14 @@ The table is a hint list, not a constraint. `enrichment_fact.key` has no foreign
 ## The links of a task
 
 A task may name a company, a deal, and an agreement. Its deal and its agreement are under its own company, and a task with a deal or an agreement has a company. The triggers `task_links_ins` and `task_links_upd` refuse any other task with the message `task link outside its company`, for every writer. A deal and an agreement never change company.
+
+## The history of a company's stage
+
+`company_stage_history` holds one row for each stage a company came to (`specs/111-stage-history/spec.md`). Triggers on `company` write it: `company_stage_history_first` after an insert, and `company_stage_history_change` after an update that really changed `stage`. A row holds the stage before (none in the first row), the stage after, the company's `recommendation`, `fit_score`, `need_score`, and `lead_service_id` at that moment, and who or what made the change: `source` is a code of `STAGE_CHANGE_SOURCE` (`PERSON`, `AUTOMATIC`), held by a check of the table, `changed_by` is set only with `PERSON`, and `reason` is at most 2000 characters.
+
+The writer of a stage tells the trigger the source, the person, and the reason in three hand-off columns of `company`: `stage_change_source`, `stage_changed_by`, and `stage_change_reason`, set in the statement that changes the stage. The trigger empties them again, and `company_stage_handoff_unused` empties a hand-off that came with no change, so the three are empty in every row that is read. A stage changed with no hand-off is recorded as `AUTOMATIC`. With no reason, a move to `DISQUALIFIED` takes `disqualified_reason`.
+
+Rows are only added. `company_stage_history_no_update` refuses every update, and `company_stage_history_no_delete` refuses a delete while the row's company exists. The delete of a company removes its rows through the foreign key. So a migration that makes `company` again (drop and create) copies the history aside first, drops these triggers, and restores the rows and the triggers at its end; otherwise the history is emptied and every company gets a false first row. `from_stage`, `to_stage`, and `recommendation` are copies of the company's columns and carry no SRT check of their own, so that a code retired later never stops a company from leaving a stage.
 
 ## The version mark of a company's scores
 

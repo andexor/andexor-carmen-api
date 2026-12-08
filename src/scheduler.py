@@ -18,6 +18,7 @@ import contract
 import models
 import notify
 from contract import Page
+from stages import company_stage_move
 from core import (
     ListQuery,
     read_lists,
@@ -30,7 +31,6 @@ from core import (
     TODAY_UNSCORED,
     agreement_label,
     app,
-    company_stage_move,
     db,
     error,
     failed,

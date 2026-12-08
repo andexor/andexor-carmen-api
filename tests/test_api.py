@@ -33,6 +33,7 @@ import scoring  # noqa: E402
 import core  # noqa: E402
 import proposals  # noqa: E402
 import scheduler  # noqa: E402
+import stages  # noqa: E402
 import runs  # noqa: E402
 import uptime  # noqa: E402
 import records  # noqa: E402
@@ -651,10 +652,10 @@ class Records(unittest.TestCase):
 
         link = sqlite3.connect(":memory:")
         link.executescript(
-            "CREATE TABLE company (id TEXT, stage TEXT, updated_at TEXT);"
+            "CREATE TABLE company (id TEXT, stage TEXT, updated_at TEXT, stage_change_source TEXT, stage_changed_by TEXT, stage_change_reason TEXT);"
             "CREATE TABLE agreement (id TEXT, company_id TEXT, status TEXT);"
             "CREATE TABLE activity (id TEXT, company_id TEXT, kind TEXT, body TEXT, created_by TEXT);"
-            "INSERT INTO company VALUES ('c1', 'CUSTOMER', ''), ('c2', 'PROSPECT', ''), ('c3', 'CUSTOMER', '');"
+            "INSERT INTO company (id, stage, updated_at) VALUES ('c1', 'CUSTOMER', ''), ('c2', 'PROSPECT', ''), ('c3', 'CUSTOMER', '');"
             "INSERT INTO agreement VALUES ('a1', 'c1', 'COMPLETED'), ('a2', 'c3', 'ACTIVE');"
         )
 
@@ -674,13 +675,13 @@ class Records(unittest.TestCase):
 
         with self.assertLogs(core.logger, "INFO") as logged:
             # No agreement of c1 is active: it becomes a former customer, with one entry.
-            core.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
+            stages.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
             # c3 still has an active agreement: nothing moves and nothing is written.
-            core.company_stage_move(request, "c3", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
+            stages.company_stage_move(request, "c3", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
             # c2 was read as a lead but is a prospect by now: it still becomes a customer, and the entry names PROSPECT.
-            core.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
+            stages.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
             # A second move of c2 finds it a customer already: no second entry.
-            core.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
+            stages.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
         self.assertEqual(stage("c1"), ("FORMER", ["The stage of this company has changed from CUSTOMER to FORMER, because the last active agreement ended."]))
         self.assertEqual(stage("c3"), ("CUSTOMER", []))
         self.assertEqual(stage("c2"), ("CUSTOMER", ["The stage of this company has changed from PROSPECT to CUSTOMER, because an agreement became active."]))

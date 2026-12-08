@@ -37,6 +37,7 @@ import runs  # noqa: E402
 import scheduler  # noqa: E402
 import scores  # noqa: E402
 import scoring  # noqa: E402
+import stages  # noqa: E402
 import uptime  # noqa: E402
 import gen_models  # noqa: E402
 import models  # noqa: E402
@@ -2258,6 +2259,154 @@ class ServiceScores(Harness):
             self.put("UPDATE setting SET value = '' WHERE key = 'rescore.requested'")
             self.assertEqual(self.call(api.update_service, service_id="technical-seo", body=body)[0], 200, body)
             self.assertNotEqual(self.get(mark), [""], body)
+
+
+class StageHistory(Harness):
+    """specs/111-stage-history/spec.md: the database keeps every change of a company's stage, and nobody changes a row."""
+
+    COLUMNS = "from_stage, to_stage, source, changed_by, reason"
+
+    def history(self, company: str = "c1") -> list[tuple[Any, ...]]:
+        return self.database.link.execute(f"SELECT {self.COLUMNS} FROM company_stage_history WHERE company_id = ? ORDER BY rowid", (company,)).fetchall()
+
+    def handoff(self, company: str = "c1") -> tuple[Any, ...]:
+        return self.database.link.execute("SELECT stage_change_source, stage_changed_by, stage_change_reason FROM company WHERE id = ?", (company,)).fetchone()
+
+    def test_a_company_starts_its_history_with_the_stage_it_was_created_with(self):
+        self.assertEqual(self.history(), [(None, "LEAD", "AUTOMATIC", None, None)])
+        status, made = self.call(api.create_company, body={"name": "Gamma", "stage": "DISQUALIFIED", "disqualified_reason": "No budget"})
+        self.assertEqual(status, 201)
+        self.assertEqual(self.history(made["id"]), [(None, "DISQUALIFIED", "AUTOMATIC", None, "No budget")])
+
+    def test_a_person_s_change_is_kept_with_the_person_the_reason_and_the_scores_of_that_moment(self):
+        # specs/101-service-scores/spec.md, User Story 3.1.
+        self.put("UPDATE company SET stage = 'DISQUALIFIED', recommendation = 'MAYBE', fit_score = 40, need_score = 60, lead_service_id = 'technical-seo' WHERE id = 'c1'")
+        status, company = self.call(api.update_company, user="u2", company_id="c1", body={"stage": "LEAD", "stage_change_reason": "  They called back  "})
+        self.assertEqual((status, company["stage"]), (200, "LEAD"))
+        # The hand-off is empty again in the answer and in the row.
+        self.assertEqual([company[key] for key in ("stage_change_source", "stage_changed_by", "stage_change_reason")], [None, None, None])
+        self.assertEqual(self.handoff(), (None, None, None))
+        self.assertEqual(self.history()[-1], ("DISQUALIFIED", "LEAD", "PERSON", "u2", "They called back"))
+        status, found = self.call(stages.company_stage_changes, company_id="c1", limit=50, cursor=0)
+        newest = found["items"][0]
+        self.assertEqual((status, found["total"], len(found["items"])), (200, 3, 3))
+        self.assertEqual([newest[key] for key in ("recommendation", "fit_score", "need_score", "lead_service_id")], ["MAYBE", 40, 60, "technical-seo"])
+        self.assertEqual([newest[key] for key in ("company_name", "lead_service_name", "changed_by_name")], ["Acme", "Technical SEO", "Bob"])
+        self.assertEqual(self.entries()[-1], "The stage of the company Acme has changed from DISQUALIFIED to LEAD.")  # the timeline entry as before
+
+    def test_a_disqualified_company_is_kept_with_the_reason_it_was_disqualified_for(self):
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "DISQUALIFIED", "disqualified_reason": "No budget"})[0], 200)
+        self.assertEqual(self.history()[-1], ("LEAD", "DISQUALIFIED", "PERSON", "u1", "No budget"))
+        # A reason given for the change itself comes first.
+        self.call(api.update_company, company_id="c1", body={"stage": "LEAD"})
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "DISQUALIFIED", "stage_change_reason": "Closed down"})[0], 200)
+        self.assertEqual(self.history()[-1], ("LEAD", "DISQUALIFIED", "PERSON", "u1", "Closed down"))
+
+    def test_a_reason_comes_with_a_stage_and_is_short(self):
+        for body in ({"stage_change_reason": "Why"}, {"stage": "PROSPECT", "stage_change_reason": "x" * 2001}, {"stage": "PROSPECT", "stage_change_reason": 5}):
+            self.assertEqual(self.call(api.update_company, company_id="c1", body=body)[0], 400, body)
+        self.assertEqual(len(self.history()), 1)
+        # The stage the company has, with a reason: nothing changes, so nothing is kept and nothing waits.
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "LEAD", "stage_change_reason": "Why"})[0], 200)
+        self.assertEqual((len(self.history()), self.handoff()), (1, (None, None, None)))
+
+    def test_an_edit_of_other_fields_writes_no_history(self):
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"name": "Acme Two", "stage": "LEAD"})[0], 200)
+        self.assertEqual(len(self.history()), 1)
+
+    def test_what_carmen_changes_is_automatic_with_no_person(self):
+        # specs/101-service-scores/spec.md, User Story 3.3: the first deal, the first active agreement, the end of the last one.
+        self.assertEqual(self.call(api.create_deal, body={"company_id": "c1"})[0], 201)
+        self.assertEqual(self.history()[-1], ("LEAD", "PROSPECT", "AUTOMATIC", None, "A deal was created."))
+        request = core.job_request(type("Env", (), {"DB": self.database})(), "test")
+        asyncio.run(self.database.batch(stages.company_stage_move(request, "c1", "PROSPECT", "CUSTOMER", "an agreement became active")))
+        self.assertEqual(self.history()[-1], ("PROSPECT", "CUSTOMER", "AUTOMATIC", None, "An agreement became active."))
+        asyncio.run(self.database.batch(stages.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended")))
+        self.assertEqual(self.history()[-1], ("CUSTOMER", "FORMER", "AUTOMATIC", None, "The last active agreement ended."))
+        # A move that does not apply writes nothing: the company is no customer any more.
+        asyncio.run(self.database.batch(stages.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended")))
+        self.assertEqual((len(self.history()), self.handoff()), (4, (None, None, None)))
+
+    def test_a_change_by_plain_sql_is_kept_whoever_makes_it(self):
+        # specs/101-service-scores/spec.md, SC-004: with and without the hand-off.
+        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
+        self.assertEqual(self.history()[-1], ("LEAD", "PROSPECT", "AUTOMATIC", None, None))
+        self.put("UPDATE company SET stage = 'LEAD', stage_change_source = 'PERSON', stage_changed_by = 'u2', stage_change_reason = 'By hand' WHERE id = 'c1'")
+        self.assertEqual((self.history()[-1], self.handoff()), (("PROSPECT", "LEAD", "PERSON", "u2", "By hand"), (None, None, None)))
+        # A stage set to the value it has is no change.
+        self.put("UPDATE company SET stage = 'LEAD', stage_change_source = 'PERSON', stage_changed_by = 'u2' WHERE id = 'c1'")
+        self.assertEqual((len(self.history()), self.handoff()), (3, (None, None, None)))
+        # A hand-off with no stage is emptied at once, so the next change does not name that person.
+        self.put("UPDATE company SET stage_change_source = 'PERSON', stage_changed_by = 'u2', stage_change_reason = 'Stale' WHERE id = 'c1'")
+        self.assertEqual(self.handoff(), (None, None, None))
+        self.put("UPDATE company SET stage = 'CUSTOMER' WHERE id = 'c1'")
+        self.assertEqual(self.history()[-1], ("LEAD", "CUSTOMER", "AUTOMATIC", None, None))
+        # A person is named only for the source PERSON.
+        self.put("UPDATE company SET stage = 'FORMER', stage_changed_by = 'u2' WHERE id = 'c1'")
+        self.assertEqual(self.history()[-1], ("CUSTOMER", "FORMER", "AUTOMATIC", None, None))
+        # A stage that is retired later does not stop a company from leaving it.
+        self.put("UPDATE srt SET active = 0 WHERE domain = 'COMPANY_STAGE' AND code = 'FORMER'")
+        self.put("UPDATE company SET stage = 'LEAD' WHERE id = 'c1'")
+        self.assertEqual(self.history()[-1][:2], ("FORMER", "LEAD"))
+
+    def test_two_changes_at_the_same_moment_leave_a_chain_that_reads_from_one_to_the_next(self):
+        self.later("UPDATE company SET stage = 'DISQUALIFIED' WHERE id = 'c1'")
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "PROSPECT", "stage_change_reason": "A call"})[0], 200)
+        self.assertEqual([row[:3] for row in self.history()], [(None, "LEAD", "AUTOMATIC"), ("LEAD", "DISQUALIFIED", "AUTOMATIC"), ("DISQUALIFIED", "PROSPECT", "PERSON")])
+        self.assertEqual(self.entries()[-1], "The stage of the company Acme has changed from DISQUALIFIED to PROSPECT.")  # from what was stored, not from what was read first
+
+    def test_nobody_changes_or_deletes_a_row_and_the_rows_go_with_their_company(self):
+        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
+        for recursive in ("OFF", "ON"):  # whether or not the database runs triggers for what a foreign key deletes
+            self.database.link.execute(f"PRAGMA recursive_triggers = {recursive}")
+            for sql in ("UPDATE company_stage_history SET reason = 'Other'", "DELETE FROM company_stage_history", "DELETE FROM company_stage_history WHERE company_id = 'c1'"):
+                with self.assertRaisesRegex(sqlite3.Error, "append-only", msg=sql):
+                    self.database.link.execute(sql)
+                self.database.link.rollback()
+        self.assertEqual(len(self.history()), 2)
+        # The delete of the company is the one way out, and the rows are in the Worker log first.
+        core.logger.disabled = False
+        with self.assertLogs(core.logger, "INFO") as logged:
+            self.assertEqual(self.call(api.delete_company, company_id="c1")[0], 204)
+        line = next(json.loads(text.split(":", 2)[2]) for text in logged.output if "stage_history" in text)
+        self.assertEqual([(row["from_stage"], row["to_stage"]) for row in line["stage_history"]], [("LEAD", "PROSPECT"), (None, "LEAD")])
+        self.assertEqual((self.history(), len(self.history("c2"))), ([], 1))
+        self.database.link.execute("PRAGMA recursive_triggers = ON")
+        self.put("DELETE FROM company WHERE id = 'c2'")
+        self.assertEqual(self.get("SELECT COUNT(*) FROM company_stage_history"), [0])
+
+    def test_the_lists_are_newest_first_with_a_total_and_their_filters(self):
+        self.put("UPDATE company SET stage = 'DISQUALIFIED' WHERE id = 'c1'")
+        self.call(api.update_company, company_id="c1", body={"stage": "LEAD"})
+        self.put("UPDATE company SET stage = 'DISQUALIFIED' WHERE id = 'c2'")
+        self.call(api.update_company, company_id="c2", body={"stage": "LEAD"})
+
+        def found(**filters: Any) -> tuple[int, list[tuple[Any, ...]]]:
+            status, answer = self.call(stages.list_stage_changes, limit=50, cursor=0, **filters)
+            self.assertEqual(status, 200, filters)
+            return answer["total"], [(row["company_id"], row["from_stage"], row["to_stage"]) for row in answer["items"]]
+
+        back = [("c2", "DISQUALIFIED", "LEAD"), ("c1", "DISQUALIFIED", "LEAD")]
+        self.assertEqual(found()[0], 6)
+        self.assertEqual(found()[1][:2], [back[0], ("c2", "LEAD", "DISQUALIFIED")])  # the newest first, also within one second
+        self.assertEqual(found(from_stage="DISQUALIFIED", to_stage="LEAD"), (2, back))
+        self.assertEqual(found(source="PERSON"), (2, back))
+        self.assertEqual(found(source="PERSON", company_id="c1"), (1, back[1:]))
+        self.assertEqual(found(since="2020-01-01")[0], 6)
+        self.assertEqual((found(until="2020-01-01"), found(since="2999-01-01"), found(company_id="no-such-company")), ((0, []), (0, []), (0, [])))
+        status, page = self.call(stages.list_stage_changes, limit=1, cursor=0, from_stage="DISQUALIFIED")
+        self.assertEqual((status, page["total"], len(page["items"]), page["next_cursor"]), (200, 2, 1, "1"))
+        self.assertEqual(self.call(stages.list_stage_changes, limit=50, cursor=0, since="next friday")[0], 400)
+        self.assertEqual(self.call(stages.company_stage_changes, company_id="no-such-company", limit=50, cursor=0)[0], 404)
+        self.assertEqual(self.call(stages.company_stage_changes, company_id="c1", limit=50, cursor=0, until="tomorrow")[0], 400)
+
+    def test_the_undo_of_an_import_keeps_a_company_whose_stage_has_moved(self):
+        self.put("INSERT INTO import_batch (id, source) VALUES ('i1', 'CSV')")
+        self.put("UPDATE company SET import_batch_id = 'i1' WHERE id IN ('c1', 'c2')")
+        # c1 left LEAD and came back, by a writer that left no other trace. c2 only has the row of its creation.
+        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
+        self.put("UPDATE company SET stage = 'LEAD' WHERE id = 'c1'")
+        self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["c2"])
 
 
 if __name__ == "__main__":
