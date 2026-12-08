@@ -18,7 +18,7 @@ import imports
 import logos
 import models
 from contract import Page, takes
-from core import Cursor, NOW, page, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_hosts, read_page
+from core import Cursor, NOW, page, pipeline_mark, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_hosts, read_page
 from records import BadBody, COMPANY_FIELDS, RESERVED_SOURCES, describe_change, file_name_of, whole_setting
 from roles import READ, WRITE, action
 from runs import STUCK_RUN_FLOOR
@@ -135,6 +135,7 @@ async def create_import(request: Request, body: dict[str, Any]) -> JSONResponse:
         mapping = imports.check_mapping(headers, body.get("mapping"))
         if file_name is not None and not isinstance(file_name, str):
             raise BadBody("file_name must be text")
+        test = pipeline_mark(request.scope["env"], body)
     except BadBody as e:
         return failed(request, "read_mapping", e)
 
@@ -145,6 +146,7 @@ async def create_import(request: Request, body: dict[str, Any]) -> JSONResponse:
         "file_name": file_name_of(file_name),
         "row_count": len(rows),
         "created_by": request.state.identity["id"],
+        "pipeline_test": 1 if test else None,  # handed to every company the import makes
     }
     store, key = bucket(request), import_key(import_id, "input")
     try:
@@ -204,7 +206,7 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> Non
             continue
         if domain:
             taken[domain] = {"of_row": number}
-        company.update(id=str(uuid.uuid4()), source="CSV", import_batch_id=import_id)
+        company.update(id=str(uuid.uuid4()), source="CSV", import_batch_id=import_id, pipeline_test=1 if batch["pipeline_test"] else None)
         statements = [insert(database, "company", company)]
         if contact:
             contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1, import_batch_id=import_id)

@@ -196,12 +196,12 @@ class RunHandlerTest(unittest.TestCase):
 
         database = Leads()
         body = {"source": "CONTACT_US", "website": "https://acme.example", "contact": {"name": "Ann"}, "note": "Call me"}
-        answer = asyncio.run(api.create_lead(database, body))
+        answer = asyncio.run(api.create_lead(SimpleNamespace(DB=database), body))
         self.assertEqual((database.batches, answer["created"]), (2, True))  # tried once more, and no third time
         always = Leads()
         always.batch = Database(None, writes=False).batch  # every batch fails, and not as a duplicate
         with self.assertRaises(core.StepFailed):
-            asyncio.run(api.create_lead(always, body))
+            asyncio.run(api.create_lead(SimpleNamespace(DB=always), body))
 
     def test_a_measured_question_reads_the_stored_facts_under_the_run_s_facts(self):
         stored = [{"key": "uptime_percent", "value": "100"}, {"key": "pagespeed_mobile", "value": "40"}]

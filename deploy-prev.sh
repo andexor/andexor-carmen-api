@@ -174,10 +174,10 @@ expect 200 '"items":\[\]' "${BASE}/companies?q=smoke-${RUN}.invalid"
 # Longer than a LIKE pattern may be on D1 (specs/071-audit-quality-fixes/spec.md).
 expect 200 '"items":\[\]' "${BASE}/companies?q=a-search-that-is-far-longer-than-fifty-bytes-${RUN}.invalid"
 expect 201 "\"domain\":\"smoke-${RUN}.invalid\"" -X POST "${JSON[@]}" \
-    -d "{\"name\":\"Smoke Test ${RUN}\",\"website\":\"https://www.Smoke-${RUN}.invalid/about\"}" "${BASE}/companies"
+    -d "{\"pipeline_test\":true,\"name\":\"Smoke Test ${RUN}\",\"website\":\"https://www.Smoke-${RUN}.invalid/about\"}" "${BASE}/companies"
 ID=$(jq -r '.id' "${BODY}")
 # A second company with the same domain is refused, and the answer names the first.
-expect 409 "\"company_id\":\"${ID}\"" -X POST "${JSON[@]}" -d "{\"website\":\"smoke-${RUN}.invalid\"}" "${BASE}/companies"
+expect 409 "\"company_id\":\"${ID}\"" -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"website\":\"smoke-${RUN}.invalid\"}" "${BASE}/companies"
 # Deals (specs/007-deals/spec.md). The first deal moves the lead to PROSPECT by itself.
 expect 201 "\"name\":\"Smoke Test ${RUN} deal\"" -X POST "${JSON[@]}" \
     -d "{\"company_id\":\"${ID}\",\"service_ids\":[\"web-development\"]}" "${BASE}/deals"
@@ -458,7 +458,7 @@ expect 200 'The title of the task Smoke task has changed from \\"Smoke task\\" t
 # The links of a task (specs/042-task-links/spec.md): its deal is under its own company. A task of
 # another company with this company's deal is refused, a task with only the deal gets the deal's
 # company, and its company cannot be changed while it keeps the deal.
-expect 201 "\"name\":\"Smoke Other ${RUN}\"" -X POST "${JSON[@]}" -d "{\"name\":\"Smoke Other ${RUN}\"}" "${BASE}/companies"
+expect 201 "\"name\":\"Smoke Other ${RUN}\"" -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Smoke Other ${RUN}\"}" "${BASE}/companies"
 OTHER=$(jq -r '.id' "${BODY}")
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" \
     -d "{\"title\":\"Smoke wrong deal\",\"company_id\":\"${OTHER}\",\"deal_id\":\"${DEAL}\"}" "${BASE}/tasks"
@@ -543,6 +543,25 @@ if [[ "$(jq -c '[.auto_apply, .applied_at != null, .apply_skipped]' "${BODY}")" 
     exit 1
 fi
 echo "ok: the result was applied with no call to apply it"
+# A company with no score is researched and scored by Carmen itself, once (specs/112-first-scores/spec.md). Every
+# company of this test carries pipeline_test, so nothing is paid for it. This one also asks for its first score,
+# which the stub then makes, free: the research, the scoring run that waits for it, and the result applied.
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d "{\"pipeline_test\":\"yes\",\"name\":\"First score ${RUN}\"}" "${BASE}/companies"
+expect 201 '"pipeline_test":1' -X POST "${JSON[@]}" \
+    -d "{\"pipeline_test\":true,\"pipeline_first_score\":true,\"name\":\"First score ${RUN}\",\"website\":\"https://www.first-${RUN}.example\"}" "${BASE}/companies"
+FIRST=$(jq -r '.id' "${BODY}")
+for attempt in $(seq "${QUEUE_CHECKS}"); do
+    expect 200 '"items"' "${BASE}/companies/${FIRST}/runs" > /dev/null
+    [[ "$(jq -r '[.items[] | select(.kind == "SCORING" and (.applied_at != null or .status == "FAILED"))] | length' "${BODY}")" == "1" ]] && break
+    sleep 2
+done
+if [[ "$(jq -c '[.total, ([.items[] | select(.kind == "RESEARCH") | [.status, .by_first_score, .provider, .requested_by]]), ([.items[] | select(.kind == "SCORING") | [.status, .auto_apply, .applied_at != null]])]' "${BODY}")" != '[2,[["SUCCEEDED",1,"STUB",null]],[["SUCCEEDED",1,true]]]' ]]; then
+    echo "FAILED: the first score of company ${FIRST} should be one stub research run and its scoring run, applied: $(cat "${BODY}")"
+    exit 1
+fi
+expect 200 '"scored_at":"2' "${BASE}/companies/${FIRST}"
+expect 200 'by itself, because the company has no score' "${BASE}/companies/${FIRST}/activities?kind=SYSTEM"
+echo "ok: a company with no score was researched and scored by itself, with the stub, after ${attempt} checks"
 expect 200 '"decision":"ACCEPTED"' "${BASE}/runs/${RESEARCH}"
 expect 200 '"source":"AI"' "${BASE}/companies/${ID}/facts"
 expect 200 '"items"' "${BASE}/companies/${ID}/facts?latest=true"
@@ -686,10 +705,10 @@ CSV=$(printf 'Company,Website,First Name,Last Name,Email,Founded\nImport One,htt
 expect 200 '"First Name":"contact.name"' -X POST -H 'Content-Type: application/json' \
     -d "$(jq -n --arg csv "${CSV}" '{csv: $csv}')" "${BASE}/imports/preview"
 expect 400 '"error":"BAD_REQUEST"' -X POST -H 'Content-Type: application/json' \
-    -d "$(jq -n --arg csv "${CSV}" '{csv: $csv, mapping: {Email: "contact.email"}}')" "${BASE}/imports"
+    -d "$(jq -n --arg csv "${CSV}" '{pipeline_test: true, csv: $csv, mapping: {Email: "contact.email"}}')" "${BASE}/imports"
 MAPPING='{"Company":"company.name","Website":"company.website","First Name":"contact.name","Last Name":"contact.name","Email":"contact.email","Founded":"fact"}'
 expect 202 '"id"' -X POST -H 'Content-Type: application/json' \
-    -d "$(jq -n --arg csv "${CSV}" --argjson mapping "${MAPPING}" '{csv: $csv, file_name: "smoke.csv", mapping: $mapping}')" "${BASE}/imports"
+    -d "$(jq -n --arg csv "${CSV}" --argjson mapping "${MAPPING}" '{pipeline_test: true, csv: $csv, file_name: "smoke.csv", mapping: $mapping}')" "${BASE}/imports"
 IMPORT=$(jq -r '.id' "${BODY}")
 for _ in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"row_count":3' "${BASE}/imports/${IMPORT}" > /dev/null
@@ -715,20 +734,20 @@ expect 404 '"error":"NOT_FOUND"' "${BASE}/imports/00000000-0000-4000-8000-000000
 # door runs the same code; no outside caller can reach it, so it is not called here.
 JSON=(-X POST -H 'Content-Type: application/json')
 MTAG="lead${RANDOM}${RANDOM}"
-LEAD="{\"source\":\"CONTACT_US\",\"source_ref\":\"row-${MTAG}\",\"website\":\"https://www.${MTAG}.example\",\"contact\":{\"name\":\"Mia Lead\",\"email\":\"mia@${MTAG}.example\"},\"note\":\"Please call me\",\"facts\":[{\"key\":\"Has website\",\"value\":\"yes\"}]}"
+LEAD="{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"source_ref\":\"row-${MTAG}\",\"website\":\"https://www.${MTAG}.example\",\"contact\":{\"name\":\"Mia Lead\",\"email\":\"mia@${MTAG}.example\"},\"note\":\"Please call me\",\"facts\":[{\"key\":\"Has website\",\"value\":\"yes\"}]}"
 expect 201 '"created":true' "${JSON[@]}" -d "${LEAD}" "${BASE}/machine/leads"
 LEAD_ID=$(jq -r '.company_id' "${BODY}")
 # The same lead again matches on the domain: no second company, and the same person is not added twice.
 expect 200 "\"company_id\":\"${LEAD_ID}\",\"created\":false" "${JSON[@]}" -d "${LEAD}" "${BASE}/machine/leads"
 # No website this time: it matches on the source and its reference.
 expect 200 "\"company_id\":\"${LEAD_ID}\",\"created\":false" "${JSON[@]}" \
-    -d "{\"source\":\"CONTACT_US\",\"source_ref\":\"row-${MTAG}\",\"contact\":{\"name\":\"Ned Other\"}}" "${BASE}/machine/leads"
+    -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"source_ref\":\"row-${MTAG}\",\"contact\":{\"name\":\"Ned Other\"}}" "${BASE}/machine/leads"
 # A lead with no website is one company, however often it is sent, and the database holds it so
 # (specs/071-audit-quality-fixes/spec.md): a second company with its source and reference is refused.
-LONE="{\"source\":\"CONTACT_US\",\"source_ref\":\"lone-${MTAG}\",\"contact\":{\"email\":\"lone@${MTAG}.example\"}}"
+LONE="{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"source_ref\":\"lone-${MTAG}\",\"contact\":{\"email\":\"lone@${MTAG}.example\"}}"
 expect 201 '"created":true' "${JSON[@]}" -d "${LONE}" "${BASE}/machine/leads"
 expect 200 '"created":false' "${JSON[@]}" -d "${LONE}" "${BASE}/machine/leads"
-expect 409 '"error":"CONFLICT"' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"source_ref\":\"lone-${MTAG}\",\"name\":\"Second ${MTAG}\"}" "${BASE}/companies"
+expect 409 '"error":"CONFLICT"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"source_ref\":\"lone-${MTAG}\",\"name\":\"Second ${MTAG}\"}" "${BASE}/companies"
 expect 200 '"source":"CONTACT_US"' "${BASE}/companies/${LEAD_ID}"
 expect 200 '"name":"Ned Other"' "${BASE}/companies/${LEAD_ID}/contacts"
 if [[ "$(jq -c '[(.items | length), ([.items[] | select(.is_primary == 1)] | length)]' "${BODY}")" != "[2,1]" ]]; then
@@ -742,20 +761,20 @@ expect 200 '"added":2' "${JSON[@]}" \
 expect 200 '"source":"GRASS_SPIDER"' "${BASE}/companies/${LEAD_ID}/facts?key=registrar"
 expect 200 '"source":"CONTACT_US"' "${BASE}/companies/${LEAD_ID}/facts?key=has_website"
 expect 404 '"error":"NOT_FOUND"' "${JSON[@]}" -d '{"domain":"no-such-zz9.example","source":"API","facts":[{"key":"a","value":"b"}]}' "${BASE}/machine/facts"
-expect 400 '"error":"BAD_REQUEST"' "${JSON[@]}" -d '{"name":"No source"}' "${BASE}/machine/leads"
-expect 400 '"error":"BAD_REQUEST"' "${JSON[@]}" -d '{"source":"NO_SUCH_SOURCE","name":"Bad source"}' "${BASE}/machine/leads"
+expect 400 '"error":"BAD_REQUEST"' "${JSON[@]}" -d '{"pipeline_test":true,"name":"No source"}' "${BASE}/machine/leads"
+expect 400 '"error":"BAD_REQUEST"' "${JSON[@]}" -d '{"pipeline_test":true,"source":"NO_SUCH_SOURCE","name":"Bad source"}' "${BASE}/machine/leads"
 # A person and nothing else: the company is named after them.
-expect 201 '"created":true' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"contact\":{\"name\":\"Solo ${MTAG}\"}}" "${BASE}/machine/leads"
+expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"contact\":{\"name\":\"Solo ${MTAG}\"}}" "${BASE}/machine/leads"
 SOLO_ID=$(jq -r '.company_id' "${BODY}")
 expect 200 "\"name\":\"Solo ${MTAG}\"" "${BASE}/companies/${SOLO_ID}"
 # Two businesses with pages on one shared site are two companies (specs/033-audit-fixes/spec.md).
 expect 200 '"key":"company.shared_hosts"' "${BASE}/settings"
-expect 201 '"created":true' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"website\":\"https://www.facebook.com/joes-${MTAG}\",\"contact\":{\"name\":\"Joe ${MTAG}\"}}" "${BASE}/machine/leads"
-expect 201 '"created":true' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"website\":\"https://www.facebook.com/anns-${MTAG}\",\"contact\":{\"name\":\"Ann ${MTAG}\"}}" "${BASE}/machine/leads"
+expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"website\":\"https://www.facebook.com/joes-${MTAG}\",\"contact\":{\"name\":\"Joe ${MTAG}\"}}" "${BASE}/machine/leads"
+expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"website\":\"https://www.facebook.com/anns-${MTAG}\",\"contact\":{\"name\":\"Ann ${MTAG}\"}}" "${BASE}/machine/leads"
 expect 200 '"domain":null' "${BASE}/companies/$(jq -r '.company_id' "${BODY}")"
 # Braces in a name and a website that is not an address are stored as given. The scheduler runs
 # further down still report no failed step: neither stops the digest or the uptime checks.
-expect 201 '"created":true' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"name\":\"Braces {{x ${MTAG}\",\"website\":\"${MTAG}.example]\"}" "${BASE}/machine/leads"
+expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"name\":\"Braces {{x ${MTAG}\",\"website\":\"${MTAG}.example]\"}" "${BASE}/machine/leads"
 
 # The scheduler and notifications (specs/015-scheduler-and-notifications/spec.md). The preview pays for
 # models and sends real email, as production does. The pipeline does neither: every agreement it creates
@@ -766,7 +785,7 @@ expect 201 '"created":true' "${JSON[@]}" -d "{\"source\":\"CONTACT_US\",\"name\"
 # first. A step therefore checks what is stored, never what its own run counted (a count of 0 is the one
 # exception, because another run cannot add to it). A unit test holds it (specs/076-smoke-scheduler-race/spec.md).
 STAG="sched${RANDOM}${RANDOM}"
-expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"name\":\"Scheduler ${STAG}\"}" "${BASE}/companies"
+expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Scheduler ${STAG}\"}" "${BASE}/companies"
 SCO=$(jq -r '.id' "${BODY}")
 expect 201 '"status":"ACTIVE"' "${JSON[@]}" \
     -d "{\"company_id\":\"${SCO}\",\"type\":\"MSA\",\"title\":\"Renewing ${STAG}\",\"pipeline_test\":true,\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '+10 days' +%F)\",\"renewal_notice_days\":30,\"renewal_policy\":\"APPROVAL\",\"end_basis\":\"SIGNED_CONTRACT\",\"term_months\":6}" "${BASE}/agreements"
@@ -779,7 +798,7 @@ expect 201 '"status":"ACTIVE"' "${JSON[@]}" \
 PROJECT=$(jq -r '.id' "${BODY}")
 # The uptime checker (specs/026-uptime-checker/spec.md). A name under .example never resolves, so
 # the check is down whatever the network does, and no real site is called.
-expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"name\":\"Uptime ${STAG}\",\"website\":\"https://www.up-${STAG}.example\"}" "${BASE}/companies"
+expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Uptime ${STAG}\",\"website\":\"https://www.up-${STAG}.example\"}" "${BASE}/companies"
 UPCO=$(jq -r '.id' "${BODY}")
 # No check count is expected here: the hourly run may have checked the site already.
 expect 200 '"measuring":true' "${BASE}/companies/${UPCO}/uptime"
@@ -818,7 +837,7 @@ expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${SCO}/logo"
 expect 200 '"items"' "${BASE}/companies?q=mozilla.org"
 LOGOCO=$(jq -r '[.items[] | select(.domain == "mozilla.org")][0].id // empty' "${BODY}")
 if [[ -z "${LOGOCO}" ]]; then
-    expect 201 '"domain":"mozilla.org"' "${JSON[@]}" -d '{"name":"Logo test","website":"https://www.mozilla.org"}' "${BASE}/companies"
+    expect 201 '"domain":"mozilla.org"' "${JSON[@]}" -d '{"pipeline_test":true,"name":"Logo test","website":"https://www.mozilla.org"}' "${BASE}/companies"
     LOGOCO=$(jq -r '.id' "${BODY}")
 fi
 expect 200 '"logo_website"' "${BASE}/companies/${LOGOCO}"
@@ -898,7 +917,7 @@ echo "ok: the second run made no second alert"
 # The second run made no second uptime check: a site is checked once a day.
 expect 200 '"checks":1' "${BASE}/companies/${UPCO}/uptime"
 # A person starts a measurement. It is started on a new company with no checks yet, so nothing is replaced.
-expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"name\":\"Uptime by hand ${STAG}\",\"website\":\"https://www.hand-${STAG}.example\"}" "${BASE}/companies"
+expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Uptime by hand ${STAG}\",\"website\":\"https://www.hand-${STAG}.example\"}" "${BASE}/companies"
 expect 200 '"checks":1' -X POST "${BASE}/companies/$(jq -r '.id' "${BODY}")/uptime"
 # Approving the renewal moves the end date forward by the term, records it, and closes the task.
 # The approval names the end date it is for. One with no date is refused, and so is a second one

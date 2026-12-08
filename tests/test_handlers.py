@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import app as api  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
+import first_scores  # noqa: E402
 import logos  # noqa: E402
 import notes  # noqa: E402
 import outbox  # noqa: E402
@@ -172,6 +173,10 @@ class Harness(unittest.TestCase):
         self.addCleanup(self.database.link.close)
         self.put("INSERT INTO app_user (id, email, display_name, role) VALUES ('u1', 'ann@test.example', 'Ann', 'ADMIN'), ('u2', 'bob@test.example', 'Bob', 'MEMBER')")
         self.put("INSERT INTO company (id, name, stage) VALUES ('c1', 'Acme', 'LEAD'), ('c2', 'Beta', 'LEAD')")
+        # A new company is researched and scored by Carmen itself. Not in these tests: FirstScores turns it on.
+        self.put("UPDATE setting SET value = 'OFF' WHERE key = 'first_score.auto'")
+        self.sent: list[Any] = []  # what was put on the queue
+        self.worker: Any = type("Env", (), {"DB": self.database, "RUNS": type("Queue", (), {"send": self.send})()})()
         core.logger.disabled = True  # every change writes its log line; the lines are not what is tested here
         self.addCleanup(lambda: setattr(core.logger, "disabled", False))
 
@@ -186,9 +191,12 @@ class Harness(unittest.TestCase):
         """What another request does between this one's read and its write."""
         self.database.between = lambda: self.database.link.execute(sql)
 
+    async def send(self, message: Any) -> None:
+        self.sent.append(message)
+
     def call(self, handler: Callable[..., Any], user: str = "u1", **given: Any) -> tuple[int, Any]:
         identity = {"id": user, "role": "ADMIN" if user == "u1" else "MEMBER", "machine": False}
-        scope = {"type": "http", "env": type("Env", (), {"DB": self.database})(), "state": {"identity": identity, "request_id": "test"}}
+        scope = {"type": "http", "env": self.worker, "state": {"identity": identity, "request_id": "test"}}
         answer = asyncio.run(handler(request=api.Request(scope), **given))
         return answer.status_code, json.loads(answer.body) if answer.body else None
 
@@ -857,9 +865,9 @@ class Handlers(Harness):
 
     def test_a_service_cannot_store_a_fact_that_undo_would_not_count(self):
         for source in api.RESERVED_SOURCES:
-            asyncio.run(api.add_facts(self.database, {"company_id": "c1", "source": source, "facts": [{"key": "a", "value": "1"}]}))
+            asyncio.run(api.add_facts(self.worker, {"company_id": "c1", "source": source, "facts": [{"key": "a", "value": "1"}]}))
             if source == "CSV":  # the only reserved source that is also a source of a lead
-                asyncio.run(api.create_lead(self.database, {"source": source, "name": f"Lead {source}", "facts": [{"key": "a", "value": "1"}]}))
+                asyncio.run(api.create_lead(self.worker, {"source": source, "name": f"Lead {source}", "facts": [{"key": "a", "value": "1"}]}))
         self.assertEqual(set(self.get("SELECT source FROM enrichment_fact")), {"API"})
 
     def test_an_agreement_does_not_become_active_when_its_policy_was_cleared_meanwhile(self):
@@ -916,7 +924,7 @@ class Handlers(Harness):
 
     def lead(self, **more: Any) -> dict[str, Any]:
         body = {"source": "GRASS_SPIDER", "source_ref": "r-1", "name": "Dana", "contact": {"email": "dana@test.example"}, **more}
-        return asyncio.run(api.create_lead(self.database, body))
+        return asyncio.run(api.create_lead(self.worker, body))
 
     def test_the_same_lead_sent_twice_at_once_makes_one_company(self):
         self.database.between = lambda: self.database.link.executescript(
@@ -2407,6 +2415,200 @@ class StageHistory(Harness):
         self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
         self.put("UPDATE company SET stage = 'LEAD' WHERE id = 'c1'")
         self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["c2"])
+
+
+class FirstScores(Harness):
+    """specs/112-first-scores/spec.md: a company with no score is researched and scored by Carmen itself, once, under a cap."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put("UPDATE setting SET value = 'ON' WHERE key = 'first_score.auto'")
+        self.put("UPDATE company SET created_at = '2020-01-01T10:00:00Z' WHERE id = 'c1'")  # c2 is the newer one
+
+    def start(self, **given: Any) -> int:
+        return asyncio.run(first_scores.start(self.worker, **given))
+
+    def runs(self, company: str = "c1") -> list[tuple[Any, ...]]:
+        sql = "SELECT kind, status, by_first_score, auto_apply, requested_by, input_run_id IS NOT NULL FROM ai_run WHERE company_id = ? ORDER BY kind"
+        return self.database.link.execute(sql, (company,)).fetchall()
+
+    def test_a_company_with_no_score_is_started_once(self):
+        self.assertEqual(self.start(), 2)
+        started = [("RESEARCH", "QUEUED", 1, 1, None, 0), ("SCORING", "QUEUED", 0, 1, None, 1)]
+        self.assertEqual((self.runs("c1"), self.runs("c2")), (started, started))
+        # Only the research is put on the queue: the scoring run waits for it.
+        research = self.get("SELECT id FROM ai_run WHERE kind = 'RESEARCH' ORDER BY company_id DESC")
+        self.assertEqual([message["run_id"] for message in self.sent], research)  # the newest company first
+        default = self.get("SELECT value FROM setting WHERE key = 'ai.default_research_model'")
+        self.assertEqual(self.get("SELECT DISTINCT ai_model_id FROM ai_run WHERE kind = 'RESEARCH'"), default)
+        self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id WHERE m.provider = 'STUB'"), [0])
+        self.assertRegex(self.entries()[-1], r"^Carmen started research by .+ and scoring by .+ by itself, because the company has no score\.$")
+        # Once: a second look starts nothing, also after the runs failed.
+        self.put("UPDATE ai_run SET status = 'FAILED'")
+        self.assertEqual((self.start(), self.start(only="c1"), len(self.sent), len(self.entries())), (0, 0, 2, 1))
+
+    def test_the_cap_of_a_day_holds_and_the_rest_wait(self):
+        self.put("UPDATE setting SET value = '1' WHERE key = 'first_score.daily_cap'")
+        self.assertEqual((self.start(), self.runs("c1"), len(self.runs("c2"))), (1, [], 2))
+        self.assertEqual(self.start(), 0)  # the cap is reached
+        # A day later the company that waited is started.
+        self.put("UPDATE ai_run SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-25 hours')")
+        self.assertEqual((self.start(), len(self.runs("c1"))), (1, 2))
+
+    def test_the_cap_is_decided_in_the_write_so_two_starts_at_once_stay_under_it(self):
+        self.put("UPDATE setting SET value = '1' WHERE key = 'first_score.daily_cap'")
+        # Another start takes the one place between this start's read and its write.
+        self.later("INSERT INTO ai_run (id, company_id, kind, ai_model_id, by_first_score, created_at) SELECT 'other', 'c1', 'RESEARCH', id, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM ai_model LIMIT 1")
+        self.assertEqual((self.start(), self.sent, self.runs("c2"), self.entries("c2")), (0, [], [], []))
+
+    def test_nothing_is_started_while_the_switch_is_off_or_the_cap_is_0(self):
+        self.put("UPDATE setting SET value = 'OFF' WHERE key = 'first_score.auto'")
+        self.assertEqual(self.start(), 0)
+        self.put("UPDATE setting SET value = 'ON' WHERE key = 'first_score.auto'")
+        self.put("UPDATE setting SET value = '0' WHERE key = 'first_score.daily_cap'")
+        self.assertEqual((self.start(), self.get("SELECT COUNT(*) FROM ai_run")), (0, [0]))
+
+    def test_one_run_of_the_scheduler_starts_no_more_than_its_setting(self):
+        self.put("UPDATE setting SET value = '1' WHERE key = 'first_score.per_run'")
+        self.assertEqual((self.start(), len(self.runs("c2")), self.runs("c1")), (1, 2, []))  # the newest first
+        self.assertEqual((self.start(), len(self.runs("c1"))), (1, 2))
+
+    def test_a_company_that_is_put_aside_scored_tested_or_already_run_is_left_alone(self):
+        for left_alone in (
+            "UPDATE company SET archived_at = '2026-12-01T00:00:00Z' WHERE id = 'c1'",
+            "UPDATE company SET stage = 'DISQUALIFIED' WHERE id = 'c1'",
+            "UPDATE company SET fit_score = 50 WHERE id = 'c1'",
+            "UPDATE company SET need_score = 50 WHERE id = 'c1'",
+            "UPDATE company SET pipeline_test = 1 WHERE id = 'c1'",
+            "INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'mine', 'c1', 'RESEARCH', id, 'FAILED' FROM ai_model LIMIT 1",
+        ):
+            with self.subTest(left_alone):
+                self.put("DELETE FROM ai_run")
+                self.put("UPDATE company SET archived_at = NULL, stage = 'LEAD', fit_score = NULL, need_score = NULL, pipeline_test = 0")
+                self.put(left_alone)
+                self.assertEqual((self.start(), self.start(only="c1"), self.get("SELECT COUNT(*) FROM ai_run WHERE company_id = 'c1' AND by_first_score = 1")), (1, 0, [0]))
+
+    def test_a_run_that_a_person_started_meanwhile_is_the_only_one(self):
+        self.later("INSERT INTO ai_run (id, company_id, kind, ai_model_id) SELECT 'mine', 'c1', 'RESEARCH', id FROM ai_model LIMIT 1")
+        self.assertEqual(self.start(), 1)
+        self.assertEqual((self.get("SELECT id FROM ai_run WHERE company_id = 'c1'"), len(self.runs("c2")), self.entries("c1")), (["mine"], 2, []))
+
+    def test_a_company_gets_one_first_score_in_its_life_whatever_the_code_does(self):
+        self.assertEqual(self.start(only="c1"), 1)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "UNIQUE"):
+            self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, by_first_score) SELECT 'second', 'c1', 'RESEARCH', id, 1 FROM ai_model LIMIT 1")
+
+    def test_runs_that_do_not_reach_the_queue_are_failed_and_not_started_again(self):
+        async def down(message: Any) -> None:
+            raise RuntimeError("the queue is down")
+
+        setattr(self.worker.RUNS, "send", down)
+        with self.assertRaisesRegex(RuntimeError, "queue is down"):
+            self.start()
+        self.assertEqual(self.get("SELECT DISTINCT status || ': ' || error FROM ai_run"), ["FAILED: The run could not be queued"])
+        asyncio.run(first_scores.after_create(self.worker, "c1"))  # never raises
+        self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run"), [4])
+
+    def test_a_run_that_reached_the_queue_is_left_alone_when_a_later_one_does_not(self):
+        async def second_fails(message: Any) -> None:
+            if self.sent:
+                raise RuntimeError("the queue is down")
+            self.sent.append(message)
+
+        setattr(self.worker.RUNS, "send", second_fails)
+        with self.assertRaisesRegex(RuntimeError, "queue is down"):
+            self.start()
+        # c2 was sent: its research may be under way, so its runs stay. c1 never reached the queue.
+        self.assertEqual(self.get("SELECT DISTINCT status FROM ai_run WHERE company_id = 'c2'"), ["QUEUED"])
+        self.assertEqual(self.get("SELECT DISTINCT status FROM ai_run WHERE company_id = 'c1'"), ["FAILED"])
+        # The same for a person's start of several runs (runs.store_and_queue).
+        self.put("DELETE FROM ai_run")
+        self.sent.clear()
+        models = self.get("SELECT id FROM ai_model WHERE active = 1 AND can_research = 1 AND provider <> 'STUB' ORDER BY sort_order LIMIT 2")
+        self.assertEqual(self.call(runs.start_runs, company_id="c1", body={"kind": "RESEARCH", "ai_model_ids": models})[0], 500)
+        sent = self.sent[0]["run_id"]
+        self.assertEqual(self.get("SELECT status FROM ai_run WHERE id = ? OR input_run_id = ?", sent, sent), ["QUEUED", "QUEUED"])
+        self.assertEqual(self.get("SELECT DISTINCT status FROM ai_run WHERE id <> ? AND input_run_id IS NOT ?", sent, sent), ["FAILED"])
+
+    def test_a_company_with_no_website_waits_while_the_research_model_cannot_search(self):
+        self.put("UPDATE company SET website = 'https://beta.example' WHERE id = 'c2'")
+        self.put("UPDATE ai_model SET web_search = 0")
+        self.assertEqual((self.start(), self.runs("c1"), len(self.runs("c2"))), (1, [], 2))
+        self.put("UPDATE ai_model SET web_search = 1")
+        self.assertEqual((self.start(), len(self.runs("c1"))), (1, 2))
+
+    def test_a_company_at_a_name_that_belongs_to_nobody_is_never_started(self):
+        for website in ("https://www.test-12345.example.com/about", "shop.example", "acme.invalid", "acme.test", "example.org", "http://10.0.0.7", "printer.local"):
+            status, company = self.call(api.create_company, body={"name": website, "website": website})
+            self.assertEqual((status, self.runs(company["id"])), (201, []), website)
+        lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "website": "https://test-99.example.com", "contact": {"name": "Spam"}}))
+        self.assertEqual((lead["created"], self.runs(lead["company_id"]), self.sent), (True, [], []))
+        # The scheduler leaves them too, and they do not hold up the companies behind them.
+        self.put("UPDATE setting SET value = '1' WHERE key = 'first_score.per_run'")
+        self.put("UPDATE company SET created_at = '2019-01-01T00:00:00Z' WHERE id = 'c2'")
+        self.assertEqual((self.start(), len(self.runs("c1"))), (1, 2))
+        # A name that only looks like one of them is a real site.
+        for website in ("https://example.company", "myexample.com", "contest.com"):
+            status, company = self.call(api.create_company, body={"name": website, "website": website})
+            self.assertEqual((status, len(self.runs(company["id"]))), (201, 2), website)
+
+    def test_a_new_company_and_a_new_lead_are_started_when_they_are_made(self):
+        status, company = self.call(api.create_company, body={"name": "Gamma", "website": "https://gamma.com"})
+        self.assertEqual((status, company["pipeline_test"], len(self.runs(company["id"])), len(self.sent)), (201, 0, 2, 1))
+        self.assertEqual(self.runs("c1"), [])  # only the company that was made: the others wait for the scheduler
+        lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Delta", "website": "https://delta.com"}))
+        self.assertEqual((lead["created"], len(self.runs(lead["company_id"])), len(self.sent)), (True, 2, 2))
+        # The same lead again matches the company and starts nothing more.
+        again = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Delta", "website": "https://delta.com"}))
+        self.assertEqual((again["created"], len(self.runs(lead["company_id"])), len(self.sent)), (False, 2, 2))
+        # A company is stored also when its first score cannot be started.
+        setattr(self.worker.RUNS, "send", None)
+        self.assertEqual(self.call(api.create_company, body={"name": "Epsilon"})[0], 201)
+
+    def test_a_company_of_a_test_costs_nothing(self):
+        gamma = {"name": "Gamma", "pipeline_test": True}
+        # The mark is for the preview alone, and is true or false.
+        self.assertEqual(self.call(api.create_company, body=gamma)[0], 400)
+        with self.assertRaises(records.BadBody):
+            asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Delta", "pipeline_test": True}))
+        setattr(self.worker, "PIPELINE_MARK", "ALLOW")
+        for body in ({"name": "Gamma", "pipeline_test": "yes"}, {"name": "Gamma", "pipeline_first_score": True}):
+            self.assertEqual(self.call(api.create_company, body=body)[0], 400, body)
+        status, company = self.call(api.create_company, body=gamma)
+        lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Delta", "pipeline_test": True}))
+        self.assertEqual((status, company["pipeline_test"], self.get("SELECT pipeline_test FROM company WHERE id = ?", lead["company_id"])), (201, 1, [1]))
+        # An import hands its mark to every company it makes.
+        self.put("INSERT INTO import_batch (id, source, pipeline_test) VALUES ('i1', 'CSV', 1), ('i2', 'CSV', 0)")
+        for batch, name in (("i1", "Zed"), ("i2", "Yan")):
+            row = self.database.link.execute("SELECT * FROM import_batch WHERE id = ?", (batch,)).fetchone()
+            names = [column[1] for column in self.database.link.execute("PRAGMA table_info(import_batch)")]
+            asyncio.run(csv_import.import_rows(self.database, dict(zip(names, row)), {"csv": f"Name\n{name}\n", "mapping": {"Name": "company.name"}}, {"duplicates": [], "errors": []}))
+        self.assertEqual(self.get("SELECT pipeline_test FROM company WHERE name IN ('Zed', 'Yan') ORDER BY name"), [0, 1])
+        # Nothing was started for a marked company, when it was made or by the scheduler; the company of the other import waits for the scheduler.
+        self.put("UPDATE company SET pipeline_test = 1 WHERE id IN ('c1', 'c2')")
+        self.assertEqual(self.sent, [])
+        self.assertEqual((self.start(), self.get("SELECT c.name FROM ai_run r JOIN company c ON c.id = r.company_id WHERE r.kind = 'RESEARCH'")), (1, ["Yan"]))
+
+    def test_the_pipeline_tries_the_first_score_with_the_stub_and_it_is_applied(self):
+        setattr(self.worker, "PIPELINE_MARK", "ALLOW")
+        self.put("UPDATE ai_model SET active = 1 WHERE provider = 'STUB'")
+        self.put("UPDATE setting SET value = 'OFF' WHERE key = 'first_score.auto'")  # the stub costs nothing: no switch and no cap hold it
+        status, company = self.call(api.create_company, body={"name": "Gamma", "website": "https://gamma.example", "pipeline_test": True, "pipeline_first_score": True})
+        self.assertEqual((status, len(self.sent)), (201, 1))
+        self.assertEqual(self.get("SELECT DISTINCT m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id WHERE r.company_id = ?", company["id"]), ["STUB"])
+        # The queue delivers the research, which starts the scoring run that waited, and the result is applied.
+        while self.sent:
+            self.assertTrue(asyncio.run(runs.process_run(self.worker, self.sent.pop(0)["run_id"])))
+        self.assertEqual(self.get("SELECT status FROM ai_run WHERE company_id = ? ORDER BY kind", company["id"]), ["SUCCEEDED", "SUCCEEDED"])
+        self.assertEqual(self.get("SELECT applied_at IS NOT NULL AND scored_at IS NOT NULL FROM ai_run r JOIN company c ON c.id = r.company_id WHERE r.kind = 'SCORING' AND c.id = ?", company["id"]), [1])
+        self.assertEqual(self.runs("c1"), [])  # no other company of the test was touched
+
+    def test_the_scheduler_starts_the_first_scores_and_the_pipeline_s_run_does_not(self):
+        env = type("Env", (), {"DB": self.database, "RUNS": self.worker.RUNS, "EMAIL_PROVIDER": "STUB"})()
+        with unittest.mock.patch.object(scheduler.logger, "disabled", True):
+            self.assertEqual(asyncio.run(scheduler.run_scheduler(env, pipeline=True))["first_scores"], 0)
+            answer = asyncio.run(scheduler.run_scheduler(env))
+        self.assertEqual((answer["first_scores"], "first_scores" in answer["failed"], len(self.sent)), (2, False, 2))
 
 
 if __name__ == "__main__":
