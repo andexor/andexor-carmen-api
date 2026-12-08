@@ -88,18 +88,18 @@ Nothing is served from `workers.dev`.
 | `setup.sh` | Installs the dependencies and writes the license and vulnerability reports |
 | `test-unit.sh` | The schema checks, the strict type check (Pyright, as Pylance uses), then the unit tests, among them generated requests to every operation but DELETE (Schemathesis) and property tests of the pure code (Hypothesis): roles, token claims, record rules, the scoring engine, allowed origins, every route declares an action |
 | `run.sh` | Local run at `http://localhost:8787`, with a local database built from the migrations. Acts as the user named by `DEV_USER_EMAIL` in `.dev.vars` |
-| `preview-create.sh` | Finds or creates the preview database, buckets, and queue, and applies the migrations. Safe to run again |
+| `preview-create.sh` | Disabled: it does nothing and is kept for reference. It made the preview database, buckets, and queue |
 | `tools/node.sh` | Installs `wrangler`, `cf`, and `pyright` at the exact versions of `package-lock.json`. The test, deploy, and local run scripts run it |
 | `tools/vendor.sh` | Makes the deploy's lock file from `uv.lock`, vendors the packages, and fails when a deployed version is not the tested one. Every deploy runs it |
 | `deploy-prev.sh` | Runs `test-unit.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
 | `test-digest.sh` | Runs the scheduler on the preview now and sends today's digest at once, without waiting for its hour. The preview sends email by itself, as production does. Not part of the pipeline |
 | `test-ai.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or a scoring-only model such as Jev with `--research`). `run` costs money. Not part of the pipeline |
-| `preview-delete.sh` | Deletes the preview Worker, the preview database, and each preview bucket that is empty. Never touches production |
+| `preview-delete.sh` | Disabled: it does nothing and is kept for reference. It removed the preview Worker and its data |
 | `test-email.sh` | Sends one real test message straight through Cloudflare Email Sending, without Carmen. Needs the `EMAIL_TEST_*` values in `.env` |
 | `test-carmen.sh` | Prints the HTTP status that production answers to the Access service token in `.env`, which is allowed on the preview only |
 | `test-carmen-preview.sh` | Prints the HTTP status that the preview answers to the same token |
 | `health.sh` | Health check through Cloudflare Access: `./health.sh [preview\|production] [tries]` |
-| `deploy.sh` | Production deploy by hand: runs `deploy-prev.sh` first, then migrates and deploys production |
+| `deploy-prod.sh` | Production deploy by hand: runs `deploy-prev.sh` first, then migrates and deploys production |
 
 ## The data model
 

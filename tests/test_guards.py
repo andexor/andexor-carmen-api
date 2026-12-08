@@ -109,6 +109,14 @@ class Guards(unittest.TestCase):
         self.assertEqual(migrate.configured("prev"), config["env"]["preview"]["d1_databases"][0]["database_id"])
         self.assertNotIn("andexor-carmen-api-", (ROOT / "tools/migrate.py").read_text())  # no name kept beside the configuration
 
+    def test_every_script_the_documents_name_exists_and_a_disabled_one_says_so(self):
+        readme = (ROOT / "README.md").read_text()
+        named = set(re.findall(r"\b[a-z0-9_-]+\.sh\b", readme + (ROOT / "MANUAL-TASKS.md").read_text()))
+        self.assertEqual(sorted(name for name in named if not (ROOT / name).exists() and not (ROOT / "tools" / name).exists()), [])
+        for path in ROOT.glob("*.sh"):
+            if "This script is disabled" in path.read_text():
+                self.assertIn(f"| `{path.name}` | Disabled", readme)
+
     def test_a_deploy_by_hand_tests_the_preview_first(self):
         lines = (ROOT / "deploy-prod.sh").read_text().splitlines()
         self.assertLess(lines.index("./deploy-prev.sh"), lines.index("python3 tools/migrate.py prod"))

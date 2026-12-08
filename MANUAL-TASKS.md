@@ -10,7 +10,7 @@ Setup steps that a person must do on a platform such as Cloudflare, GitHub, or G
 
 ## This machine
 
-- [X] Copy `.env.example` to `.env` and fill in the Client ID and Client Secret of the Cloudflare Access service token `andexor-carmen-api`. `health.sh`, `deploy-prev.sh`, and `deploy.sh` need it.
+- [X] Copy `.env.example` to `.env` and fill in the Client ID and Client Secret of the Cloudflare Access service token `andexor-carmen-api`. `health.sh`, `deploy-prev.sh`, and `deploy-prod.sh` need it.
 - [X] For local runs, create `.dev.vars` with the line `DEV_USER_EMAIL=<your email>` (see `setup.md`).
 
 ## Email (decision Q5)
@@ -38,7 +38,7 @@ Online DNS scanners that look only at `carmen.andexor.net` report no SPF, DKIM, 
 - [x] (2026-11-21) Notifications: add an "Expiring Access Service Token" alert (dash.cloudflare.com, Notifications, Add), so Cloudflare emails a week before `andexor-carmen-api` expires.
 - [x] (2026-11-21) Cloudflare Account API token for each repo, added to that repo's GitHub Actions and Dependabot secrets. GitHub secrets verified 2026-11-21 in api and ui (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `ACCESS_CLIENT_ID`, `ACCESS_CLIENT_SECRET`, in both Actions and Dependabot). The Cloudflare token list was not checked.
 - [x] (2026-11-21) Secrets Store: `carmen-claude-api-key` (Claude Console key). Verified in `default_secrets_store`: scope Workers only, status active.
-- [x] (2026-11-21) Secrets Store: `carmen-typesafe-api-key` (the TypeSafe Console production key; a copy in GitHub secrets is not visible to the Worker). Verified in `default_secrets_store`: scope Workers only, status active. The preview key is not stored (preview binds no AI keys, per the api PRD). Still to do in the api repo: enable the Jev model in Settings.
+- [x] (2026-11-21) Secrets Store: `carmen-typesafe-api-key` (the TypeSafe Console production key; a copy in GitHub secrets is not visible to the Worker). Verified in `default_secrets_store`: scope Workers only, status active. No separate preview key is stored: `wrangler.jsonc` binds the Claude and TypeSafe keys in the preview as in production. Still to do in the api repo: enable the Jev model in Settings.
 - [x] (2026-11-21) Budget alert (account-wide; Cloudflare has no Workers AI-only alert, and spending limits cover only Workers and Durable Objects): the auto-created "Default budget alert" is enabled. The threshold was not checked; change it under Manage Account, Billing, Billable Usage.
 - [X] Enable R2 on the account (dash.cloudflare.com, R2 Object Storage). Checked 2026-11-22: the API answers "Please enable R2 through the Cloudflare Dashboard", so no bucket can be created yet. Needed before feature 008 (agreements and documents).
 - [X] Check the permissions of this repo's Account API token (Manage account, Account API tokens). It needs Workers Scripts Edit, Workers Routes Edit on the `andexor.net` zone, D1 Edit, Workers R2 Storage Edit, Workers AI Read, Account Secrets Store Edit, and Queues Edit if discovery task D2 chooses a queue. The token is in GitHub secrets, and its permissions were never checked.
