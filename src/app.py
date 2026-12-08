@@ -51,6 +51,7 @@ import questions
 import preferences  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import reports  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import scheduler
+import stages
 import uptime
 from contract import Items, Page, takes
 from core import (
@@ -81,7 +82,6 @@ from core import (
     audit,
     bucket,
     company_label,
-    company_stage_move,
     db,
     db_status,
     duplicate,
@@ -165,6 +165,7 @@ from scores import (
     scores_moved,
 )
 from runs import RUN_COUNTS, by_the_facts, decided_facts
+from stages import company_stage_move, set_stage
 from scoring import DEFAULT_THRESHOLDS, Row, about, effect, in_use as questions_in_use, points, quick_reason, score, valid_config
 
 # ---- Reference codes -----------------------------------------------------------------------------
@@ -569,11 +570,12 @@ async def get_company(request: Request, company_id: str) -> JSONResponse:
 
 @app.patch("/api/v1/companies/{company_id}", response_model=models.Company)
 @action(WRITE)
-@takes(models.CompanyBody)
+@takes(contract.CompanyEdit)
 @reread
 async def update_company(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, COMPANY_FIELDS)
+        reason = stages.reason_of(body)  # why the stage changes, for its history (specs/111-stage-history/spec.md)
     except BadBody as e:
         return failed(request, "read_company", e)
     if "website" in values:
@@ -616,10 +618,13 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
     # Only what changed is written (specs/063-audit3-edits/spec.md): a field the body repeats with the
     # value that was read must not undo a change another writer made since.
     # The mark is no field of the entry, so it is added after audit read the change.
-    statements.append(update(db(request), "company", {**changed, **mark}, company_id))
+    if edits or mark:
+        statements.append(update(db(request), "company", {**edits, **mark}, company_id))
     if "stage" in changed:
         # The stage has its own entry, so it has its own guard: the entry names the stage it replaced.
         statements.insert(0, edit_guard(db(request), "company", company_id, current, {"stage": changed["stage"]}))
+        # Its own statement, which also tells the history who changed it and why.
+        statements.append(set_stage(db(request), company_id, changed["stage"], stages.PERSON, request.state.identity["id"], reason))
         moved = f"The stage of {company_label(current)} has changed from {current['stage']} to {changed['stage']}."
         log_change(request, moved, company_id)
         entry = {
@@ -630,9 +635,11 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
             "created_by": request.state.identity["id"],
         }
         statements.append(insert(db(request), "activity", entry))
+    # Read in the same batch, after the triggers: a stage's hand-off columns are empty again by then.
+    statements.append(db(request).prepare("SELECT * FROM company WHERE id = ?").bind(company_id))
     try:
         results = await db(request).batch(statements)
-        row = results[len(statements) - (2 if "stage" in changed else 1)]["results"][0]
+        row = results[-1]["results"][0]
     except Exception as e:
         if db_status(e) == 409:
             return await duplicate(request, "domain = ?", values.get("domain"))
@@ -656,6 +663,10 @@ async def delete_company(request: Request, company_id: str) -> Response:
     if row["blocked"]:
         return error(request, 409)
 
+    try:
+        await stages.log_history(request, company_id, company_label(row))  # the rows go with the company
+    except Exception as e:
+        return failed(request, "load_stage_history", e)
     try:
         # The timeline is deleted with the company, so the Worker log is the only record of this delete.
         # audit names the owner and keeps the stored values in the line; with no company it gives no statement.
@@ -2169,8 +2180,7 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
     statements = [insert(database, "deal", values), *service_links(database, "deal", values["id"], services)]
     # The first deal means the company is in conversation. The change is on the timeline. Always added:
     # the statements apply only to a lead, and the stage that was read may be old.
-    sql = f"UPDATE company SET stage = 'PROSPECT', updated_at = {NOW} WHERE id = ? AND stage = 'LEAD'"
-    statements.append(database.prepare(sql).bind(company_id))
+    statements.append(set_stage(database, company_id, "PROSPECT", stages.AUTOMATIC, None, "A deal was created.", "stage = 'LEAD'"))
     moved = "The stage of this company has changed from LEAD to PROSPECT, because a deal was created."
     if company["stage"] == "LEAD":
         log_change(request, moved, company_id)

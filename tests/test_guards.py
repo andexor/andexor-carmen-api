@@ -227,6 +227,15 @@ class AuditSix(unittest.TestCase):
         between = SCRIPTS["deploy-prod.sh"].split("\n./deploy-prev.sh\n")[1].split("migrate.py prod")[0]
         self.assertIn("\nonly_main\n", between)
 
+    def test_only_set_stage_writes_the_stage_of_a_company(self):
+        # specs/111-stage-history/spec.md, FR-003: the history needs to be told who changed a stage and why.
+        writes = re.compile(r"UPDATE company SET(?:(?!WHERE).)*?\bstage\s*=", re.DOTALL)
+        found = [name for name, text in SOURCES.items() if name != "stages.py" and writes.search(text)]
+        self.assertEqual(found, [], "company.stage is written by stages.set_stage alone")
+        self.assertRegex(SOURCES["stages.py"], writes)  # the check finds the one writer, so it can find another
+        with self.assertRaisesRegex(ValueError, "set_stage"):
+            core.update(None, "company", {"name": "Acme", "stage": "LEAD"}, "c1")
+
 
 if __name__ == "__main__":
     unittest.main()

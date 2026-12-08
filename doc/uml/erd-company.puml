@@ -69,6 +69,9 @@ entity company {
   * geographic_scale : TEXT <<SRT GEOGRAPHIC_SCALE>>
   * geographic_scale_by_person : INTEGER
     lead_service_id : TEXT <<FK>>
+    stage_change_source : TEXT <<SRT STAGE_CHANGE_SOURCE>>
+    stage_changed_by : TEXT <<FK>>
+    stage_change_reason : TEXT
 }
 
 entity company_note {
@@ -80,6 +83,12 @@ entity company_note {
 entity company_service {
   * company_id : TEXT <<PK>> <<FK>>
   * service_id : TEXT <<PK>> <<FK>>
+}
+
+entity company_stage_history {
+  * id : TEXT <<PK>>
+  --
+  * company_id : TEXT <<FK>>
 }
 
 entity contact {
@@ -150,11 +159,13 @@ entity uptime_check {
 activity }o--|| company : company_id
 agreement }o--|| company : company_id
 ai_run }o--|| company : company_id
+company }o--o| app_user : stage_changed_by
 company }o--o| service : lead_service_id
 company }o--o| app_user : owner_id
 company }o--o| import_batch : import_batch_id
 company_note }o--|| company : company_id
 company_service }o--|| company : company_id
+company_stage_history }o--|| company : company_id
 contact }o--|| company : company_id
 deal }o--|| company : company_id
 document }o--|| company : company_id

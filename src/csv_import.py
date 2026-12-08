@@ -51,6 +51,8 @@ UNTOUCHED = (
     # A fact that the importer or the uptime checker wrote is no person's work (RESERVED_SOURCES).
     + f" AND NOT EXISTS (SELECT 1 FROM enrichment_fact WHERE company_id = company.id AND source NOT IN {RESERVED_SOURCES})"
     + " AND NOT EXISTS (SELECT 1 FROM contact WHERE company_id = company.id AND import_batch_id IS NOT ?1)"
+    # Its stage never moved: the history holds the row of its creation alone (specs/111-stage-history/spec.md).
+    + " AND NOT EXISTS (SELECT 1 FROM company_stage_history WHERE company_id = company.id AND from_stage IS NOT NULL)"
 )
 
 

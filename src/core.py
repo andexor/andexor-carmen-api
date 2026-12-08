@@ -611,7 +611,10 @@ def insert(database: Any, table: str, values: Values) -> Any:
 
 
 def update(database: Any, table: str, values: Values, row_id: str, stamp: bool = True) -> Any:
-    """An UPDATE statement for one row. It also sets updated_at, unless the table has none (stamp=False)."""
+    """An UPDATE statement for one row. It also sets updated_at, unless the table has none (stamp=False).
+    The stage of a company is not written here: stages.set_stage is its one writer (specs/111-stage-history/spec.md)."""
+    if table == "company" and "stage" in values:
+        raise ValueError("company.stage is written by stages.set_stage alone")
     sets = ", ".join(f"{column} = ?" for column in values) + (f", updated_at = {NOW}" if stamp else "")
     sql = f"UPDATE {table} SET {sets} WHERE id = ? RETURNING *"
     return database.prepare(sql).bind(*values.values(), row_id)
@@ -911,38 +914,6 @@ TODAY_RENEWING = (
 
 def agreement_label(agreement: Row) -> str:
     return f"the agreement {agreement['title'] or agreement['type']}"
-
-
-STILL_ACTIVE = "EXISTS (SELECT 1 FROM agreement WHERE company_id = company.id AND status = 'ACTIVE')"
-
-
-def company_stage_move(request: Request, company_id: str, old: str, new: str, why: str, sure: bool = True) -> list[Any]:
-    """The statements for a stage change that follows from a fact: the Worker log first, then the timeline.
-
-    The change is decided where it is written (specs/057-audit2-remaining/spec.md): both statements
-    apply only while the company still has the stage old, and a move to FORMER only while no
-    agreement is active. They go after the agreement's own write in the same batch, so two people
-    who end or start agreements at the same moment leave the right stage and one entry. sure is
-    false when the read before the batch saw another active agreement: the move happens only if
-    that one ended too, and the log line says so.
-    """
-    moved = f"The stage of this company has changed from {old} to {new}, because {why}."
-    unsure = "if no other agreement is still active" if new == "FORMER" else "unless it is a customer already"
-    log_change(request, moved if sure else f"{moved[:-1]}, {unsure}.", company_id)
-    # A move to CUSTOMER holds for any stage but CUSTOMER, not only the one that was read: a first deal
-    # in the same moment must not leave a company with an active agreement a prospect. The entry
-    # therefore takes the old stage from the row itself.
-    still = f"stage = 'CUSTOMER' AND NOT {STILL_ACTIVE}" if new == "FORMER" else "stage != 'CUSTOMER'"
-    entry = (
-        "INSERT INTO activity (id, company_id, kind, body, created_by)"
-        " SELECT ?, id, 'STAGE_CHANGE', 'The stage of this company has changed from ' || stage || ?, ? FROM company WHERE id = ? AND "
-    )
-    change = f"UPDATE company SET stage = ?, updated_at = {NOW} WHERE id = ? AND "
-    database = db(request)
-    return [
-        database.prepare(entry + still).bind(str(uuid.uuid4()), f" to {new}, because {why}.", request.state.identity["id"], company_id),
-        database.prepare(change + still).bind(new, company_id),
-    ]
 
 
 # The file is an object in the private R2 bucket DOCS, at <company_id>/<document_id>. The row holds

@@ -22,6 +22,7 @@ entity app_user
 entity company
 entity company_note
 entity company_service
+entity company_stage_history
 entity contact
 entity deal
 entity deal_service
@@ -69,6 +70,7 @@ ai_run_service }o--|| service
 ai_run_service }o--|| ai_run
 ai_run_unknown }o--|| rubric_criterion
 ai_run_unknown }o--|| ai_run
+company }o--o| app_user
 company }o--o| service
 company }o--o| app_user
 company }o--o| import_batch
@@ -76,6 +78,9 @@ company_note }o--o| app_user
 company_note }o--|| company
 company_service }o--|| service
 company_service }o--|| company
+company_stage_history }o--o| service
+company_stage_history }o--o| app_user
+company_stage_history }o--|| company
 contact }o--o| import_batch
 contact }o--|| company
 deal }o--o| app_user

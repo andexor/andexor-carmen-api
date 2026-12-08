@@ -41,12 +41,19 @@ entity company {
   * id : TEXT <<PK>>
   --
     owner_id : TEXT <<FK>>
+    stage_changed_by : TEXT <<FK>>
 }
 
 entity company_note {
   * id : TEXT <<PK>>
   --
     created_by : TEXT <<FK>>
+}
+
+entity company_stage_history {
+  * id : TEXT <<PK>>
+  --
+    changed_by : TEXT <<FK>>
 }
 
 entity deal {
@@ -114,8 +121,10 @@ activity }o--o| app_user : created_by
 agreement }o--o| app_user : owner_id
 ai_run }o--o| app_user : applied_by
 ai_run }o--o| app_user : requested_by
+company }o--o| app_user : stage_changed_by
 company }o--o| app_user : owner_id
 company_note }o--o| app_user : created_by
+company_stage_history }o--o| app_user : changed_by
 deal }o--o| app_user : owner_id
 document }o--o| app_user : uploaded_by
 fact_cleared }o--o| app_user : cleared_by
