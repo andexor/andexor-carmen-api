@@ -22,3 +22,6 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # A new release of an action runs in the required check, with its secrets.
+    cooldown:
+      default-days: 7

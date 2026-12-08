@@ -28,9 +28,6 @@ jobs:
       group: preview-environment
       cancel-in-progress: false
       queue: max # without it a newer waiting run cancels an older one, also a merge that still has to reach production
-    env:
-      ACCESS_CLIENT_ID: ${{ secrets.ACCESS_CLIENT_ID }}
-      ACCESS_CLIENT_SECRET: ${{ secrets.ACCESS_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +44,8 @@ jobs:
           uv sync --locked
       - name: Check the schema, migrate, deploy the preview, and smoke test
         env:
+          ACCESS_CLIENT_ID: ${{ secrets.ACCESS_CLIENT_ID }}
+          ACCESS_CLIENT_SECRET: ${{ secrets.ACCESS_CLIENT_SECRET }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: ./deploy-prev.sh
