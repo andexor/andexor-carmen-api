@@ -290,7 +290,8 @@ expect 200 '"offered":' "${BASE}/services"
 SAME_SERVICE=$(jq -c '.items[0] | {name}' "${BODY}")
 expect 200 '"offered":' -X PATCH -H 'Content-Type: application/json' -d "${SAME_SERVICE}" "${BASE}/services/$(jq -r '.items[0].id' "${BODY}")"
 expect 200 '"section":"FIT"' "${BASE}/rubric"
-CRITERION=$(jq -r '[.items[] | select(.active == 1 and .section == "FIT" and .answer_type == "YES_NO")][0].id' "${BODY}")
+# A general question that is in the score: one that is kept out of it (specs/113-question-review/spec.md) gives no Fit.
+CRITERION=$(jq -r '[.items[] | select(.active == 1 and .scored == 1 and .section == "FIT" and .answer_type == "YES_NO" and (.service_ids | length) == 0)][0].id' "${BODY}")
 SECOND=$(jq -r '[.items[] | select(.active == 1 and .section == "FIT" and .answer_type == "YES_NO")][1].id' "${BODY}")
 SAME_QUESTION=$(jq -c --arg id "${CRITERION}" '.items[] | select(.id == $id) | {prompt}' "${BODY}")
 expect 200 '"section":"FIT"' -X PATCH -H 'Content-Type: application/json' -d "${SAME_QUESTION}" "${BASE}/rubric/${CRITERION}"

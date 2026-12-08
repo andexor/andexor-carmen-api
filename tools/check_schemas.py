@@ -93,8 +93,11 @@ expect(c, "DELETE FROM company WHERE id='c1'", True, "deleting a company that ha
 q203 = "00000000-0000-4000-8000-000000000203"
 check("the service of a question is gone from its row", "service_id" not in [r[1] for r in c.execute("PRAGMA table_info(rubric_criterion)")])
 check("every seeded NEED question has a service", c.execute("SELECT COUNT(*) FROM rubric_criterion q WHERE section='NEED' AND NOT EXISTS (SELECT 1 FROM rubric_criterion_service WHERE criterion_id=q.id)").fetchone()[0] == 0)
-check("no seeded FIT question has a service", c.execute("SELECT COUNT(*) FROM rubric_criterion_service l JOIN rubric_criterion q ON q.id=l.criterion_id WHERE q.section='FIT'").fetchone()[0] == 0)
-check("a question is in the score unless it says otherwise", c.execute("SELECT COUNT(*) FROM rubric_criterion WHERE scored <> 1").fetchone()[0] == 0)
+# The review of the seeded questions (migration 0063, specs/113-question-review/spec.md).
+check("the FIT questions about a budget or a provider name their services, and the others are general", c.execute("SELECT COUNT(DISTINCT q.id), COUNT(*) FROM rubric_criterion_service l JOIN rubric_criterion q ON q.id=l.criterion_id WHERE q.section='FIT' AND q.active=1").fetchone() == (5, 13))
+check("a question is in the score unless it says otherwise", [r[4] for r in c.execute("PRAGMA table_info(rubric_criterion)") if r[1] == "scored"] == ["1"])
+check("the review keeps five questions out of the score and retires two", c.execute("SELECT SUM(scored = 0), SUM(active = 0) FROM rubric_criterion").fetchone() == (5, 2))
+check("no active question rests on a retired fact key", c.execute("SELECT COUNT(*) FROM rubric_criterion q JOIN enrichment_key k ON k.key=q.enrichment_key WHERE q.active=1 AND k.active=0").fetchone()[0] == 0)
 expect(c, f"DELETE FROM rubric_criterion_service WHERE criterion_id='{q203}'", True, "deleting the last service of a NEED question rejected")
 expect(c, f"INSERT INTO rubric_criterion_service(criterion_id,service_id) VALUES('{q203}','web-hosting')", False, "second service of a question accepted")
 expect(c, f"DELETE FROM rubric_criterion_service WHERE criterion_id='{q203}'", True, "deleting every service of a NEED question at once rejected")
