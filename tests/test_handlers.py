@@ -925,6 +925,13 @@ class Handlers(Harness):
         self.assertEqual(asyncio.run(refused(b'{"stage_change_reason": "x\\ud800"}')), 400)
         self.assertEqual(asyncio.run(refused(b'{"note": "\\ud83d\\ude00"}')), 200)  # a whole pair is a character
 
+    def test_a_setting_that_code_alone_writes_cannot_be_changed_by_a_call(self):
+        for key in api.CODE_SETTINGS:
+            before = self.get("SELECT value FROM setting WHERE key = ?", key)
+            self.assertEqual(len(before), 1, key)
+            self.assertEqual(self.call(api.update_settings, body={key: "1"})[0], 400, key)
+            self.assertEqual(self.get("SELECT value FROM setting WHERE key = ?", key), before, key)
+
     def test_a_service_cannot_store_a_fact_that_undo_would_not_count(self):
         for source in api.RESERVED_SOURCES:
             asyncio.run(api.add_facts(self.worker, {"company_id": "c1", "source": source, "facts": [{"key": "a", "value": "1"}]}))

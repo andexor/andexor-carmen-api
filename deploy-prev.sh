@@ -977,11 +977,9 @@ expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min
 rescored
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min_confidence\":\"${MINC}\"}" "${BASE}/settings"
 rescored
-# A request that is still there (its message was lost) is put on the queue by the scheduler
-# (specs/056-audit2-rescore-job/spec.md), and the rescore job then clears it.
-expect 200 "\"key\":\"rescore.requested\",\"value\":\"smoke ${STAG}\"" "${PATCH[@]}" -d "{\"rescore.requested\":\"smoke ${STAG}\"}" "${BASE}/settings"
-expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
-rescored
+# The request and the count are state that Carmen alone writes (specs/115-audit7/spec.md).
+expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d "{\"rescore.requested\":\"smoke ${STAG}\"}" "${BASE}/settings"
+expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.failures":"2"}' "${BASE}/settings"
 
 # The switch for automatic rescoring (specs/040-rescore-switch/spec.md). While it is OFF a threshold
 # change is stored and its rescoring waits, also through a scheduler run. ON again rescores once.
@@ -997,12 +995,10 @@ expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d "{\"score.min
 expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.auto":"MAYBE"}' "${BASE}/settings"
 # A rescoring that fails is tried once more and then stopped, with the switch OFF
 # (specs/053-rescore-failures/spec.md). A failure is not made here. The count is 0 after the
-# rescorings above; it is set to the limit by hand, as a stopped rescoring leaves it, and turning
-# the switch ON puts it back to 0 and runs the waiting rescoring.
+# rescorings above, and turning the switch ON keeps it there and runs the waiting rescoring.
 expect 200 '"key":"rescore.failures","value":"0"' "${BASE}/settings"
 expect 200 '"key":"rescore.max_attempts","value":"1"' "${BASE}/settings"
 expect 400 '"error":"BAD_REQUEST"' "${PATCH[@]}" -d '{"rescore.max_attempts":"0"}' "${BASE}/settings"
-expect 200 '"key":"rescore.failures","value":"2"' "${PATCH[@]}" -d '{"rescore.failures":"2"}' "${BASE}/settings"
 expect 200 '"key":"rescore.requested","value":"2' "${PATCH[@]}" -d '{"rescore.auto":"ON"}' "${BASE}/settings"
 rescored
 expect 200 '"key":"rescore.failures","value":"0"' "${BASE}/settings"
