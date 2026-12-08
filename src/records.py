@@ -336,6 +336,16 @@ def download_header(file_name: str) -> str:
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(file_name, safe='')}"
 
 
+# The facts that Carmen's own uptime checker owns. No person, file, service, or model writes them.
+CHECKER_FACTS = frozenset({"uptime_percent"})
+
+
+def owned_fact(key: str) -> None:
+    """Raises BadBody for a fact that the uptime checker alone writes."""
+    if key in CHECKER_FACTS:
+        raise BadBody(f"the fact {key} is measured by Carmen and cannot be written")
+
+
 def fact_key(text: str) -> str:
     """A fact key in lowercase snake case: "Has Website" and "has-website" both become has_website."""
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
