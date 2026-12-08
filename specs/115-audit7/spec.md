@@ -1,0 +1,17 @@
+<!--
+SPDX-License-Identifier: Apache-2.0
+Copyright 2026 Andexor Network, Inc.
+Author: Ed Jenkins
+-->
+
+# Feature Specification: The findings of the audit of 2026-12-08
+
+**Created**: 2026-12-08
+
+**Status**: Built, one pull request for each issue (#259 to #278).
+
+**Input**: The audit of the whole repo on 2026-12-08, 20 findings, each confirmed against the code and filed as an issue.
+
+## Requirements
+
+- **FR-001** (#259): A fact that the uptime checker owns (`records.CHECKER_FACTS`) is written by the checker alone. Every other door answers 400 for such a key: `POST /api/v1/companies/{company_id}/facts` (`WRITE`), `PATCH /api/v1/facts/{fact_id}` (`WRITE`, for the key the fact has and the key it would get), the machine methods `create_lead` and `add_facts` (`MACHINE`), and a CSV import's mapping (`WRITE`).

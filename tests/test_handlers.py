@@ -27,6 +27,7 @@ import app as api  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
 import first_scores  # noqa: E402
+import imports  # noqa: E402
 import logos  # noqa: E402
 import notes  # noqa: E402
 import outbox  # noqa: E402
@@ -862,6 +863,19 @@ class Handlers(Harness):
         self.put("UPDATE company SET import_batch_id = 'i1', website = 'acme.com' WHERE id = 'c1'")
         self.store_check(self.UP, (14, "-23 hours"))
         self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["c1"])
+
+    def test_no_door_writes_a_fact_that_the_uptime_checker_owns(self):
+        owned = {"key": "uptime_percent", "value": "100"}
+        self.assertEqual(self.call(api.create_facts, company_id="c1", body=owned)[0], 400)
+        for door, body in ((api.add_facts, {"company_id": "c1"}), (api.create_lead, {"name": "Lead"})):
+            with self.assertRaises(records.BadBody):
+                asyncio.run(door(self.worker, {**body, "source": "API", "facts": [owned]}))
+        with self.assertRaises(records.BadBody):
+            imports.check_mapping(["Company", "uptime_percent"], {"Company": "company.name", "uptime_percent": "fact"})
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('m', 'c1', 'uptime_percent', '40', 'UPTIME_CHECK'), ('o', 'c1', 'cms', '100', 'API')")
+        self.assertEqual(self.call(api.update_fact, fact_id="m", body={"value": "100"})[0], 400)
+        self.assertEqual(self.call(api.update_fact, fact_id="o", body={"key": "uptime_percent"})[0], 400)
+        self.assertEqual(self.get("SELECT value FROM enrichment_fact WHERE key = 'uptime_percent'"), ["40"])
 
     def test_a_service_cannot_store_a_fact_that_undo_would_not_count(self):
         for source in api.RESERVED_SOURCES:

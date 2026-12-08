@@ -15,7 +15,7 @@ import csv
 import io
 from typing import cast
 
-from records import COMPANY_FIELDS, CONTACT_FIELDS, SHARED_HOSTS, BadBody, Values, clean, derive_domain, fact_key, fact_value
+from records import COMPANY_FIELDS, CONTACT_FIELDS, SHARED_HOSTS, BadBody, Values, clean, derive_domain, fact_key, fact_value, owned_fact
 
 COMPANY_TARGETS = (
     "name",
@@ -98,6 +98,8 @@ def check_mapping(headers: list[str], mapping: object) -> dict[str, str]:
             raise BadBody(f"mapping entry {header!r} is not a header of the file, or its target is unknown")
         if target == FACT and not fact_key(header):
             raise BadBody(f"the header {header!r} cannot be a fact key")
+        if target == FACT:
+            owned_fact(fact_key(header))
         kept[header] = str(target)
     if not {"company.name", "company.website"} & set(kept.values()):
         raise BadBody("a column must be mapped to company.name or company.website")

@@ -26,7 +26,7 @@ from starlette.exceptions import HTTPException
 
 import access
 import models
-from records import BadBody, LINKS, SHARED_HOSTS, Values, describe_change
+from records import CHECKER_FACTS, BadBody, LINKS, SHARED_HOSTS, Values, describe_change
 from roles import ADMIN, DELETE, MACHINE_CALLER, PUBLIC, READ, action, allowed
 from scoring import Row
 
@@ -747,7 +747,6 @@ NEWEST_FACT = "julianday(observed_at) DESC, julianday(created_at) DESC, id"  # a
 
 
 # What only the uptime checker measures. A model's word for it is not used, and a person's does not outrank it.
-CHECKER_FACTS = frozenset({"uptime_percent"})
 _CHECKER_SQL = ", ".join(f"'{key}'" for key in sorted(CHECKER_FACTS))
 
 

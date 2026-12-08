@@ -137,6 +137,7 @@ from records import (
     derive_domain,
     download_header,
     fact_key,
+    owned_fact,
     fact_value,
     file_name_of,
     id_list,
@@ -1880,6 +1881,7 @@ def fact_inserts(database: Any, company_id: str, given: object, source: str, typ
         values["key"] = fact_key(values.get("key") or "")
         if not values["key"] or not values.get("value"):
             raise BadBody("a fact needs a key and a value")
+        owned_fact(values["key"])
         values["value"] = fact_value(values["value"], types.get(values["key"]))
         values.update(id=str(uuid.uuid4()), company_id=company_id, source=source)
         statements.append(insert(database, "enrichment_fact", values))
@@ -1937,6 +1939,11 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
         return failed(request, "load_fact", e)
     if not current:
         return error(request, 404)
+    try:
+        for name in (current["key"], values.get("key") or ""):
+            owned_fact(name)
+    except BadBody as e:
+        return failed(request, "read_fact", e)
 
     judged = bool({"key", "value"} & values.keys())
     if judged:
