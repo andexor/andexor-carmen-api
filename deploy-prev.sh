@@ -513,6 +513,9 @@ for attempt in $(seq "${QUEUE_CHECKS}"); do
 done
 echo "ok: the runs finished with ${STATUS} after ${attempt} checks"
 expect 200 '"status":"SUCCEEDED"' "${BASE}/runs/${SCORING}"
+# A run keeps the scores of each service and names its lead service (specs/110-service-scores/spec.md).
+jq -e '.lead_service_id as $lead | .lead_service_name != null and any(.services[]; .service_id == $lead and .recommendation != null)' "${BODY}" > /dev/null \
+    || { echo "FAILED: the scoring run ${SCORING} does not name a lead service among its services" >&2; exit 1; }
 # With no approval, the facts are accepted and the scores applied by themselves (specs/073-no-approval/spec.md).
 # Applying follows the stored result, so it is waited for.
 for attempt in $(seq "${QUEUE_CHECKS}"); do

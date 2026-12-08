@@ -40,12 +40,11 @@ This spec says what was built and where it differs from spec 101. Where the two 
 
 ## Where this differs from spec 101
 
-- **A run keeps no Fit for each service.** `ai_run_service` is unchanged, as spec 101 says. A run's own Fit, Need, and recommendation are now those of the lead service of the run's answers, by the same function.
+- **A run keeps what the company keeps** (Ed, 2026-12-08; spec 101 left it out). `ai_run_service` holds `fit_score` and `recommendation` beside `need_score` and `confidence`, and `ai_run.lead_service_id` names the run's lead service: a run's own Fit, Need, confidence, and recommendation are those of the lead service of the run's answers, by the same function. A run's answer carries `lead_service_id` and `lead_service_name`. A run from before migration 0060 has none of the three.
 - **Status codes.** An unknown company or service is 404 `NOT_FOUND` with a request id, as everywhere in this API, not a code of its own.
 - **The two lists are not paged.** They are whole, with their `total` (FR-011).
 - **`effect`** is null for a question with no answer and for one that is not in the score.
 - **Confidence of a service covers Fit and Need.** `company_service.confidence` and `ai_run_service.confidence` were the share of a service's Need questions that were answered. They now also count its Fit questions, the general ones included, so the number beside a Need (in a run, in the proposals email) is lower than before for the same answers.
-- **A run's row for a service can have no Need**: the run scored the service by its Fit alone.
 - **A company with general answers only has no scores.** Before, it had a Fit and a recommendation. It is now among the leads that wait for a first score on Today until a question that names a service is answered.
 
 ## Endpoints
@@ -67,7 +66,7 @@ This spec says what was built and where it differs from spec 101. Where the two 
 
 ## Data model
 
-Migration `0059_service_scores`: `company_service.fit_score`, `company_service.recommendation` (SRT `RECOMMENDATION`), and `company.lead_service_id` (a service). It only adds, so the code that is running keeps working. Nothing is filled in: the smoke test's `POST /rubric/recompute` brings the companies of the preview to the new rule, and production holds no company (spec 101, FR-019).
+Migration `0059_service_scores`: `company_service.fit_score`, `company_service.recommendation` (SRT `RECOMMENDATION`), and `company.lead_service_id` (a service). Migration `0060_run_service_scores`: the same two columns on `ai_run_service`, and `ai_run.lead_service_id`. Both only add, so the code that is running keeps working. Nothing is filled in: the smoke test's `POST /rubric/recompute` brings the companies of the preview to the new rule, and production holds no company (spec 101, FR-019).
 
 ## How this breaks
 

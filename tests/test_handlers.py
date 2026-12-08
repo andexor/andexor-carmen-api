@@ -2136,6 +2136,23 @@ class ServiceScores(Harness):
         self.assertEqual(self.stored("growth-marketing"), [(100, None, 100, "MAYBE")])
         self.assertEqual((self.stored("technical-seo"), after["lead_service"]), ([(100, 100, 100, "REACH_OUT")], self.SEO))
 
+    def test_a_run_keeps_the_scores_of_each_service_and_its_lead_service(self):
+        stub = "FROM ai_model WHERE provider = 'STUB' LIMIT 1"
+        self.put(f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'RESEARCH', id, 'QUEUED' {stub}")
+        env = type("Env", (), {"DB": self.database})()
+        self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.put(f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, input_run_id) SELECT 'r2', 'c1', 'SCORING', id, 'QUEUED', 'r1' {stub}")
+        self.assertTrue(asyncio.run(runs.process_run(env, "r2")))
+        status, run = self.call(runs.get_run, run_id="r2")
+        self.assertEqual((status, run["status"]), (200, "SUCCEEDED"))
+        rows = {row["service_id"]: row for row in run["services"]}
+        self.assertTrue(rows and all(row["recommendation"] in scoring.RANK for row in rows.values()), rows)
+        self.assertTrue(any(row["fit_score"] is not None for row in rows.values()), rows)
+        lead = rows[run["lead_service_id"]]  # the run's own numbers are those of its lead service
+        self.assertEqual([run[key] for key in ("fit_score", "need_score", "confidence", "recommendation")], [lead[key] for key in ("fit_score", "need_score", "confidence", "recommendation")])
+        self.assertEqual(run["lead_service_name"], lead["name"])
+        self.assertEqual(self.call(runs.get_run, run_id="r1")[1]["lead_service_id"], None)  # research has none
+
     def test_a_service_that_is_a_skip_is_not_proposed_however_high_its_need(self):
         self.answer(marketing="NO", technology="YES", fast="NO", leads="NO")
         self.assertEqual(self.stored("lead-generation"), [(0, 100, 100, "SKIP")])  # every need, and no budget for it

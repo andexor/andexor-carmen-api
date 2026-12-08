@@ -125,6 +125,7 @@ class AiRun(Row):
     applied_by: str | None
     apply_skipped: str | None = Field(description="A code of the SRT domain APPLY_SKIP")
     proposals_start: str | None
+    lead_service_id: str | None
 
 
 class AiRunAnswer(Row):
@@ -165,6 +166,8 @@ class AiRunService(Row):
     service_id: str
     need_score: int | None
     confidence: int | None
+    fit_score: int | None
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
 
 
 class AiRunUnknown(Row):

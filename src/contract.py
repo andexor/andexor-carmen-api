@@ -76,22 +76,17 @@ class AgreementDetail(AgreementOut):
     documents: list[models.Document]
 
 
-class RunServiceScore(Row):
-    """How much a company needs one service, by a run. A run keeps no Fit for each service, so need_score is
-    null for a service that the run scored by its Fit alone. confidence is the weight answered over the
-    weight of all the questions that count for the service, Fit and Need together."""
+class ServiceScore(Row):
+    """The scores of one service, for a company or by a run. Fit or Need is null while no question of that
+    section has an answer. confidence is the weight answered over the weight of all the questions that
+    count for the service, Fit and Need together. A run from before 2026-12-08 kept no Fit and no recommendation."""
 
     service_id: str
     name: str
     offered: int
+    fit_score: int | None
     need_score: int | None
     confidence: int | None
-
-
-class ServiceScore(RunServiceScore):
-    """The scores of one service for a company. Fit or Need is null while no question of that section has an answer."""
-
-    fit_score: int | None
     recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION, from this service's own numbers")
 
 
@@ -264,6 +259,7 @@ class ModelStats(Row):
 
 class RunOut(models.AiRun):
     model_label: str
+    lead_service_name: str | None = Field(description="The name of the service whose scores are the run's (lead_service_id). Null for a research run, and when no offered service was scored")
     provider: str
     answers_strong: int = Field(description="Questions answered on strong evidence")
     answers_weak: int = Field(description="Questions answered on weak evidence, which are in the scores")
@@ -301,7 +297,7 @@ class RunDetail(RunOut):
     dossier: str | None = None
     facts: list[models.AiRunFact] | None = None
     answers: list[RunAnswer] | None = None
-    services: list[RunServiceScore] | None = None
+    services: list[ServiceScore] | None = None
 
 
 class RunIds(Row):
