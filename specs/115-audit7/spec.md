@@ -33,3 +33,4 @@ Author: Ed Jenkins
 - **FR-017** (#275): `create_lead` (`MACHINE`) answers a bad request for a source that is not an active code of `LEAD_SOURCE`, also when the lead matches a company, and stores nothing (`specs/014-machine-methods/spec.md`).
 - **FR-018** (#276): `POST /api/v1/imports/preview` and `POST /api/v1/imports` (`WRITE`) answer 413 for a file over 5,000,000 characters before it is parsed, and for one over `import.max_rows` at the first row over it.
 - **FR-019** (#277): `README.md` and `MANUAL-TASKS.md` name the scripts that exist, say which are disabled, and say which keys the preview binds. A unit test holds the names.
+- **FR-020** (#278): The API document describes `renewing_within_days` of `GET /api/v1/agreements` (`READ`) by the end date, as the code and `specs/008-agreements-and-documents/spec.md` FR-002 do.
