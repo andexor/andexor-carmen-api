@@ -88,6 +88,28 @@ def built(base: pathlib.Path) -> pathlib.Path:
 BUILT_EARLIER = frozenset({"db/carmen/0001_init.sql", "db/carmen/0002_schema_review_fixes.sql"})
 
 
+# Production is migrated a moment before the new code is deployed, so a migration adds before it removes
+# (specs/115-audit7/spec.md). What it removes or renames carries this line, which names the earlier pull
+# request whose code stopped the use.
+UNUSED_SINCE = re.compile(r"^-- Unused since #\d+\b", re.MULTILINE)
+REMOVAL = re.compile(r"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(\w+)|\bALTER\s+TABLE\s+\w+\s+(?:DROP|RENAME)\b[^;]*", re.IGNORECASE)
+
+
+def unmarked_removals(sql: str) -> list[str]:
+    """The statements that remove or rename what running code may read, when the migration has no mark.
+    A table that the same migration made itself, to hold rows aside, is not one."""
+    if UNUSED_SINCE.search(sql):
+        return []
+    code = re.sub(r"--[^\n]*", "", sql)
+    found: list[str] = []
+    for match in REMOVAL.finditer(code):
+        table = match.group(1)
+        made = table and re.search(rf"\bCREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{table}\b", code[: match.start()], re.IGNORECASE)
+        if not made:
+            found.append(" ".join(match.group(0).split()))
+    return found
+
+
 def frozen() -> tuple[str | None, set[str]]:
     """(ref, paths): the SQL files already on main, which must never change."""
     for ref in ("origin/main", "HEAD"):
