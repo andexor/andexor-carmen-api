@@ -277,6 +277,15 @@ class Handlers(Harness):
         self.assertEqual(found["question_asked"], "Does [removed] have a site?")
         self.assertNotIn("company_id", found)
 
+    def test_the_value_of_a_key_that_is_not_free_text_stays_in_an_explanation(self):
+        self.findings()
+        keys = self.get("SELECT key FROM enrichment_key WHERE value_type != 'TEXT' ORDER BY key")
+        words = [f"word{number}x" for number in range(len(keys))]
+        for number, (key, word) in enumerate(zip(keys, words)):
+            self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES (?, 'c1', ?, ?, 'API')", f"w{number}", key, word)
+        self.put("UPDATE ai_run_answer SET rationale = ? WHERE ai_run_id = 'r1' AND basis = 'STRONG'", " ".join(words))
+        self.assertEqual(self.detail(finding="STRONG", until=date(2020, 1, 1))["items"][0]["explanation"], " ".join(words))
+
     def test_findings_are_paged_newest_first_and_a_number_has_no_answer(self):
         self.findings()
         first = self.detail(limit=1)
