@@ -19,7 +19,8 @@ import json
 import logging
 import pathlib
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
 from typing import Any, Protocol, cast
 
 import pages as site
@@ -30,12 +31,39 @@ from scoring import Row, points
 logger = logging.getLogger("carmen")
 
 
-class RunError(Exception):
+USAGE_KEYS = ("input_tokens", "output_tokens", "search_count")
+
+
+class Spent(Exception):
+    """A failure that may have cost something: usage holds the tokens and searches of the replies that came."""
+
+    def __init__(self, message: str, usage: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.usage: dict[str, Any] = usage or {}
+
+
+class RunError(Spent):
     """The run cannot be carried out. The message is safe to store with the run and show to a user."""
 
 
-class BadOutput(Exception):
+class BadOutput(Spent):
     """The model's output could not be read. The run retries once, then fails."""
+
+
+def add_usage(one: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
+    """The tokens and searches of two askings together. A count that neither holds stays absent."""
+    return {key: (one.get(key) or 0) + (other.get(key) or 0) for key in USAGE_KEYS if key in one or key in other}
+
+
+@contextmanager
+def paying(replies: list[dict[str, Any]], count: Callable[[list[dict[str, Any]]], dict[str, Any]]) -> Generator[None]:
+    """A failure after a reply arrived takes the usage of the replies with it: they were paid for."""
+    try:
+        yield
+    except Spent as e:
+        if replies:
+            e.usage = count(replies)
+        raise
 
 
 class Adapter(Protocol):
@@ -387,12 +415,14 @@ class Claude:
     def __init__(self, post: Poster = claude_post) -> None:
         self.post = post
 
-    async def ask(self, env: Any, body: Row) -> list[Row]:
-        """Send a request, and send it again while the API pauses a long search turn."""
+    async def ask(self, env: Any, body: Row, paid: list[Row]) -> list[Row]:
+        """Send a request, and send it again while the API pauses a long search turn. Every reply is
+        added to paid as it arrives, before it is checked."""
         replies: list[Row] = []
         messages: list[Row] = list(body["messages"])
         for _ in range(MAX_PAUSES + 1):
             status, reply = await self.post(env, {**body, "messages": messages})
+            paid.append(reply)
             claude_check(status, reply)
             replies.append(reply)
             if reply.get("stop_reason") != "pause_turn":
@@ -401,36 +431,37 @@ class Claude:
             messages = [*messages, {"role": "assistant", "content": reply["content"]}]
         raise RunError("Claude paused the search too many times")
 
-    async def find_facts(self, env: Any, model_id: str, dossier: str, keys: list[Row]) -> tuple[list[Any], list[Row]]:
+    async def find_facts(self, env: Any, model_id: str, dossier: str, keys: list[Row], paid: list[Row]) -> list[Any]:
         """List the dossier's facts. Output that cannot be read is asked for once more: the search is
         the costly part, and it is not repeated for this."""
         body = claude_json_body(model_id, render("facts", dossier=dossier, keys=keys_text(keys)), FACTS_SCHEMA)
-        replies: list[Row] = []
         for attempt in (1, 2):
-            replies += await self.ask(env, body)
+            replies = await self.ask(env, body, paid)
             try:
-                return claude_json(replies[-1], "facts"), replies
+                return claude_json(replies[-1], "facts")
             except BadOutput:
                 if attempt == 2:
                     raise RunError("Claude's list of facts could not be read, twice") from None
-        return [], replies
+        return []
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_searches: int) -> Row:
         prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches))
-        replies = await self.ask(env, claude_search_body(model_id, prompt, max_searches))
-        worked, errors = claude_searches(replies)
-        if not worked:
-            # Without one search that gave results the dossier rests on the model's memory.
-            logger.error(json.dumps({"event": "carmen_claude_error", "model": model_id, "step": "web_search", "errors": errors, **claude_usage(replies)}))
-            why = f" ({', '.join(sorted(set(errors)))})" if errors else ""
-            raise RunError(f"Claude's web search gave no results{why}, so nothing was researched")
-        if errors:
-            logger.info(json.dumps({"event": "carmen_claude_search_errors", "model": model_id, "worked": worked, "errors": errors}))
-        dossier = claude_text(replies[-1])
-        if not dossier:
-            raise RunError("Claude returned no dossier")
-        facts, more = await self.find_facts(env, model_id, dossier, keys)
-        return {"dossier": dossier, "facts": facts, **claude_usage(replies + more)}
+        paid: list[Row] = []
+        with paying(paid, claude_usage):
+            replies = await self.ask(env, claude_search_body(model_id, prompt, max_searches), paid)
+            worked, errors = claude_searches(replies)
+            if not worked:
+                # Without one search that gave results the dossier rests on the model's memory.
+                logger.error(json.dumps({"event": "carmen_claude_error", "model": model_id, "step": "web_search", "errors": errors, **claude_usage(replies)}))
+                why = f" ({', '.join(sorted(set(errors)))})" if errors else ""
+                raise RunError(f"Claude's web search gave no results{why}, so nothing was researched")
+            if errors:
+                logger.info(json.dumps({"event": "carmen_claude_search_errors", "model": model_id, "worked": worked, "errors": errors}))
+            dossier = claude_text(replies[-1])
+            if not dossier:
+                raise RunError("Claude returned no dossier")
+            facts = await self.find_facts(env, model_id, dossier, keys, paid)
+            return {"dossier": dossier, "facts": facts, **claude_usage(paid)}
 
     async def research(self, env: Any, model: Row, company: Row) -> Row:
         services, keys, max_searches = await research_inputs(env, "ai.research.max_searches", DEFAULT_MAX_SEARCHES, 20)
@@ -438,8 +469,10 @@ class Claude:
 
     async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
         prompt = render("scoring", criteria=criteria_text(criteria), material=material)
-        replies = await self.ask(env, claude_json_body(model["model_id"], prompt, ANSWERS_SCHEMA))
-        return {"answers": claude_json(replies[-1], "answers"), **claude_usage(replies)}
+        paid: list[Row] = []
+        with paying(paid, claude_usage):
+            replies = await self.ask(env, claude_json_body(model["model_id"], prompt, ANSWERS_SCHEMA), paid)
+            return {"answers": claude_json(replies[-1], "answers"), **claude_usage(paid)}
 
 
 # ---- The Workers AI adapter ----------------------------------------------------------------------
@@ -554,19 +587,20 @@ class WorkersAI:
         text = site.as_text(site.trim(read, workers_ai_limits(model_id)[1]))
         prompt = render("research-pages", services=services, company=company_text(company), pages=text)
         replies: list[Row] = []
-        dossier = workers_ai_text(await self.ask(env, model_id, workers_ai_body(model_id, prompt), replies))
-        if not dossier:
-            raise RunError("The model returned no dossier")
-        # Unreadable facts are asked for once more. The pages are not fetched again for this.
-        body = workers_ai_body(model_id, render("facts", dossier=dossier, keys=keys_text(keys)), "facts", FACTS_SCHEMA)
-        for attempt in (1, 2):
-            reply = await self.ask(env, model_id, body, replies)
-            try:
-                facts = json_list(workers_ai_text(reply), "facts")
-                return {"dossier": dossier, "facts": facts, "skipped_pages": skipped, **workers_ai_usage(replies)}
-            except BadOutput:
-                if attempt == 2:
-                    raise RunError("The model's list of facts could not be read, twice") from None
+        with paying(replies, workers_ai_usage):
+            dossier = workers_ai_text(await self.ask(env, model_id, workers_ai_body(model_id, prompt), replies))
+            if not dossier:
+                raise RunError("The model returned no dossier")
+            # Unreadable facts are asked for once more. The pages are not fetched again for this.
+            body = workers_ai_body(model_id, render("facts", dossier=dossier, keys=keys_text(keys)), "facts", FACTS_SCHEMA)
+            for attempt in (1, 2):
+                reply = await self.ask(env, model_id, body, replies)
+                try:
+                    facts = json_list(workers_ai_text(reply), "facts")
+                    return {"dossier": dossier, "facts": facts, "skipped_pages": skipped, **workers_ai_usage(replies)}
+                except BadOutput:
+                    if attempt == 2:
+                        raise RunError("The model's list of facts could not be read, twice") from None
         return {}
 
     async def research(self, env: Any, model: Row, company: Row) -> Row:
@@ -576,8 +610,9 @@ class WorkersAI:
     async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
         prompt = render("scoring", criteria=criteria_text(criteria), material=material)
         replies: list[Row] = []
-        reply = await self.ask(env, model["model_id"], workers_ai_body(model["model_id"], prompt, "answers", ANSWERS_SCHEMA), replies)
-        return {"answers": json_list(workers_ai_text(reply), "answers"), **workers_ai_usage(replies)}
+        with paying(replies, workers_ai_usage):
+            reply = await self.ask(env, model["model_id"], workers_ai_body(model["model_id"], prompt, "answers", ANSWERS_SCHEMA), replies)
+            return {"answers": json_list(workers_ai_text(reply), "answers"), **workers_ai_usage(replies)}
 
 
 # ---- The TypeSafe adapter ------------------------------------------------------------------------
@@ -813,18 +848,18 @@ class TypeSafe:
                 logger.error(json.dumps({"event": "carmen_typesafe_error", "status": status, "detail": json.dumps(reply.get("detail"))[:500]}))
                 limited = " (too many requests; try again later)" if status == 429 else ""
                 raise RunError(f"The TypeSafe API answered {status}{limited}")
-            found: Any = reply.get("answers")
-            if not isinstance(found, dict):
-                raise BadOutput("the reply has no answers")
-            judged = cast(Row, found)
-            log_judgments(reply.get("model"), judged)
             usage: Any = reply.get("usage") if isinstance(reply.get("usage"), dict) else {}
             tokens = {"input_tokens": _count(usage.get("input_tokens")) or 0, "output_tokens": _count(usage.get("output_tokens")) or 0}
+            found: Any = reply.get("answers")
+            if not isinstance(found, dict):
+                raise BadOutput("the reply has no answers", dict(tokens))
+            judged = cast(Row, found)
+            log_judgments(reply.get("model"), judged)
             # The reply names the version that answered. It is the pinned one: see specs/027-pin-jev-version/spec.md.
             tokens["model_id_used"] = _text(reply.get("model"), 200)
         answers, unknown = typesafe_answers(criteria, judged, parts)
         if questions and not answers and not unknown:
-            raise RunError("Jev's reply holds no judgment that can be read")
+            raise RunError("Jev's reply holds no judgment that can be read", {key: tokens[key] for key in ("input_tokens", "output_tokens")})
         # Kept apart from the answers: a model's own output can never say what an answer rests on.
         marks = {answer["criterion_id"]: {"basis": answer["basis"], "evidence": answer["evidence"], "evidence_needed": ANSWERABLE_AT} for answer in answers}
         return {"answers": answers, "marks": marks, "unknown": unknown, **tokens}

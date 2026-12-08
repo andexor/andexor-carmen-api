@@ -371,10 +371,13 @@ async def call_twice(run: Row, call: Callable[[], Awaitable[Row]]) -> Row:
         return await call()
     except ai.BadOutput as e:
         run_log(run["id"], "retry", str(e))
+        first = e.usage
     try:
-        return await call()
-    except ai.BadOutput as e:
-        raise ai.RunError("The model's output could not be read, twice") from e
+        output = await call()
+    except ai.Spent as e:
+        message = "The model's output could not be read, twice" if isinstance(e, ai.BadOutput) else str(e)
+        raise ai.RunError(message, ai.add_usage(first, e.usage)) from e
+    return {**output, **ai.add_usage(first, output)}  # the asking that could not be read was paid for too
 
 
 async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
@@ -389,7 +392,7 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
     dossier = str(output.get("dossier") or "").strip()[:200000] or None
     if not facts:
         # A research run with no fact is a failure, so that a job tries the next model.
-        raise ai.RunError("The research found no facts about the company")
+        raise ai.RunError("The research found no facts about the company", ai.add_usage({}, output))
     rows = [{"id": str(uuid.uuid4()), "ai_run_id": run["id"], **fact} for fact in facts]
     statements = [insert(database, "ai_run_fact", row) for row in rows]
     said = f"{len(facts)} facts proposed"
@@ -497,7 +500,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     # Answers that are all unusable are a failure. No answer at all is not one: a model is told to leave
     # out what the material does not support, and failing it would favor a model that guesses.
     if dropped and not answers:
-        raise ai.RunError("None of the model's answers could be used")
+        raise ai.RunError("None of the model's answers could be used", ai.add_usage({}, output))
     answers += ai.clean_answers([*told, *(from_fact(criterion, usable) for criterion in in_use)], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)
@@ -553,7 +556,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     return statements, {**output, **scores}, said
 
 
-async def fail_run(env: Any, run: Row, message: str) -> bool:
+async def fail_run(env: Any, run: Row, message: str, usage: Row | None = None) -> bool:
     """Mark the run FAILED, and with it every run that was waiting to score its dossier.
 
     All three statements hold only while the run is still QUEUED or RUNNING, the run's own update
@@ -569,8 +572,9 @@ async def fail_run(env: Any, run: Row, message: str) -> bool:
     statements = [
         database.prepare(f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} WHERE {open_still}").bind(*entry.values(), run["id"]),
         database.prepare(waiting).bind("The research run it was to score failed", now, run["id"], run["id"]),
-        database.prepare("UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ? AND status IN ('QUEUED', 'RUNNING') RETURNING id").bind(
-            message, now, run["id"]
+        # What was paid for stays with the run: the tokens and searches of the replies that came, where there were any.
+        database.prepare("UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ?, input_tokens = ?, output_tokens = ?, search_count = ? WHERE id = ? AND status IN ('QUEUED', 'RUNNING') RETURNING id").bind(
+            message, now, *((usage or {}).get(key) for key in ai.USAGE_KEYS), run["id"]
         ),
     ]
     return bool((await database.batch(statements))[-1]["results"])
@@ -770,7 +774,7 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None, re
             if run and not stored:  # a run whose result is stored stays SUCCEEDED
                 # Our own messages are safe to show. Anything else stays in the log.
                 shown = str(e) if isinstance(e, ai.RunError) else f"The run failed unexpectedly ({type(e).__name__}); see the Worker log"
-                await fail_run(env, run, shown)
+                await fail_run(env, run, shown, e.usage if isinstance(e, ai.Spent) else None)
         except Exception as inner:
             logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "fail_run", "error": type(inner).__name__}))
             return False
