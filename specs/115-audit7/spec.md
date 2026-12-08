@@ -31,3 +31,4 @@ Author: Ed Jenkins
 - **FR-015** (#273): `tools/migrate.py` migrates the database whose id `wrangler.jsonc` binds for that environment, and keeps no database name of its own. The jurisdiction check stays.
 - **FR-016** (#274): Only a terminated agreement holds a termination date: `POST /api/v1/agreements` (`WRITE`) drops one for any other status, and `PATCH /api/v1/agreements/{agreement_id}` (`WRITE`) stores none unless the resulting status is `TERMINATED`. A `CHECK` in the database would need the table made again and is not added.
 - **FR-017** (#275): `create_lead` (`MACHINE`) answers a bad request for a source that is not an active code of `LEAD_SOURCE`, also when the lead matches a company, and stores nothing (`specs/014-machine-methods/spec.md`).
+- **FR-018** (#276): `POST /api/v1/imports/preview` and `POST /api/v1/imports` (`WRITE`) answer 413 for a file over 5,000,000 characters before it is parsed, and for one over `import.max_rows` at the first row over it.

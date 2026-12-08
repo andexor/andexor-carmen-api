@@ -1032,6 +1032,12 @@ class Handlers(Harness):
             self.addCleanup(patch.stop)
         return store, self.env(DOCS=None)
 
+    def test_a_file_over_a_limit_is_refused_with_413(self):
+        self.put("UPDATE setting SET value = '2' WHERE key = 'import.max_rows'")
+        self.assertEqual(self.call(csv_import.preview_import, body={"csv": "Company\nA\n\nB\n"}, limit=10, cursor=0)[0], 200)
+        for text in ("Company\nA\nB\nC\n", "Company\n" + "x" * imports.MAX_CHARACTERS):
+            self.assertEqual(self.call(csv_import.preview_import, body={"csv": text}, limit=10, cursor=0)[0], 413)
+
     def test_an_import_delivered_twice_stores_its_rows_once(self):
         store, env = self.imports()
 
