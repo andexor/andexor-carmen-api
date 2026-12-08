@@ -43,6 +43,11 @@ entity rubric_criterion {
   * scored : INTEGER
 }
 
+entity rubric_criterion_offering {
+  * criterion_id : TEXT <<PK>> <<FK>>
+  * offering_id : TEXT <<PK>> <<FK>>
+}
+
 entity rubric_criterion_service {
   * criterion_id : TEXT <<PK>> <<FK>>
   * service_id : TEXT <<PK>> <<FK>>
@@ -52,5 +57,6 @@ ai_run_answer }o--|| rubric_criterion : criterion_id
 ai_run_unknown }o--|| rubric_criterion : criterion_id
 rubric_answer }o--|| rubric_criterion : criterion_id
 rubric_cleared }o--|| rubric_criterion : criterion_id
+rubric_criterion_offering }o--|| rubric_criterion : criterion_id
 rubric_criterion_service }o--|| rubric_criterion : criterion_id
 @enduml

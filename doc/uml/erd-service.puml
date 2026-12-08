@@ -61,6 +61,12 @@ entity service {
   * active : INTEGER
 }
 
+entity service_offering {
+  * id : TEXT <<PK>>
+  --
+  * service_id : TEXT <<FK>>
+}
+
 agreement_service }o--|| service : service_id
 ai_run }o--o| service : lead_service_id
 ai_run_service }o--|| service : service_id
@@ -69,4 +75,5 @@ company_service }o--|| service : service_id
 company_stage_history }o--o| service : lead_service_id
 deal_service }o--|| service : service_id
 rubric_criterion_service }o--|| service : service_id
+service_offering }o--|| service : service_id
 @enduml

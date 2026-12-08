@@ -2268,6 +2268,94 @@ class ServiceScores(Harness):
             self.assertEqual(self.call(api.update_service, service_id="technical-seo", body=body)[0], 200, body)
             self.assertNotEqual(self.get(mark), [""], body)
 
+    # ---- Offerings (specs/114-offerings/spec.md) ----
+
+    def offerings(self) -> None:
+        """Three offerings under Technical SEO. The question about speed is about two of them, and a new one about the first alone."""
+        self.put("INSERT INTO service_offering (id, service_id, name, description, sort_order) VALUES ('audit', 'technical-seo', 'Site Audit', 'A full check', 1), ('speed', 'technical-seo', 'Speed Work', NULL, 2), ('schema', 'technical-seo', 'Structured Data', NULL, 3)")
+        self.crawl = self.make("Can search engines read every page?", service_ids=["technical-seo"])
+        self.put("INSERT INTO rubric_criterion_offering (criterion_id, offering_id) VALUES (?, 'audit'), (?, 'speed'), (?, 'audit')", self.fast, self.fast, self.crawl)
+
+    def needs(self) -> list[tuple[Any, ...]]:
+        return self.database.link.execute("SELECT offering_id, need_score, confidence FROM company_offering WHERE company_id = 'c1' ORDER BY offering_id").fetchall()
+
+    def test_an_offering_has_a_need_of_its_own_and_the_services_of_a_company_list_it(self):
+        self.offerings()
+        self.answer(technology="YES", fast="NO")
+        self.assertEqual(self.needs(), [("audit", 100, 50), ("speed", 100, 100)])  # audit has one of its two questions answered
+        self.answer(crawl="YES")
+        self.assertEqual(self.needs(), [("audit", 50, 100), ("speed", 100, 100)])
+        status, found = self.call(api.company_services, company_id="c1")
+        seo = next(item for item in found["items"] if item["service_id"] == "technical-seo")
+        # Those with a Need, the highest first, each with the answer that shows the need; the third is counted.
+        self.assertEqual((status, seo["other_offerings"]), (200, 1))
+        self.assertEqual(
+            seo["offerings"],
+            [
+                {"offering_id": "speed", "name": "Speed Work", "description": None, "offered": 1, "need_score": 100, "confidence": 100, "reason": "Is the site fast? No."},
+                {"offering_id": "audit", "name": "Site Audit", "description": "A full check", "offered": 1, "need_score": 50, "confidence": 100, "reason": "Is the site fast? No."},
+            ],
+        )
+        # A service with no offerings has none, and the service's own numbers are as before.
+        growth = next(item for item in found["items"] if item["service_id"] == "growth-marketing")
+        self.assertEqual((growth["offerings"], growth["other_offerings"], seo["need_score"]), ([], 0, 50))
+        # The answers go, and the Need of the offerings with them, in the same write.
+        self.call(api.set_answers, company_id="c1", body={"answers": [{"criterion_id": self.fast, "clear": True}, {"criterion_id": self.crawl, "clear": True}]})
+        self.assertEqual(self.needs(), [])
+        # Every score of a company, in every way, leaves no Need behind for a retired offering.
+        self.answer(fast="NO")
+        self.put("UPDATE service_offering SET active = 0 WHERE id = 'speed'")
+        self.answer(fast="NO", technology="NO")
+        self.assertEqual(self.needs(), [("audit", 100, 50)])
+        seo = next(item for item in self.call(api.company_services, company_id="c1")[1]["items"] if item["service_id"] == "technical-seo")
+        self.assertEqual(([row["offering_id"] for row in seo["offerings"]], seo["other_offerings"]), (["audit"], 1))
+
+    def test_the_offerings_of_a_service_are_listed_with_a_total(self):
+        self.offerings()
+        self.put("UPDATE service_offering SET active = 0 WHERE id = 'schema'")
+        status, found = self.call(api.list_offerings, service_id="technical-seo")
+        self.assertEqual((status, found["total"], [(row["id"], row["active"]) for row in found["items"]]), (200, 3, [("audit", 1), ("speed", 1), ("schema", 0)]))
+        self.assertEqual(self.call(api.list_offerings, service_id="web-hosting")[1], {"items": [], "total": 0})
+        self.assertEqual(self.call(api.list_offerings, service_id="no-such-service")[0], 404)
+
+    def test_a_question_is_about_an_offering_only_while_it_is_about_its_service(self):
+        self.offerings()
+        # The question about leads is not about Technical SEO, so it cannot be about one of its offerings.
+        with self.assertRaisesRegex(sqlite3.Error, "only when it is about its service"):
+            self.put("INSERT INTO rubric_criterion_offering (criterion_id, offering_id) VALUES (?, 'audit')", self.leads)
+        with self.assertRaisesRegex(sqlite3.Error, "added or removed, never changed"):
+            self.put("UPDATE rubric_criterion_offering SET offering_id = 'schema' WHERE offering_id = 'speed'")
+        with self.assertRaisesRegex(sqlite3.Error, "stays under its service"):
+            self.put("UPDATE service_offering SET service_id = 'web-hosting' WHERE id = 'audit'")
+        self.database.link.rollback()
+        # Written again under another service is a move too.
+        with self.assertRaisesRegex(sqlite3.Error, "stays under its service"):
+            self.put("INSERT OR REPLACE INTO service_offering (id, service_id, name) VALUES ('speed', 'web-hosting', 'Speed Work')")
+        self.database.link.rollback()
+
+    def test_a_question_that_loses_a_service_keeps_its_offerings_for_when_the_service_comes_back(self):
+        self.offerings()
+        self.answer(technology="YES", fast="NO")
+        self.assertEqual(self.needs(), [("audit", 100, 50), ("speed", 100, 100)])
+        # The question gets another service in place of this one: its links wait, and count for nothing.
+        self.assertEqual(self.call(api.update_criterion, criterion_id=self.fast, body={"service_ids": ["web-hosting"]})[0], 200)
+        self.answer(technology="YES", crawl="NO")
+        self.assertEqual(self.needs(), [("audit", 100, 100)])  # audit is now about one question alone
+        seo = next(item for item in self.call(api.company_services, company_id="c1")[1]["items"] if item["service_id"] == "technical-seo")
+        self.assertEqual([(row["offering_id"], row["reason"]) for row in seo["offerings"]], [("audit", "Can search engines read every page? No.")])
+        # Put back, the offerings are back as they were: nothing was lost by the change in between.
+        self.assertEqual(self.call(api.update_criterion, criterion_id=self.fast, body={"service_ids": ["technical-seo"]})[0], 200)
+        self.answer(technology="YES")
+        self.assertEqual(self.needs(), [("audit", 100, 100), ("speed", 100, 100)])
+
+    def test_a_need_of_an_offering_is_written_under_the_mark_of_the_scores(self):
+        self.offerings()
+        self.answer(technology="YES", fast="NO")
+        # Another writer scores the company between this request's read and its write: this one reads again.
+        self.later("UPDATE company SET score_token = 'other' WHERE id = 'c1'")
+        self.answer(crawl="NO")
+        self.assertEqual(self.needs(), [("audit", 100, 100), ("speed", 100, 100)])
+
 
 class StageHistory(Harness):
     """specs/111-stage-history/spec.md: the database keeps every change of a company's stage, and nobody changes a row."""

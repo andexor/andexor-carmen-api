@@ -186,8 +186,15 @@ class Scoring(unittest.TestCase):
     @CARMEN
     @given(st.lists(criteria(), max_size=5, unique_by=lambda row: row["id"]), st.dictionaries(st.sampled_from(["c1", "c2", "c3"]), leaves))
     def test_scores_stay_in_range(self, rows: list[dict[str, Any]], answers: dict[str, Any]) -> None:
-        services = [{"id": "s1", "offered": 1, "active": 1}, {"id": "s2", "offered": 0, "active": 1}]
+        offerings = [{"id": "o1", "active": 1}, {"id": "o2", "active": 0}]
+        services = [{"id": "s1", "offered": 1, "active": 1, "offerings": offerings}, {"id": "s2", "offered": 0, "active": 1}]
+        rows = [{**row, "offering_ids": ["o1", "o2"] if "s1" in row["service_ids"] else []} for row in rows]
         result = scoring.score(rows, answers, services, {})
+        # An offering that is scored is an active one, with a Need and a confidence in range, and its service is scored too.
+        for offering_id, own in result["offerings"].items():
+            self.assertEqual(offering_id, "o1")
+            self.assertTrue(0 <= own["need_score"] <= 100 and 0 < own["confidence"] <= 100, own)
+            self.assertIn("s1", result["services"])
         for value in (result["fit_score"], result["need_score"], result["confidence"]):
             self.assertTrue(value is None or 0 <= value <= 100, value)
         # The company's scores are those of its lead service, which is an offered one, and never anything else.

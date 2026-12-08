@@ -728,9 +728,13 @@ RUBRIC_FROM = f"FROM rubric_criterion c {FIRST_SERVICE}"
 RUBRIC_SERVICES = "(SELECT json_group_array(service_id ORDER BY service_id) FROM rubric_criterion_service WHERE criterion_id = c.id) AS service_ids"
 
 
+# The offerings of a question, the same way (specs/114-offerings/spec.md). Only a reader that scores asks for them.
+RUBRIC_OFFERINGS = "(SELECT json_group_array(offering_id ORDER BY offering_id) FROM rubric_criterion_offering WHERE criterion_id = c.id) AS offering_ids"
+
+
 def with_links(rows: list[Row]) -> list[Row]:
-    """Rows of questions with service_ids as a list, read from the JSON the database built."""
-    return [{**row, "service_ids": json.loads(row["service_ids"])} for row in rows]
+    """Rows of questions with service_ids as a list, and offering_ids where they were read, from the JSON the database built."""
+    return [{**row, **{key: json.loads(row[key]) for key in ("service_ids", "offering_ids") if key in row}} for row in rows]
 
 
 RUBRIC_ORDER = "ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"

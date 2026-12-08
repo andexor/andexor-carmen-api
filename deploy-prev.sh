@@ -328,6 +328,13 @@ expect 200 '"kind":"SCORE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=SCOR
 expect 200 '"lead":true' "${BASE}/companies/${ID}/services"
 jq -e --arg lead "${LEAD}" '.total == (.items | length) and ([.items[] | select(.lead) | .service_id] == [$lead])' "${BODY}" > /dev/null \
     || { echo "FAILED: the services of a company have a wrong total, or not the one lead ${LEAD}" >&2; exit 1; }
+# Each service lists its offerings that have a Need, and counts the others (specs/114-offerings/spec.md). The preview
+# may hold no offering yet: they come from the service pages, as a seed. So the shape is checked, not a number.
+jq -e 'all(.items[]; (.offerings | type) == "array" and (.other_offerings | type) == "number" and all(.offerings[]; .need_score != null))' "${BODY}" > /dev/null \
+    || { echo "FAILED: a service of company ${ID} does not list its offerings and count the others" >&2; exit 1; }
+expect 200 '"total":' "${BASE}/services/${LEAD}/offerings"
+jq -e '.total == (.items | length)' "${BODY}" > /dev/null || { echo "FAILED: the offerings of the service ${LEAD} have a wrong total" >&2; exit 1; }
+expect 404 '"error":"NOT_FOUND"' "${BASE}/services/no-such-service/offerings"
 expect 200 '"effect":' "${BASE}/companies/${ID}/services/${LEAD}/reasons"
 jq -e --arg id "${SERVICE_QUESTION}" '.total == (.items | length) and any(.items[]; .value == null) and any(.items[]; .id == $id and .effect > 0)' "${BODY}" > /dev/null \
     || { echo "FAILED: the reasons of the service ${LEAD} do not hold its questions, answered and not" >&2; exit 1; }
