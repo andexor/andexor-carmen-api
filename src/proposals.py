@@ -561,7 +561,13 @@ async def process_proposals(
                 return proposal_log(agreement_id, "skipped", f"the email of this start was stored at {sent['created_at']}")
 
         pipeline = bool(agreement["pipeline_test"])
-        problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh, started)
+        # The mark that queues this job is cleared above, so a failure here must not end it: the email goes out from the
+        # stored scores. Keeping the mark instead would pay for research again every hour.
+        try:
+            problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh, started)
+        except Exception as e:
+            proposal_log(agreement_id, "fresh_scores", f"company {agreement['company_id']}: {type(e).__name__}: {e}"[:300])
+            problem, runs, kept_newer = "The research and scoring could not be finished", list[Row](), False
         proposals = await proposals_of(database, agreement["company_id"], agreement_id)
         if proposals is None:
             return proposal_log(agreement_id, "skipped", "the company is gone")

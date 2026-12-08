@@ -1355,6 +1355,13 @@ class Patterns(Harness):
         self.job()
         self.assertEqual(self.paid(), (0, 0))
 
+    def test_the_proposals_email_is_sent_also_when_the_research_step_raises(self):
+        self.pipeline_agreement()
+        with unittest.mock.patch.object(proposals, "recent_run", side_effect=RuntimeError("D1_ERROR")):
+            self.job()
+        self.assertEqual(self.paid(), (0, 1))
+        self.assertIn("could not be finished", self.get("SELECT body FROM notification")[0])
+
     def test_a_fresh_start_sends_its_own_email_after_an_older_jobs(self):
         self.pipeline_agreement()
         later = runs.now_ms()

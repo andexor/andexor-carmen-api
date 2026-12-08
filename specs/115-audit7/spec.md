@@ -18,3 +18,4 @@ Author: Ed Jenkins
 - **FR-002** (#260): A measured question is not answered from a fact that the research gives two values for, as for a judged question (`specs/072-add-ai-models/spec.md`).
 - **FR-003** (#261): An agreement gets one renewal alert and one task for an end date, also when its notice days or `renewal.default_notice_days` are lowered after the alert was made.
 - **FR-004** (#262): `GET /api/v1/reports/models/findings` (`READ`) removes fact values from an explanation only for a key of free text: one with the type `TEXT`, or one that is not in `enrichment_key`. The value of any other well-known key stays, also when a person typed other words there.
+- **FR-005** (#263): The proposals email is sent also when the research and scoring step raises, from the stored scores and with a sentence that says so. The job is not queued again, so nothing is paid twice.
