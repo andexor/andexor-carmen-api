@@ -5,6 +5,7 @@
 """Apply pending migrations to a Carmen D1 database. Usage: tools/migrate.py prev|prod [--dry-run]
 schema_migration decides what is pending. Each file runs in one batch with its own schema_migration
 row (INSERT OR IGNORE, because 0001 and 0002 insert theirs). Run preview first, then production."""
+import hashlib
 import json
 import pathlib
 import re
@@ -40,8 +41,25 @@ def pending(applied: set[int], files: list[Migration]) -> list[Migration]:
     return files[len(have):]
 
 
-def record(version: int, name: str) -> str:
-    return f"\nINSERT OR IGNORE INTO schema_migration (version, name) VALUES ({version}, '{name}');\n"
+CHECKSUM_FROM = 65  # the migration that adds schema_migration.checksum
+
+
+def checksum(path: pathlib.Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as e:
+        raise SystemExit(f"the migration {path.name} could not be read: {e}") from e
+
+
+def record(version: int, name: str, path: pathlib.Path) -> str:
+    column, value = (", checksum", f", '{checksum(path)}'") if version >= CHECKSUM_FROM else ("", "")
+    return f"\nINSERT OR IGNORE INTO schema_migration (version, name{column}) VALUES ({version}, '{name}'{value});\n"
+
+
+def changed(rows: list[dict[str, Any]], files: list[Migration]) -> list[str]:
+    """The names of the applied migrations whose file is no longer what was applied."""
+    stored = {row["version"]: row.get("checksum") for row in rows}
+    return [name for version, name, path in files if stored.get(version) and stored[version] != checksum(path)]
 
 
 # cf at the version of package-lock.json, which ./tools/node.sh installs; never whatever the machine holds.
@@ -83,15 +101,20 @@ def main() -> None:
         sys.exit(f"{NAMES[args[0]]} is not in the jurisdiction {JURISDICTION} (it is in {database.get('jurisdiction') or 'none'}); create it again there")
     db_id = database["uuid"]
     has = run(db_id, "SELECT name FROM sqlite_master WHERE name='schema_migration'")
-    applied: set[int] = {r["version"] for r in run(db_id, "SELECT version FROM schema_migration")} if has else set()
+    rows = run(db_id, "SELECT * FROM schema_migration") if has else []  # every column: an older database has no checksum
+    applied: set[int] = {r["version"] for r in rows}
     todo = pending(applied, migrations())
+    different = changed(rows, migrations())
+    if different:
+        # A migration is final once a database holds it: what was applied is not applied again.
+        sys.exit(f"{NAMES[args[0]]} was given another form of {', '.join(different)}; put the file back and make one more migration")
     if not todo:
         print(f"{NAMES[args[0]]}: up to date (versions {sorted(applied)})")
         return
     for version, name, path in todo:
         print(f"{NAMES[args[0]]}: {'would apply' if '--dry-run' in sys.argv else 'applying'} {name}")
         if '--dry-run' not in sys.argv:
-            run(db_id, path.read_text() + record(version, name))
+            run(db_id, path.read_text() + record(version, name, path))
 
 
 if __name__ == "__main__":
