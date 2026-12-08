@@ -233,6 +233,22 @@ for base in build_schema.bases():
         check(f"{rel} is kept as it was built", out.exists())
     else:
         check(f"{rel} is up to date (run ./tools/build_schema.sh)", out.exists() and out.read_text() == build_schema.build(base.read_text()))
+        removed = build_schema.unmarked_removals(base.read_text())
+        check(f"{base.name} removes nothing that running code may read", not removed)
+        for statement in removed:
+            print(f"    {statement}: add the line '-- Unused since #<pull request>: <what>' once that code is live, or remove it later")
+
+# The rule above, tried on what it must refuse and what it must allow.
+for label, sql, refused in (
+    ("a dropped table", "DROP TABLE company;", True),
+    ("a dropped column", "ALTER TABLE company DROP COLUMN city;", True),
+    ("a dropped column without the word", "ALTER TABLE company DROP city;", True),
+    ("a rename", "ALTER TABLE company RENAME TO firm;", True),
+    ("a marked removal", "-- Unused since #12: city\nALTER TABLE company DROP COLUMN city;", False),
+    ("a table the migration made itself", "CREATE TEMP TABLE aside AS SELECT 1;\nDROP TABLE aside;", False),
+    ("an added column and a dropped trigger", "ALTER TABLE company ADD COLUMN x TEXT;\nDROP TRIGGER t;", False),
+):
+    check(f"{label} is {'refused' if refused else 'allowed'}", bool(build_schema.unmarked_removals(sql)) == refused)
 
 # tools/migrate.py plans from schema_migration alone.
 check("nothing pending when every migration is applied", migrate.pending({m[0] for m in files}, files) == [])
