@@ -62,20 +62,34 @@ SUGGESTIONS: dict[str, str] = {
 }
 
 
-def parse(text: str) -> tuple[list[str], list[tuple[int, list[str]]]]:
+MAX_CHARACTERS = 5_000_000  # of a whole file: more is refused before it is parsed, so it fits a Worker's memory
+
+
+class TooLarge(BadBody):
+    """The file is over a size limit."""
+
+
+def parse(text: str, most: int | None = None) -> tuple[list[str], list[tuple[int, list[str]]]]:
     """The headers, and each row that holds anything with its row number. The header line is row 1,
     as in a spreadsheet. Raises BadBody for a file that cannot be read or has no usable header line.
+    With most, raises TooLarge at the first row over it, so a file that is refused is not read whole.
     """
+    rows: list[tuple[int, list[str]]] = []
     try:
-        lines = list(csv.reader(io.StringIO(text.removeprefix("﻿"), newline="")))
+        lines = csv.reader(io.StringIO(text.removeprefix("﻿"), newline=""))
+        first = next(lines, None)
+        if first is None:
+            raise BadBody("the file is empty")
+        headers = [header.strip() for header in first]
+        if not headers or not all(headers) or len(set(headers)) != len(headers):
+            raise BadBody("every column needs a header, and no two columns may share one")
+        for number, cells in enumerate(lines, start=2):
+            if any(cell.strip() for cell in cells):
+                if len(rows) == most:
+                    raise TooLarge(f"the file has more than {most} rows")
+                rows.append((number, cells))
     except csv.Error as e:
         raise BadBody(f"the file is not CSV: {e}") from e
-    if not lines:
-        raise BadBody("the file is empty")
-    headers = [header.strip() for header in lines[0]]
-    if not headers or not all(headers) or len(set(headers)) != len(headers):
-        raise BadBody("every column needs a header, and no two columns may share one")
-    rows = [(number, cells) for number, cells in enumerate(lines[1:], start=2) if any(cell.strip() for cell in cells)]
     return headers, rows
 
 

@@ -82,19 +82,20 @@ async def get_json(store: Any, key: str) -> Any:
 async def read_csv(request: Request, body: dict[str, Any]) -> tuple[str, list[str], CsvRows] | JSONResponse:
     """The CSV text of a request with its headers and rows, or the response that refuses it."""
     text: object = body.get("csv")
-    try:
-        if not isinstance(text, str):
-            raise BadBody("csv must be the text of the file")
-        headers, rows = imports.parse(text)
-    except BadBody as e:
-        return failed(request, "read_csv", e)
+    if isinstance(text, str) and len(text) > imports.MAX_CHARACTERS:
+        return error(request, 413)
     try:
         limit = await db(request).prepare("SELECT value FROM setting WHERE key = 'import.max_rows'").first()
     except Exception as e:
         return failed(request, "load_import_limit", e)
-    most = whole_setting(limit and limit["value"], DEFAULT_MAX_ROWS)
-    if len(rows) > most:
+    try:
+        if not isinstance(text, str):
+            raise BadBody("csv must be the text of the file")
+        headers, rows = imports.parse(text, whole_setting(limit and limit["value"], DEFAULT_MAX_ROWS))
+    except imports.TooLarge:
         return error(request, 413)
+    except BadBody as e:
+        return failed(request, "read_csv", e)
     return text, headers, rows
 
 

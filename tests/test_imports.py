@@ -28,6 +28,8 @@ MAPPING = {
 
 class Parse(unittest.TestCase):
     def test_headers_rows_and_row_numbers(self):
+        with self.assertRaises(imports.TooLarge):  # stops at the row over the limit: what follows is never read
+            imports.parse('Company\nA\nB\n"never closed', 1)
         headers, rows = imports.parse(FILE)
         self.assertEqual(headers[0], "Company")  # the byte order mark is gone
         self.assertEqual([number for number, _ in rows], [2, 4])  # the blank row 3 is skipped, not renumbered
