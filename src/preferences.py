@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 import contract
 from contract import Items, takes
 from core import NOW, app, db, failed
-from records import BadBody
+from records import BadBody, encoded
 from roles import PREFER, READ, action
 from scoring import Row
 
@@ -61,6 +61,7 @@ async def update_preference(request: Request, view: str, body: dict[str, Any]) -
     try:
         if not VIEW.fullmatch(view):
             raise BadBody("a view name is up to 64 of a-z, 0-9, and . _ -")
+        encoded(body, "the settings")
         patch = json.dumps(body, allow_nan=False, separators=(",", ":"))
         if len(patch) > MAX_LENGTH:
             raise BadBody(f"the settings of a view are at most {MAX_LENGTH} characters")

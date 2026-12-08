@@ -905,6 +905,26 @@ class Handlers(Harness):
         self.assertEqual(self.call(api.update_fact, fact_id="o", body={"key": "uptime_percent"})[0], 400)
         self.assertEqual(self.get("SELECT value FROM enrichment_fact WHERE key = 'uptime_percent'"), ["40"])
 
+    def test_text_that_cannot_be_encoded_is_refused_and_not_stored(self):
+        broken = "x\ud800"
+        self.assertEqual(self.call(preferences.update_preference, view="x", body={"a": broken})[0], 400)
+        self.assertEqual(self.call(api.create_company, body={"name": broken})[0], 400)
+        self.assertEqual(self.get("SELECT COUNT(*) FROM user_preference"), [0])
+
+        async def refused(body: bytes) -> int:
+            async def receive() -> dict[str, Any]:
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            scope: dict[str, Any] = {"type": "http", "method": "PATCH", "headers": list[Any](), "endpoint": api.update_company, "state": {"request_id": "test"}, "path": "/x", "query_string": b""}
+            try:
+                await core.refuse_broken_text(api.Request(scope, receive))
+            except core.HTTPException as e:
+                return e.status_code
+            return 200
+
+        self.assertEqual(asyncio.run(refused(b'{"stage_change_reason": "x\\ud800"}')), 400)
+        self.assertEqual(asyncio.run(refused(b'{"note": "\\ud83d\\ude00"}')), 200)  # a whole pair is a character
+
     def test_a_service_cannot_store_a_fact_that_undo_would_not_count(self):
         for source in api.RESERVED_SOURCES:
             asyncio.run(api.add_facts(self.worker, {"company_id": "c1", "source": source, "facts": [{"key": "a", "value": "1"}]}))
