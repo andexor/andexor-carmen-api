@@ -284,8 +284,15 @@ class QuestionServices(unittest.TestCase):
         found = scoring.score(criteria, {"n1": "YES", "n2": "NO", "f1": "NO"}, [service("s1"), service("s2")], {})
         self.assertEqual((found["services"], found["fit_score"], found["confidence"]), ({"s1": {"need_score": 0, "confidence": 100}}, None, 100))
 
+    def test_a_question_about_retired_services_alone_is_in_no_score(self):
+        retired = {**criterion("f2"), "service_ids": ["s2"]}
+        found = scoring.score([criterion("f1"), retired], {"f1": "YES"}, [service("s1"), service("s2", active=0)], {})
+        self.assertEqual((found["fit_score"], found["confidence"]), (100, 100))  # the question that is not asked does not lower confidence
+        found = scoring.score([criterion("f1"), retired], {"f1": "YES", "f2": "NO"}, [service("s1"), service("s2", active=0)], {})
+        self.assertEqual(found["fit_score"], 100)  # and an old answer to it counts no more
+
     def test_a_question_is_asked_while_one_of_its_services_is_active(self):
         general, stray = criterion("f1"), {**criterion("n9"), "section": "NEED"}
         criteria = [general, self.shared(scored=0), criterion("n1", service="s2"), stray, {**criterion("f2"), "service_ids": ["s2"]}]
         asked = [row["id"] for row in scoring.in_use(criteria, [service("s1"), service("s2", active=0)])]
-        self.assertEqual(asked, ["f1", "n2", "f2"])  # every FIT question, as in the score; not the question of the retired service alone, and not the NEED question with no service
+        self.assertEqual(asked, ["f1", "n2"])  # not the FIT question of the retired service, not the question of the retired service alone, and not the NEED question with no service

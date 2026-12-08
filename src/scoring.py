@@ -201,17 +201,16 @@ def linked(criterion: Row) -> list[str]:
 
 
 def in_use(criteria: list[Row], services: list[Row]) -> list[Row]:
-    """The questions a scoring run answers: every active FIT question, and the active NEED questions
-    about at least one service that is active. A retired service is not scored, so asking questions
-    that are only about such services would pay for answers nobody uses. Fit is one number for the
-    company, so a FIT question counts whatever its services are, as in score. A question that is kept
-    out of the score is still asked: its answer is wanted. A NEED question with no service is in no
-    score and is not asked."""
+    """The questions that are in use: the active ones that are general (a FIT question with no
+    service), or about at least one service that is active. A retired service is not scored, so a
+    question that is only about retired services is not asked, and is in no score, no confidence, and
+    no reason: one rule, used by a scoring run and by score. A question that is kept out of the score
+    is still asked: its answer is wanted. A NEED question with no service is not in use."""
     live = {service["id"] for service in services if service.get("active", 1)}
     return [
         criterion
         for criterion in criteria
-        if criterion.get("active", 1) and (criterion["section"] == "FIT" or live.intersection(linked(criterion)))
+        if criterion.get("active", 1) and (live.intersection(linked(criterion)) or (not linked(criterion) and criterion["section"] == "FIT"))
     ]
 
 
@@ -224,9 +223,9 @@ def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thr
     the share of points not earned: a good answer to a Need question means little need. A question
     counts fully in the Need of every service it is about, and one that is not scored counts nowhere
     (specs/109-question-services/spec.md). Fit is still one number for the company, over every scored
-    FIT question, until each service gets its own (specs/101-service-scores/spec.md, FR-007).
+    FIT question in use, until each service gets its own (specs/101-service-scores/spec.md, FR-007).
     """
-    active = [criterion for criterion in criteria if criterion.get("active", 1) and criterion.get("scored", 1)]
+    active = [criterion for criterion in in_use(criteria, services) if criterion.get("scored", 1)]
     fit_earned, fit_answered, fit_total = _tally([c for c in active if c["section"] == "FIT"], answers)
     fit = _percent(fit_earned, fit_answered) if fit_answered else None
 

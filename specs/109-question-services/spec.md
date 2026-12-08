@@ -24,12 +24,12 @@ This spec says what was built and where it differs from spec 101. Where the two 
 - **FR-004**: `rubric_criterion.scored` (0 or 1, default 1). A question with 0 is asked, answered, stored, and shown, and is in no score, no confidence, no quick reason, and no service proposal.
 - **FR-005**: `POST /api/v1/rubric` and `PATCH /api/v1/rubric/{id}` take `service_ids` (at most 20) and `scored`. Every answer that holds a question holds `service_ids`, a list: `GET /rubric`, `GET /companies/{id}/answers`, a run's answers, and the comparison of runs. `service_id` is in none of them any more.
 - **FR-006**: A change of `service_ids` or of `scored` asks for the rescoring of every company, as a change of weight does. It is arithmetic only.
-- **FR-007**: A scoring run asks every active `FIT` question, as the score counts every one of them, and an active `NEED` question while it is about at least one active service. A `NEED` question with no service (one that a writer other than the API made) is in no score, is not asked, and is logged by id each time the rubric is read for scoring.
+- **FR-007**: A question is in use while it is active and is general or about at least one active service. A question that is only about retired services is not asked and is in no score, no confidence, and no quick reason (Ed, 2026-12-08); one function, `scoring.in_use`, says so for a scoring run and for the score alike. A `NEED` question with no service (one that a writer other than the API made) is in no score, is not asked, and is logged by id each time the rubric is read for scoring.
 - **FR-008**: No service is named in `src/`. A unit test reads the seeded ids and names from the schema and fails for one in the source.
 
 ## Until each service has its own Fit
 
-Fit is still one number for the company, over every scored `FIT` question, with or without services. A `FIT` question can be given services now; they take effect with per-service Fit. No seeded `FIT` question has one.
+Fit is still one number for the company, over every scored `FIT` question in use, with or without services. A `FIT` question can be given services now; they take effect with per-service Fit. No seeded `FIT` question has one.
 
 ## Where this differs from spec 101
 
@@ -73,7 +73,7 @@ Migration `0058_rubric_criterion_service`: `rubric_criterion` is made again with
 | A list of 21 services, or a value that is no list | 400 before any write |
 | The question is deleted while it is edited | No route deletes a question, and one with services or answers cannot be deleted. Were it gone: the added link finds no question, 400; with no services in the edit, 404 |
 | A `NEED` question is made with no service by a writer that is not the API | It is in no score and is not asked; the Worker log names it at each scoring read |
-| A service is retired | Its `NEED` questions are asked only while they are about another active service. Its links stay |
+| A service is retired | Its questions are in use only while they are about another active service; otherwise they are not asked and their answers count nowhere. Its links and the answers stay, and count again when the service is active again |
 | A service is deleted | Refused while a question is about it, as before |
 | The rescoring cannot be queued | The request is stored in the same batch as the change; the scheduler queues it |
 | The database is down | The step is logged and the standard error shape is answered. Every write here is one batch |

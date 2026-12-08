@@ -371,8 +371,8 @@ REASON_ANSWERS = (
     "SELECT a.company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json"
     " FROM rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id"
     " WHERE a.company_id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND c.scored = 1"
-    # as scoring.score: every FIT question, and a NEED question about a service that is active
-    " AND (c.section = 'FIT' OR EXISTS (SELECT 1 FROM rubric_criterion_service l"
+    # as scoring.in_use: a general FIT question, or a question about a service that is active
+    " AND ((c.section = 'FIT' AND NOT EXISTS (SELECT 1 FROM rubric_criterion_service WHERE criterion_id = c.id)) OR EXISTS (SELECT 1 FROM rubric_criterion_service l"
     " JOIN service s ON s.id = l.service_id WHERE l.criterion_id = c.id AND s.active = 1))"
 )
 
