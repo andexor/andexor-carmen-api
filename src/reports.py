@@ -91,10 +91,12 @@ SHAPES = re.compile(
     re.IGNORECASE,
 )
 LEGAL_ENDING = re.compile(r"[\s,]+(?:llc|l\.l\.c\.|inc|incorporated|co|company|corp|corporation|ltd|pllc|pc|pa|llp)\.?$", re.IGNORECASE)
-# Fact values that are codes, and keys whose value names a product and not a company.
-CODES = {"YES", "NO", "PASS", "FAIL", "NOBODY", "OWNER", "FREELANCER", "AGENCY", "IN_HOUSE"}
+# The keys of free text whose value names a product and not a company.
 PLAIN_KEYS = {"cms"}
 NUMBER_LIKE = re.compile(r"[0-9.-]+")
+# Only free text points to a company: the value of a well-known key of any other type is an ordinary word,
+# number, or date, and removing it would spoil the explanation. A key nobody knows is treated as free text.
+FREE_TEXT = "NOT IN (SELECT key FROM enrichment_key WHERE value_type != 'TEXT')"
 # What is known to point to a company, for the companies of one page. The ids are one JSON value, because the
 # database takes at most 100 bound values in a statement.
 IDENTIFIERS = (
@@ -104,9 +106,9 @@ IDENTIFIERS = (
     " 'street', c.street, 'city', c.city, 'postal_code', c.postal_code)) j WHERE c.id IN (SELECT id FROM asked)"
     " UNION ALL SELECT p.company_id, 'CONTACT', j.key, j.value FROM contact p,"
     " json_each(json_object('name', p.name, 'email', p.email, 'phone', p.phone)) j WHERE p.company_id IN (SELECT id FROM asked)"
-    " UNION ALL SELECT company_id, 'FACT', key, value FROM enrichment_fact WHERE company_id IN (SELECT id FROM asked)"
+    f" UNION ALL SELECT company_id, 'FACT', key, value FROM enrichment_fact WHERE company_id IN (SELECT id FROM asked) AND key {FREE_TEXT}"
     " UNION ALL SELECT x.company_id, 'FACT', n.key, n.value FROM ai_run_fact n JOIN ai_run x ON x.id = n.ai_run_id"
-    " WHERE x.company_id IN (SELECT id FROM asked)"
+    f" WHERE x.company_id IN (SELECT id FROM asked) AND n.key {FREE_TEXT}"
 )
 
 
@@ -117,7 +119,7 @@ def identifiers(rows: list[Row]) -> tuple[set[str], set[str]]:
     parts: set[str] = set()
     for row in rows:
         value = str(row["value"] or "").strip()
-        if row["kind"] == "FACT" and (row["key"] in PLAIN_KEYS or value.upper() in CODES or NUMBER_LIKE.fullmatch(value)):
+        if row["kind"] == "FACT" and (row["key"] in PLAIN_KEYS or value.upper() == "YES" or NUMBER_LIKE.fullmatch(value)):
             continue
         if len(value) < 3:
             continue
