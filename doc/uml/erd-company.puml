@@ -72,6 +72,7 @@ entity company {
     stage_change_source : TEXT <<SRT STAGE_CHANGE_SOURCE>>
     stage_changed_by : TEXT <<FK>>
     stage_change_reason : TEXT
+  * pipeline_test : INTEGER
 }
 
 entity company_note {

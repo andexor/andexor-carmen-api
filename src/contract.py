@@ -157,6 +157,23 @@ class CompanyFacets(Row):
     postal_code: Facet
 
 
+class CompanyCreateBody(models.CompanyBody):
+    pipeline_test: bool | None = Field(
+        None,
+        description=(
+            "A testing option, accepted in the preview only (400 elsewhere), and only when the company is created. With true, Carmen does not"
+            " research and score the company by itself, so no model is paid. Default false: a company with no score is researched and scored once."
+        ),
+    )
+    pipeline_first_score: bool | None = Field(
+        None,
+        description=(
+            "A testing option for the pipeline's smoke test, accepted in the preview only and only with pipeline_test. With true, the company's"
+            " first research and scoring are started at once with the stub model, which is free, and the result is applied."
+        ),
+    )
+
+
 class CompanyEdit(models.CompanyBody):
     """The fields of a company that an edit may change, and the reason for a change of stage."""
 
@@ -565,6 +582,7 @@ class SchedulerRun(Row):
     alerts: int
     applied: int  # scoring results that a cut-off delivery had left unapplied, and this run applied
     proposals: int  # proposals jobs that a completed agreement made due and that this run put on the queue
+    first_scores: int  # companies with no score whose research and scoring this run started by itself
     digest: str | None
     failed: list[str]
 
@@ -672,6 +690,10 @@ class CsvBody(BaseModel):
 class ImportBody(CsvBody):
     file_name: str | None = None
     mapping: dict[str, str | None] | None = None
+    pipeline_test: bool | None = Field(
+        None,
+        description="A testing option, accepted in the preview only (400 elsewhere). With true, Carmen does not research and score the companies of this import by itself, so no model is paid.",
+    )
 
 
 class LeadContact(BaseModel):
@@ -687,6 +709,10 @@ class LeadBody(BaseModel):
     note: str | None = None
     contact: LeadContact | None = None
     facts: list[FactIn] | None = None
+    pipeline_test: bool | None = Field(
+        None,
+        description="A testing option, accepted in the preview only (refused elsewhere). With true, Carmen does not research and score a company that this lead makes, so no model is paid.",
+    )
 
 
 class MachineFactsBody(BaseModel):

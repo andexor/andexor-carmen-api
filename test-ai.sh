@@ -87,7 +87,7 @@ case "${1:-}" in
         DOMAIN=$(sed -E 's#^https?://##; s#^www\.##; s#/.*##' <<< "${WEBSITE,,}")
         COMPANY=$(call "${BASE}/companies?q=${DOMAIN}" | jq -r --arg d "${DOMAIN}" '[.items[] | select(.domain == $d)][0].id // empty')
         if [[ -z "${COMPANY}" ]]; then
-            COMPANY=$(call -X POST -d "{\"website\":\"${WEBSITE}\",\"name\":\"AI test $(date -u +%Y%m%dT%H%M%SZ)\"}" "${BASE}/companies" | jq -r '.id')
+            COMPANY=$(call -X POST -d "{\"pipeline_test\":true,\"website\":\"${WEBSITE}\",\"name\":\"AI test $(date -u +%Y%m%dT%H%M%SZ)\"}" "${BASE}/companies" | jq -r '.id')
         fi
         echo "The test company is ${COMPANY}. It stays on the preview."
 

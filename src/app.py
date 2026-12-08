@@ -45,6 +45,7 @@ import ai
 import contract
 import models
 import csv_import
+import first_scores
 import logos
 import notes  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import questions
@@ -66,7 +67,7 @@ from core import (
     NEWEST_FACT,
     current_facts,
     move_score_mark,
-    pipeline_allowed,
+    pipeline_mark,
     NOW,
     RUBRIC_FROM,
     RUBRIC_SERVICES,
@@ -513,16 +514,23 @@ async def company_facets(
 
 @app.post("/api/v1/companies", response_model=models.Company, status_code=201)
 @action(WRITE)
-@takes(models.CompanyBody)
+@takes(contract.CompanyCreateBody)
 async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse:
+    env = request.scope["env"]
     try:
         values = clean(body, COMPANY_FIELDS)
         if not (values.get("name") or values.get("website")):
             raise BadBody("name or website is required")
+        # A company of the pipeline is not researched by itself, unless the test asks for it, with the stub.
+        test, try_first = pipeline_mark(env, body), pipeline_mark(env, body, "pipeline_first_score")
+        if try_first and not test:
+            raise BadBody("pipeline_first_score comes with pipeline_test")
     except BadBody as e:
         return failed(request, "read_company", e)
     values["id"] = str(uuid.uuid4())
     values["domain"] = derive_domain(values.get("website"), await shared_hosts(db(request)))
+    if test:
+        values["pipeline_test"] = 1
     if values.get("geographic_scale"):
         values["geographic_scale_by_person"] = 1  # research never replaces it (specs/104-geographic-scale/spec.md)
 
@@ -539,6 +547,10 @@ async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse
         if db_status(e) == 409:
             return await duplicate(request, "domain = ?", values["domain"])
         return failed(request, "insert_company", e)
+    # A new company has no score: Carmen researches and scores it by itself (specs/112-first-scores/spec.md).
+    # The company is stored whatever happens here; the scheduler starts what this could not.
+    if try_first or not test:
+        await first_scores.after_create(env, values["id"], pipeline=test)
     return JSONResponse(row, status_code=201)
 
 
@@ -2399,12 +2411,7 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
             raise BadBody("company_id and type are required")
         if problem := renewal_problem(values):
             raise BadBody(problem)
-        mark = body.get("pipeline_test")
-        if mark is not None and not isinstance(mark, bool):
-            raise BadBody("pipeline_test is true or false")
-        if mark and not pipeline_allowed(request.scope["env"]):
-            raise BadBody("pipeline_test is accepted in the preview only")
-        if mark:
+        if pipeline_mark(request.scope["env"], body):
             values["pipeline_test"] = 1
     except BadBody as e:
         return failed(request, "read_agreement", e)
@@ -3013,10 +3020,13 @@ async def find_lead(database: Any, domain: str | None, source: str, source_ref: 
     return company or None
 
 
-async def create_lead(database: Any, body: Row) -> Row:
+async def create_lead(env: Any, body: Row) -> Row:
     """Create a company from a lead, or add the lead's contact, note, and facts to the company it matches.
+    A new company is then researched and scored by Carmen itself (specs/112-first-scores/spec.md).
     Raises BadBody for a lead that cannot be read, and StepFailed when the database fails."""
+    database = env.DB
     lead = clean(body, LEAD_FIELDS)
+    test = pipeline_mark(env, body)
     given: object = body.get("contact")
     if given is not None and not isinstance(given, dict):
         raise BadBody("contact must be an object")
@@ -3046,7 +3056,7 @@ async def create_lead(database: Any, body: Row) -> Row:
                 raise StepFailed("load_contacts", e) from e
         else:
             values = {"id": company_id, "name": name, "website": lead.get("website"), "domain": domain}
-            statements.append(insert(database, "company", {**values, "source": source, "source_ref": lead.get("source_ref")}))
+            statements.append(insert(database, "company", {**values, "source": source, "source_ref": lead.get("source_ref"), "pipeline_test": 1 if test else None}))
 
         # The same person is not added twice: matched on the email, or on the name when there is no email.
         who = "email" if contact.get("email") else "name"
@@ -3070,6 +3080,8 @@ async def create_lead(database: Any, body: Row) -> Row:
         try:
             if statements:
                 await database.batch(statements)  # all of it or none: one transaction
+            if not company and not test:
+                await first_scores.after_create(env, company_id)  # never raises: the lead is stored
             return {"company_id": company_id, "created": not company}
         except Exception as e:
             if attempt == 1 and (db_status(e) == 409 or MOVED in str(e)):
@@ -3080,9 +3092,10 @@ async def create_lead(database: Any, body: Row) -> Row:
     raise StepFailed("store_lead", RuntimeError("the lead matched no company and could not be created"))
 
 
-async def add_facts(database: Any, body: Row) -> Row:
+async def add_facts(env: Any, body: Row) -> Row:
     """Add facts to the company with an id, or to the unarchived company with a domain.
     Raises BadBody, LookupError for no such company, and StepFailed when the database fails."""
+    database = env.DB
     wanted = clean(body, dict.fromkeys(("company_id", "domain", "source"), str))
     if not wanted.get("source"):
         raise BadBody("source is required")
@@ -3125,7 +3138,7 @@ async def machine_call(env: Any, method: MachineMethod, given: Any) -> Row:
         body: Any = given.to_py() if hasattr(given, "to_py") else given  # a JavaScript object, or already a dict
         if not isinstance(body, dict):
             return refused("BAD_REQUEST", "The argument must be an object")
-        return {"ok": True, **(await method(env.DB, cast(Row, body)))}
+        return {"ok": True, **(await method(env, cast(Row, body)))}
     except BadBody as e:
         return refused("BAD_REQUEST", str(e))
     except LookupError:
@@ -3142,7 +3155,7 @@ async def machine_call(env: Any, method: MachineMethod, given: Any) -> Row:
 async def machine_answer(request: Request, method: MachineMethod, body: Row) -> JSONResponse:
     """The endpoint door."""
     try:
-        result = await method(db(request), body)
+        result = await method(request.scope["env"], body)
     except BadBody as e:
         return failed(request, "read_machine_call", e)
     except LookupError:

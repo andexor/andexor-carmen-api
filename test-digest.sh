@@ -7,7 +7,9 @@
 # The preview sends real email by itself, as production does (specs/074-prev-like-prod/spec.md). This
 # script is for not waiting: it sends today's digest of the preview's data, whatever the day and also
 # when one was made today, and does the rest of the hourly run. An agreement that is due to end ends,
-# and the proposals job of a one-time one then pays for real models.
+# and the proposals job of a one-time one then pays for real models. A company with no score and no
+# pipeline mark is researched and scored by itself, with real models, under the cap of a day
+# (specs/112-first-scores/spec.md).
 #
 # Usage:
 #   ./test-digest.sh

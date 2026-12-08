@@ -366,7 +366,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "service_ids": ("service", "name"),
     "ai_run_id": ("ai_run", "'the report of ' || substr(created_at, 1, 10)"),  # the report a question is about
 }
-SWITCHES = frozenset({"by_proposals", "pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search", "scored"})
+SWITCHES = frozenset({"by_proposals", "by_first_score", "pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search", "scored"})
 
 
 def field_label(column: str) -> str:
@@ -608,8 +608,12 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _whole(text, 0), "a whole number of failures"
     elif key == "rescore.max_attempts":
         ok, wanted = _whole(text, 1), "a whole number of at least 1"
-    elif key == "rescore.auto":
+    elif key in ("rescore.auto", "first_score.auto"):
         ok, wanted = text in ("ON", "OFF"), "ON or OFF"
+    elif key == "first_score.daily_cap":
+        ok, wanted = _whole(text, 0, 1000), "a whole number from 0 to 1000"  # each one is a paid research run and a paid scoring run
+    elif key == "first_score.per_run":
+        ok, wanted = _whole(text, 1, 25), "a whole number from 1 to 25"  # each start is three statements of one batch
     elif key == "proposal.reuse_minutes":
         ok, wanted = _whole(text, 0), "a whole number of minutes"
     elif key == "renewal.default_notice_days":

@@ -46,6 +46,7 @@ entity ai_run {
     apply_skipped : TEXT <<SRT APPLY_SKIP>>
     proposals_start : TEXT
     lead_service_id : TEXT <<FK>>
+  * by_first_score : INTEGER
 }
 
 entity ai_run_answer {

@@ -169,6 +169,12 @@ The table is a hint list, not a constraint. `enrichment_fact.key` has no foreign
 
 A task may name a company, a deal, and an agreement. Its deal and its agreement are under its own company, and a task with a deal or an agreement has a company. The triggers `task_links_ins` and `task_links_upd` refuse any other task with the message `task link outside its company`, for every writer. A deal and an agreement never change company.
 
+## The first score of a company
+
+A company with no score is researched and scored by Carmen itself, once (`specs/112-first-scores/spec.md`). The research run of such a start carries `ai_run.by_first_score`, and the unique index `ai_run_company_id_first_uq` holds one such run for a company. The starts of the last 24 hours are counted from these runs against the setting `first_score.daily_cap`.
+
+`company.pipeline_test` is 1 for a company that a test made: Carmen starts no run for it by itself. It is set when the company is made, in the preview alone, and never changes. `import_batch.pipeline_test` hands the mark to every company of an import. Migration `0062` gave the mark to every company that existed then.
+
 ## The history of a company's stage
 
 `company_stage_history` holds one row for each stage a company came to (`specs/111-stage-history/spec.md`). Triggers on `company` write it: `company_stage_history_first` after an insert, and `company_stage_history_change` after an update that really changed `stage`. A row holds the stage before (none in the first row), the stage after, the company's `recommendation`, `fit_score`, `need_score`, and `lead_service_id` at that moment, and who or what made the change: `source` is a code of `STAGE_CHANGE_SOURCE` (`PERSON`, `AUTOMATIC`), held by a check of the table, `changed_by` is set only with `PERSON`, and `reason` is at most 2000 characters.

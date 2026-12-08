@@ -92,7 +92,7 @@ RUN_SELECT = (
     # The service whose scores are the run's, by the name it has now (specs/110-service-scores/spec.md).
     " (SELECT name FROM service WHERE id = r.lead_service_id) AS lead_service_name, r.input_tokens,"
     " r.output_tokens, r.search_count, r.duration_ms, r.model_ms, r.user_rating, r.user_note, r.applied_at,"
-    " r.requested_by, r.by_proposals, r.proposals_start, r.auto_apply, r.applied_manually, r.applied_by, r.apply_skipped, r.error, r.created_at, r.started_at, r.finished_at"
+    " r.requested_by, r.by_proposals, r.by_first_score, r.proposals_start, r.auto_apply, r.applied_manually, r.applied_by, r.apply_skipped, r.error, r.created_at, r.started_at, r.finished_at"
     " FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
 )
 
@@ -164,6 +164,20 @@ def new_run(request: Request, company_id: str, kind: str, model: Row, input_run_
     }
 
 
+# The runs that did not reach the queue, and the runs that wait for them. Binds: their ids as one JSON list, and the moment.
+UNQUEUED = (
+    "UPDATE ai_run SET status = 'FAILED', error = 'The run could not be queued', finished_at = ?2"
+    " WHERE status = 'QUEUED' AND (id IN (SELECT value FROM json_each(?1)) OR input_run_id IN (SELECT value FROM json_each(?1)))"
+)
+
+
+async def fail_unqueued(database: Any, run_ids: list[str]) -> None:
+    """Fail the runs whose message the queue did not take, with the runs that wait for them: they would
+    stay QUEUED until the scheduler stops them. A run that was sent before the failure is left to its
+    delivery: its work may be under way and paid for."""
+    await database.prepare(UNQUEUED).bind(json.dumps(run_ids), now_ms()).run()
+
+
 async def store_and_queue(request: Request, runs: list[Row], queue_now: list[Row], notes: list[Row] | None = None) -> JSONResponse:
     """Store the runs as QUEUED, put queue_now on the queue, and answer 202 with every run id."""
     database = db(request)
@@ -171,19 +185,16 @@ async def store_and_queue(request: Request, runs: list[Row], queue_now: list[Row
         await database.batch([insert(database, "ai_run", run) for run in runs] + [insert(database, "activity", note) for note in notes or []])
     except Exception as e:
         return failed(request, "insert_runs", e)
+    sent = 0
     try:
         for run in queue_now:
             await request.scope["env"].RUNS.send({"run_id": run["id"]})
+            sent += 1
     except Exception as e:
         log_error(request, "queue_runs", e)
         try:
-            # A run that never reached the queue would stay QUEUED forever, so it is failed now.
-            marks = ", ".join("?" * len(runs))
-            sql = (
-                "UPDATE ai_run SET status = 'FAILED', error = 'The run could not be queued', finished_at = ?"
-                f" WHERE status = 'QUEUED' AND id IN ({marks})"
-            )
-            await database.prepare(sql).bind(now_ms(), *[run["id"] for run in runs]).run()
+            # Only the runs the queue did not take, and the runs that wait for those (specs/112-first-scores/spec.md).
+            await fail_unqueued(database, [run["id"] for run in queue_now[sent:]])
         except Exception as inner:
             log_error(request, "fail_unqueued_runs", inner)
         return error(request, 500)

@@ -284,7 +284,11 @@ app = Api(
                 "| Run the proposals job again without waiting | `fresh=true` on the proposals call | New paid research and scoring, one real email, applied |\n"
                 "| Send today's digest now | `digest_now=true` on the scheduler call | One real email, and whatever else the hourly run does |\n"
                 "| Run as the pipeline's smoke test does (preview only) | `pipeline_test` when an agreement is created, `pipeline=true` on the scheduler call"
-                " | No paid model and no email for the marked agreements, whatever options a call gives |"
+                " | No paid model and no email for the marked agreements, whatever options a call gives |\n"
+                "| Create a company that Carmen does not research by itself (preview only) | `pipeline_test` when a company, a lead, or an import is created"
+                " | Free. A company with no score is otherwise researched and scored by Carmen itself, once, with paid models |\n"
+                "| Try the automatic first score for free (preview only) | `pipeline_first_score` with `pipeline_test` when a company is created"
+                " | Free: the stub researches and scores the company at once, and the result is applied |"
             ),
     dependencies=[Depends(authorize)],
     openapi_url=OPENAPI_PATH,
@@ -773,6 +777,17 @@ def move_score_mark(database: Any, company_id: str) -> Any:
     """A statement that gives the company a new score mark, so that a writer of scores that read before
     this batch fails and reads again. For a person's write of facts, which an apply must see."""
     return database.prepare("UPDATE company SET score_token = ? WHERE id = ?").bind(str(uuid.uuid4()), company_id)
+
+def pipeline_mark(env: Any, body: Values, name: str = "pipeline_test") -> bool:
+    """Whether a body carries a mark of the pipeline's smoke test. Raises BadBody for a mark that is no
+    true or false, and for one given outside the preview."""
+    mark = body.get(name)
+    if mark is not None and not isinstance(mark, bool):
+        raise BadBody(f"{name} is true or false")
+    if mark and not pipeline_allowed(env):
+        raise BadBody(f"{name} is accepted in the preview only")
+    return bool(mark)
+
 
 def pipeline_allowed(env: Any) -> bool:
     """True where a call may say that it is the pipeline's own, which skips paid models and real email

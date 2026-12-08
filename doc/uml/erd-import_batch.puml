@@ -38,6 +38,7 @@ entity import_batch {
     started_at : TEXT
     finished_at : TEXT
   * status : TEXT <<SRT IMPORT_STATUS>>
+  * pipeline_test : INTEGER
 }
 
 company }o--o| import_batch : import_batch_id

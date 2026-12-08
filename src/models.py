@@ -126,6 +126,7 @@ class AiRun(Row):
     apply_skipped: str | None = Field(description="A code of the SRT domain APPLY_SKIP")
     proposals_start: str | None
     lead_service_id: str | None
+    by_first_score: int = Field(description="0 or 1")
 
 
 class AiRunAnswer(Row):
@@ -238,6 +239,7 @@ class Company(Row):
     stage_change_source: str | None = Field(description="A code of the SRT domain STAGE_CHANGE_SOURCE")
     stage_changed_by: str | None
     stage_change_reason: str | None
+    pipeline_test: int = Field(description="0 or 1")
 
 
 class CompanyNote(Row):
@@ -389,6 +391,7 @@ class ImportBatch(Row):
     started_at: str | None = Field(description="A time in UTC, ISO 8601")
     finished_at: str | None = Field(description="A time in UTC, ISO 8601")
     status: str = Field(description="A code of the SRT domain IMPORT_STATUS")
+    pipeline_test: int = Field(description="0 or 1")
 
 
 class JobClaim(Row):

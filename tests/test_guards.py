@@ -240,6 +240,41 @@ class AuditSix(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "set_stage"):
             core.update(None, "company", {"name": "Acme", "stage": "LEAD"}, "c1")
 
+    def test_every_company_a_script_makes_carries_the_pipeline_mark(self):
+        # specs/112-first-scores/spec.md: a company with no mark is researched and scored by Carmen itself, with paid models.
+        makes = re.compile(r"/(companies|machine/leads|imports)[\"'\s]")
+        sends = re.compile(r"(^|\s)(-d|--data\S*|-X\s*POST|--request\s*POST)")
+
+        def unmarked(name: str, text: str) -> list[str]:
+            found: list[str] = []
+            lines = text.splitlines()
+            number = 0
+            while number < len(lines):
+                first, command = number + 1, lines[number]
+                while command.endswith("\\") and number + 1 < len(lines):  # a command over several lines is one command
+                    number += 1
+                    command = command[:-1] + " " + lines[number]
+                number += 1
+                if command.lstrip().startswith("#") or not makes.search(command + " ") or not sends.search(command):
+                    continue
+                # A body that is a variable is marked where the variable is set.
+                bodies = [command, *(other for variable in re.findall(r"\$\{(\w+)\}", command) for other in lines if other.strip().startswith(f"{variable}="))]
+                if not any("pipeline_test" in body for body in bodies):
+                    found.append(f"{name}:{first}")
+            return found
+
+        missing = [place for script in sorted(ROOT.glob("*.sh")) for place in unmarked(script.name, script.read_text())]
+        self.assertEqual(missing, [], "a call that makes a company, a lead, or an import carries pipeline_test")
+        # The check finds a call however it is written, so it can find the next one.
+        for call in (
+            'curl -sS -X POST -d \'{"name":"A"}\' "${BASE}/companies"',
+            'expect 201 x "${JSON[@]}" \\\n    -d "{\\"name\\":\\"A\\"}" \\\n    "${BASE}/companies"',
+            'curl --data @body.json ${API}/machine/leads',
+            'call -X POST "${BASE}/imports"',
+        ):
+            self.assertEqual(unmarked("x.sh", call), ["x.sh:1"], call)
+        self.assertEqual(unmarked("x.sh", 'expect 200 x "${BASE}/companies?limit=5"\nexpect 200 x -X PATCH -d "{}" "${BASE}/companies/${ID}"'), [])
+
 
 if __name__ == "__main__":
     unittest.main()
