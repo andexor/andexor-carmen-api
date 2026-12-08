@@ -24,3 +24,4 @@ Author: Ed Jenkins
 - **FR-008** (#266): Text that cannot be encoded (half of a surrogate pair) is answered 400 and not stored: in the JSON body of any route, whichever field holds it, and in the fields of the machine methods. The limit of a text field is 100,000 bytes, no longer 100,000 characters.
 - **FR-009** (#267): A queued scoring run is not stopped as stuck while the research run it waits for is queued or running, or finished less than `ai.run.stuck_minutes` ago.
 - **FR-010** (#268): `schema_migration` holds the sha256 of each migration applied from `0065` on, and `tools/migrate.py` stops, applying nothing, when an applied migration differs from its file. Rows from before have none and are not compared.
+- **FR-011** (#269): A test sends a write with a foreign `Origin` through the whole application and gets 403, and the same write with no `Origin` is carried out.

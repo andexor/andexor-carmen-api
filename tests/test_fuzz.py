@@ -8,6 +8,7 @@ document describes. No DELETE operation is called, and nothing leaves this proce
 bucket, and the runtime's JavaScript are stand-ins.
 """
 
+import asyncio
 import collections
 import importlib
 import logging
@@ -215,6 +216,40 @@ class Fuzz(unittest.TestCase):
         self.assertGreater(count, 60)
         self.assertEqual(dict(faults), {})
         self.assertGreaterEqual(count - len(never), LEAST_REACHED, sorted(never))
+
+
+def send(env: Env, method: str, path: str, headers: dict[str, str], body: bytes = b"") -> int:
+    """One request through the whole application, its middleware included. Returns the status."""
+    status: list[int] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def reply(message: Any) -> None:
+        if message["type"] == "http.response.start":
+            status.append(message["status"])
+
+    sent = [(name.encode(), value.encode()) for name, value in {"host": "carmen.example", **headers}.items()]
+    scope: dict[str, Any] = {"type": "http", "method": method, "scheme": "https", "path": path, "raw_path": path.encode(), "query_string": b"", "headers": sent, "env": env}
+    asyncio.run(api.app(scope, receive, reply))
+    return status[0]
+
+
+class Boundary(unittest.TestCase):
+    def test_a_write_from_another_sites_page_is_refused_by_the_application(self) -> None:
+        env = Env()
+        env.fresh()
+        logging.disable(logging.CRITICAL)
+        try:
+            archive = "/api/v1/companies/c1/archive"
+            self.assertEqual(send(env, "POST", archive, {"origin": "https://evil.example"}), 403)
+            self.assertIsNone(env.DB.link.execute("SELECT archived_at FROM company WHERE id = 'c1'").fetchone()[0])
+            self.assertEqual(send(env, "POST", archive, {}), 200)
+            broken = b'{"name": "x\\ud800"}'
+            self.assertEqual(send(env, "POST", "/api/v1/companies", {"content-type": "application/json"}, broken), 400)
+        finally:
+            logging.disable(logging.NOTSET)
+            env.DB.link.close()
 
 
 if __name__ == "__main__":
