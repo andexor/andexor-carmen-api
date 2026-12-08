@@ -86,7 +86,7 @@ Roles on `app_user`: the first row in an empty table is always `ADMIN` (a trigge
 ```
 company ─┬─ contact
          ├─ enrichment_fact            (accepted facts, each with a source)
-         ├─ rubric_answer ── rubric_criterion ── service
+         ├─ rubric_answer ── rubric_criterion ── rubric_criterion_service ── service
          ├─ company_service ── service (Need score per service)
          ├─ ai_run ─┬─ ai_run_fact     (RESEARCH: proposed facts)
          │          ├─ ai_run_answer   (SCORING: the run's answers)
@@ -113,6 +113,8 @@ PlantUML diagrams are in `doc/uml/`, generated from the built schema by `tools/g
 Columns are marked `<<PK>>`, `<<FK>>`, and `<<SRT DOMAIN>>`, and `*` means required. `./tools/build_schema.sh` regenerates the files, and `check_schemas.py` fails if they are stale. To draw them, run `./install-plantuml.sh` once and then `./plantuml.sh`, which writes SVG files to `doc/uml/images`. Run `./plantuml.sh` after a table change.
 
 ## Rubric answers and `config_json`
+
+A question names the services it is about in `rubric_criterion_service` (`specs/109-question-services/spec.md`). A `NEED` question has at least one, and counts fully in the Need of each; a `FIT` question with none is general. The triggers `rubric_criterion_service_last_del`, `rubric_criterion_need_upd`, and `rubric_criterion_service_upd` hold that for every writer: to replace the services of a question, add the new ones first, then remove the others. A question with services cannot be deleted, and one that is replaced keeps them. A question with `scored` 0 is asked and stored, and is in no score.
 
 `rubric_criterion.config_json` says how an answer becomes points between 0 and 1. It is optional.
 

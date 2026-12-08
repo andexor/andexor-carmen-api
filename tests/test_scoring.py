@@ -23,7 +23,7 @@ def criterion(id: str, answer_type: str = "YES_NO", weight: int = 1, service: st
     return {
         "id": id,
         "section": "NEED" if service else "FIT",
-        "service_id": service,
+        "service_ids": [service] if service else [],
         "answer_type": answer_type,
         "weight": weight,
         "config_json": json.dumps(config) if config else None,
@@ -265,3 +265,27 @@ class QuestionsInUseTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuestionServices(unittest.TestCase):
+    """specs/109-question-services/spec.md."""
+
+    def shared(self, scored: int = 1) -> Row:
+        return {**criterion("n2", weight=1), "section": "NEED", "service_ids": ["s1", "s2"], "scored": scored}
+
+    def test_a_shared_question_counts_fully_in_each_of_its_services(self):
+        criteria = [criterion("n1", service="s1"), self.shared()]
+        found = scoring.score(criteria, {"n1": "YES", "n2": "NO"}, [service("s1"), service("s2")], {})
+        self.assertEqual(found["services"], {"s1": {"need_score": 50, "confidence": 100}, "s2": {"need_score": 100, "confidence": 100}})
+        self.assertEqual(found["need_score"], 100)
+
+    def test_a_question_kept_out_of_the_score_counts_nowhere(self):
+        criteria = [criterion("n1", service="s1"), self.shared(scored=0), {**criterion("f1"), "scored": 0}]
+        found = scoring.score(criteria, {"n1": "YES", "n2": "NO", "f1": "NO"}, [service("s1"), service("s2")], {})
+        self.assertEqual((found["services"], found["fit_score"], found["confidence"]), ({"s1": {"need_score": 0, "confidence": 100}}, None, 100))
+
+    def test_a_question_is_asked_while_one_of_its_services_is_active(self):
+        general, stray = criterion("f1"), {**criterion("n9"), "section": "NEED"}
+        criteria = [general, self.shared(scored=0), criterion("n1", service="s2"), stray, {**criterion("f2"), "service_ids": ["s2"]}]
+        asked = [row["id"] for row in scoring.in_use(criteria, [service("s1"), service("s2", active=0)])]
+        self.assertEqual(asked, ["f1", "n2", "f2"])  # every FIT question, as in the score; not the question of the retired service alone, and not the NEED question with no service

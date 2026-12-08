@@ -64,9 +64,9 @@ SERVICE_FIELDS: dict[str, type] = {
     "sort_order": int,
 }
 CRITERION_FIELDS: dict[str, type] = {
-    **dict.fromkeys(("section", "service_id", "prompt", "help", "answer_type", "config_json", "enrichment_key"), str),
+    **dict.fromkeys(("section", "prompt", "help", "answer_type", "config_json", "enrichment_key"), str),
     **dict.fromkeys(("weight", "sort_order"), int),
-    "active": bool,
+    **dict.fromkeys(("active", "scored"), bool),
 }
 FACT_FIELDS: dict[str, type] = dict.fromkeys(("key", "value", "source_detail", "notes", "observed_at"), str)
 DEAL_FIELDS: dict[str, type] = {
@@ -366,7 +366,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "service_ids": ("service", "name"),
     "ai_run_id": ("ai_run", "'the report of ' || substr(created_at, 1, 10)"),  # the report a question is about
 }
-SWITCHES = frozenset({"by_proposals", "pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search"})
+SWITCHES = frozenset({"by_proposals", "pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search", "scored"})
 
 
 def field_label(column: str) -> str:

@@ -998,7 +998,7 @@ def compare(criteria: list[Row], in_effect: dict[str, Row], runs: dict[str, dict
             {
                 "criterion_id": criterion["id"],
                 "section": criterion["section"],
-                "service_id": criterion["service_id"],
+                "service_ids": criterion["service_ids"],
                 "prompt": criterion["prompt"],
                 "answer_type": criterion["answer_type"],
                 "in_effect": effect["value"] if effect else None,

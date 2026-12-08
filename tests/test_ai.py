@@ -27,7 +27,7 @@ def criterion(id: str, answer_type: str = "YES_NO", config: str | None = None, a
     return {
         "id": id,
         "section": "NEED" if service else "FIT",
-        "service_id": service,
+        "service_ids": [service] if service else [],
         "prompt": f"Question {id}?",
         "answer_type": answer_type,
         "weight": 1,

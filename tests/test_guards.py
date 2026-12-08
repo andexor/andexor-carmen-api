@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import app as api  # noqa: E402
 import check_locks  # noqa: E402
 import core  # noqa: E402
+import gen_models  # noqa: E402
 from fastapi import Request  # noqa: E402
 from fastapi.routing import APIRoute  # noqa: E402
 
@@ -229,3 +230,16 @@ class AuditSix(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServiceNames(unittest.TestCase):
+    """specs/101-service-scores/spec.md, FR-006: the name of a service comes only from service.name."""
+
+    def test_no_seeded_service_is_named_in_the_source(self):
+        link = gen_models.database(gen_models.migrations(), triggers=True)
+        self.addCleanup(link.close)
+        seeded = [word for row in link.execute("SELECT id, name FROM service").fetchall() for word in row]
+        self.assertGreaterEqual(len(seeded), 16)
+        files = [path for path in sorted((ROOT / "src").rglob("*")) if path.is_file() and path.suffix in (".py", ".txt", ".md", ".html")]
+        found = [f"{path.relative_to(ROOT)}: {word}" for path in files for word in seeded if word in path.read_text()]
+        self.assertEqual(found, [], "read the name from the service table; a question names its services in rubric_criterion_service")

@@ -34,7 +34,7 @@ from runs import (
     scoring_order,
     undisputed,
 )
-from scoring import Row, score
+from scoring import Row, linked, score
 
 # ---- Service proposals ---------------------------------------------------------------------------
 
@@ -60,10 +60,10 @@ PROPOSED_SERVICES = (
 
 # The scoring behind a service: the company's answers to its Need questions, with the model's reason.
 PROPOSAL_ANSWERS = (
-    "SELECT c.service_id, c.id AS criterion_id, c.prompt, c.enrichment_key, ra.value, ra.points, ra.source, x.rationale"
-    " FROM rubric_answer ra JOIN rubric_criterion c ON c.id = ra.criterion_id"
+    "SELECT l.service_id, c.id AS criterion_id, c.prompt, c.enrichment_key, ra.value, ra.points, ra.source, x.rationale"
+    " FROM rubric_answer ra JOIN rubric_criterion c ON c.id = ra.criterion_id JOIN rubric_criterion_service l ON l.criterion_id = c.id"
     " LEFT JOIN ai_run_answer x ON x.ai_run_id = ra.ai_run_id AND x.criterion_id = ra.criterion_id"
-    " WHERE ra.company_id = ? AND c.section = 'NEED' AND c.active = 1 ORDER BY c.sort_order, c.id"
+    " WHERE ra.company_id = ? AND c.section = 'NEED' AND c.active = 1 AND c.scored = 1 ORDER BY c.sort_order, c.id"
 )
 
 
@@ -137,13 +137,14 @@ async def proposals_if_applied(database: Any, company_id: str, agreement_id: str
     answers: list[Row] = []
     for criterion in sorted(criteria, key=lambda row: (row.get("sort_order") or 0, row["id"])):
         key = criterion["id"]
-        if criterion["section"] != "NEED" or not criterion.get("active", 1) or key not in final:
+        if criterion["section"] != "NEED" or not criterion.get("active", 1) or not criterion.get("scored", 1) or key not in final:
             continue
         if key in new and (key not in stored or stored[key] != new[key][0] or key not in now):
             own: Row = {"value": new[key][0], "points": new[key][1], "source": "AI", "rationale": reasons.get(key)}
         else:
             own = now[key]
-        answers.append({**own, "criterion_id": key, "service_id": criterion["service_id"], "prompt": criterion["prompt"], "enrichment_key": criterion.get("enrichment_key")})
+        shown = {**own, "criterion_id": key, "prompt": criterion["prompt"], "enrichment_key": criterion.get("enrichment_key")}
+        answers += [{**shown, "service_id": service_id} for service_id in linked(criterion)]  # under each service it is about
     known = {row["key"]: row["value"] for row in facts["results"]}
     if run["input_run_id"]:
         # The real send accepts the research facts first, so the test shows them, except where a person decided.

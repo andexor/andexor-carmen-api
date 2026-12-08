@@ -37,6 +37,7 @@ entity qna_answer
 entity rubric_answer
 entity rubric_cleared
 entity rubric_criterion
+entity rubric_criterion_service
 entity schema_migration
 entity service
 entity setting
@@ -104,7 +105,8 @@ rubric_answer }o--|| company
 rubric_cleared }o--o| app_user
 rubric_cleared }o--|| rubric_criterion
 rubric_cleared }o--|| company
-rubric_criterion }o--o| service
+rubric_criterion_service }o--|| service
+rubric_criterion_service }o--|| rubric_criterion
 task }o--o| app_user
 task }o--o| agreement
 task }o--o| deal

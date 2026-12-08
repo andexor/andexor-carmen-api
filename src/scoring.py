@@ -195,11 +195,24 @@ def _tally(criteria: list[Row], answers: dict[str, Any]) -> tuple[float, float, 
     return earned, answered, total
 
 
+def linked(criterion: Row) -> list[str]:
+    """The ids of the services a question is about (rubric_criterion_service). None: a general question."""
+    return cast(list[str], criterion.get("service_ids") or [])
+
+
 def in_use(criteria: list[Row], services: list[Row]) -> list[Row]:
-    """The questions a scoring run answers: the active ones, without those of a service that is not
-    active. Such a service is not scored, so asking its questions would pay for answers nobody uses."""
-    retired = {service["id"] for service in services if not service.get("active", 1)}
-    return [criterion for criterion in criteria if criterion.get("active", 1) and criterion.get("service_id") not in retired]
+    """The questions a scoring run answers: every active FIT question, and the active NEED questions
+    about at least one service that is active. A retired service is not scored, so asking questions
+    that are only about such services would pay for answers nobody uses. Fit is one number for the
+    company, so a FIT question counts whatever its services are, as in score. A question that is kept
+    out of the score is still asked: its answer is wanted. A NEED question with no service is in no
+    score and is not asked."""
+    live = {service["id"] for service in services if service.get("active", 1)}
+    return [
+        criterion
+        for criterion in criteria
+        if criterion.get("active", 1) and (criterion["section"] == "FIT" or live.intersection(linked(criterion)))
+    ]
 
 
 def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thresholds: dict[str, float]) -> Row:
@@ -208,9 +221,12 @@ def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thr
     criteria are rubric_criterion rows, answers map a criterion id to its answer value, services are
     service rows, and thresholds are the score.* settings. Retired criteria and services are ignored.
     Unknown never lowers a score; it lowers confidence. Fit is the share of points earned. Need is
-    the share of points not earned: a good answer to a Need question means little need.
+    the share of points not earned: a good answer to a Need question means little need. A question
+    counts fully in the Need of every service it is about, and one that is not scored counts nowhere
+    (specs/109-question-services/spec.md). Fit is still one number for the company, over every scored
+    FIT question, until each service gets its own (specs/101-service-scores/spec.md, FR-007).
     """
-    active = [criterion for criterion in criteria if criterion.get("active", 1)]
+    active = [criterion for criterion in criteria if criterion.get("active", 1) and criterion.get("scored", 1)]
     fit_earned, fit_answered, fit_total = _tally([c for c in active if c["section"] == "FIT"], answers)
     fit = _percent(fit_earned, fit_answered) if fit_answered else None
 
@@ -220,7 +236,7 @@ def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thr
     for service in services:
         if not service.get("active", 1):
             continue
-        own = [c for c in active if c["section"] == "NEED" and c["service_id"] == service["id"]]
+        own = [c for c in active if c["section"] == "NEED" and service["id"] in linked(c)]
         earned, done, total = _tally(own, answers)
         if done:
             # Every question is worded so that yes, or a high value, is the good outcome, and points
