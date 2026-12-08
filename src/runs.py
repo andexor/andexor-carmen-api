@@ -28,7 +28,9 @@ from core import (
     LATEST_FACTS,
     OWN_FACTS,
     MOVED,
+    FIRST_SERVICE,
     RUBRIC_FROM,
+    RUBRIC_SERVICES,
     RUBRIC_ORDER,
     StepFailed,
     answer_subject,
@@ -46,6 +48,7 @@ from core import (
     reread,
     still_proposed,
     update,
+    with_links,
 )
 from records import BadBody, RUN_FIELDS, clean, id_list, whole_setting
 from roles import READ, WRITE, action
@@ -792,7 +795,8 @@ async def compare_runs(request: Request, company_id: str, run_ids: str) -> JSONR
         answers = await database.prepare(sql).bind(*wanted).all()
         sql = "SELECT criterion_id, value, points, source, ai_run_id FROM rubric_answer WHERE company_id = ?"
         effect = await database.prepare(sql).bind(company_id).all()
-        criteria = await database.prepare(f"SELECT c.* {RUBRIC_FROM} {RUBRIC_ORDER}").all()
+        criteria = await database.prepare(f"SELECT c.*, {RUBRIC_SERVICES} {RUBRIC_FROM} {RUBRIC_ORDER}").all()
+        criteria["results"] = with_links(criteria["results"])
     except Exception as e:
         return failed(request, "compare_runs", e)
     found: list[Row] = runs["results"]
@@ -821,12 +825,12 @@ async def get_run(request: Request, run_id: str) -> JSONResponse:
             facts = await database.prepare(sql).bind(run_id).all()
             return JSONResponse({**run, "dossier": dossier["dossier"], "facts": facts["results"]})
         sql = (
-            "SELECT a.criterion_id, c.section, c.service_id, c.prompt, c.answer_type, a.value, a.points, a.probability,"
+            f"SELECT a.criterion_id, c.section, {RUBRIC_SERVICES}, c.prompt, c.answer_type, a.value, a.points, a.probability,"
             f" a.rationale, {', '.join(f'a.{column}' for column in DETAIL_COLUMNS)} FROM {RUN_ANSWERS} a JOIN rubric_criterion c ON c.id = a.criterion_id"
-            " LEFT JOIN service s ON s.id = c.service_id WHERE a.ai_run_id = ?"
-            " ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"
+            f" {FIRST_SERVICE} WHERE a.ai_run_id = ? {RUBRIC_ORDER}"
         )
         answers = await database.prepare(sql).bind(run_id).all()
+        answers["results"] = with_links(answers["results"])
         sql = (
             "SELECT x.service_id, s.name, s.offered, x.need_score, x.confidence FROM ai_run_service x"
             " JOIN service s ON s.id = x.service_id WHERE x.ai_run_id = ? ORDER BY x.need_score DESC, s.sort_order, s.id"

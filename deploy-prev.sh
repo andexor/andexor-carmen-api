@@ -280,6 +280,21 @@ CRITERION=$(jq -r '[.items[] | select(.active == 1 and .section == "FIT" and .an
 SECOND=$(jq -r '[.items[] | select(.active == 1 and .section == "FIT" and .answer_type == "YES_NO")][1].id' "${BODY}")
 SAME_QUESTION=$(jq -c --arg id "${CRITERION}" '.items[] | select(.id == $id) | {prompt}' "${BODY}")
 expect 200 '"section":"FIT"' -X PATCH -H 'Content-Type: application/json' -d "${SAME_QUESTION}" "${BASE}/rubric/${CRITERION}"
+# A question names its services (specs/109-question-services/spec.md). The rubric is shared, so the
+# edits here change nothing: the same services again, and two bodies that are refused whole.
+expect 200 '"scored":1' "${BASE}/rubric"
+NEED_QUESTION=$(jq -r '[.items[] | select(.section == "NEED")][0].id' "${BODY}")
+SAME_SERVICES=$(jq -c --arg id "${NEED_QUESTION}" '.items[] | select(.id == $id) | {service_ids}' "${BODY}")
+expect 200 '"service_ids":\["' -X PATCH "${JSON[@]}" -d "${SAME_SERVICES}" "${BASE}/rubric/${NEED_QUESTION}"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"service_ids":["no-such-service"]}' "${BASE}/rubric/${NEED_QUESTION}"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"service_ids":[]}' "${BASE}/rubric/${NEED_QUESTION}"
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"prompt":"Smoke","section":"NEED"}' "${BASE}/rubric"
+expect 200 '"scored":1' "${BASE}/rubric"
+if [[ "$(jq -c --arg id "${NEED_QUESTION}" '.items[] | select(.id == $id) | {service_ids}' "${BODY}")" != "${SAME_SERVICES}" ]]; then
+    echo "FAILED: a refused edit changed the services of the question ${NEED_QUESTION}, which were ${SAME_SERVICES}" >&2
+    exit 1
+fi
+echo "ok: the refused edits left the services of a question as they were"
 answer() { echo "{\"answers\":[{\"criterion_id\":\"${CRITERION}\",\"value\":$1}]}"; }
 expect 200 '"fit_score":[0-9]' -X PUT "${JSON[@]}" -d "$(answer '"YES"')" "${BASE}/companies/${ID}/answers"
 expect 200 '"value":"YES"' "${BASE}/companies/${ID}/answers"

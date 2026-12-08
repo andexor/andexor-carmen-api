@@ -157,7 +157,15 @@ class Scores(Row):
     services: list[ServiceScore]
 
 
-class Answer(models.RubricCriterion):
+class Criterion(models.RubricCriterion):
+    service_ids: list[str] = Field(description="The services the question is about. None: a general FIT question, which is about every service")
+
+
+class CriterionBody(models.CriterionBody):
+    service_ids: list[str] | None = Field(None, description="The services the question is about, replacing the ones it had. A NEED question needs at least one")
+
+
+class Answer(Criterion):
     """A criterion with the company's answer to it, if it has one."""
 
     value: str | None
@@ -220,7 +228,7 @@ class RunOut(models.AiRun):
 class RunAnswer(Row):
     criterion_id: str
     section: str
-    service_id: str | None
+    service_ids: list[str]
     prompt: str
     answer_type: str
     value: str | None
@@ -272,7 +280,7 @@ class CompareAnswer(Row):
 class CompareItem(Row):
     criterion_id: str
     section: str
-    service_id: str | None
+    service_ids: list[str]
     prompt: str
     answer_type: str
     in_effect: str | None

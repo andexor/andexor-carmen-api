@@ -472,7 +472,7 @@ def db_status(e: Exception) -> int:
         return 400
     if "UNIQUE constraint failed" in text:
         return 409
-    if "constraint failed" in text or "SRT violation" in text or "task link outside" in text:
+    if "constraint failed" in text or "SRT violation" in text or "task link outside" in text or "service of a question" in text or "keeps one service" in text:
         return 400
     return 500
 
@@ -710,7 +710,20 @@ def utc_now() -> str:
 
 
 # Fit first, then each service in catalog order.
-RUBRIC_FROM = "FROM rubric_criterion c LEFT JOIN service s ON s.id = c.service_id"
+# A question names its services in rubric_criterion_service (specs/109-question-services/spec.md).
+# s is the first of them in catalog order, which is where the question is listed.
+FIRST_SERVICE = (
+    "LEFT JOIN service s ON s.id = (SELECT l.service_id FROM rubric_criterion_service l JOIN service x ON x.id = l.service_id"
+    " WHERE l.criterion_id = c.id ORDER BY x.sort_order, x.id LIMIT 1)"
+)
+RUBRIC_FROM = f"FROM rubric_criterion c {FIRST_SERVICE}"
+# The services of a question, as a JSON list beside its columns. Read it with with_links.
+RUBRIC_SERVICES = "(SELECT json_group_array(service_id ORDER BY service_id) FROM rubric_criterion_service WHERE criterion_id = c.id) AS service_ids"
+
+
+def with_links(rows: list[Row]) -> list[Row]:
+    """Rows of questions with service_ids as a list, read from the JSON the database built."""
+    return [{**row, "service_ids": json.loads(row["service_ids"])} for row in rows]
 
 
 RUBRIC_ORDER = "ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"

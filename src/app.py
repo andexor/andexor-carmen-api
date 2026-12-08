@@ -68,6 +68,7 @@ from core import (
     pipeline_allowed,
     NOW,
     RUBRIC_FROM,
+    RUBRIC_SERVICES,
     RUBRIC_ORDER,
     StepFailed,
     TODAY_LEADS,
@@ -99,6 +100,7 @@ from core import (
     takes_over,
     unknown_code,
     update,
+    with_links,
     utc_now,
     failed_delete,
 )
@@ -367,8 +369,11 @@ SortOrder = Annotated[
 # Binds: the ids of the companies, as one JSON list.
 REASON_ANSWERS = (
     "SELECT a.company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json"
-    " FROM rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id LEFT JOIN service s ON s.id = c.service_id"
-    " WHERE a.company_id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND (c.service_id IS NULL OR s.active = 1)"
+    " FROM rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id"
+    " WHERE a.company_id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND c.scored = 1"
+    # as scoring.in_use: a general FIT question, or a question about a service that is active
+    " AND ((c.section = 'FIT' AND NOT EXISTS (SELECT 1 FROM rubric_criterion_service WHERE criterion_id = c.id)) OR EXISTS (SELECT 1 FROM rubric_criterion_service l"
+    " JOIN service s ON s.id = l.service_id WHERE l.criterion_id = c.id AND s.active = 1))"
 )
 
 
@@ -1302,17 +1307,38 @@ async def update_service(request: Request, service_id: str, body: dict[str, Any]
 # ---- Rubric --------------------------------------------------------------------------------------
 
 # A change to one of these changes scores.
-SCORING_COLUMNS = {"section", "service_id", "answer_type", "weight", "config_json", "active"}
+SCORING_COLUMNS = {"section", "answer_type", "weight", "config_json", "active", "scored"}
+MAX_SERVICES = 20  # of one question; the catalog holds fewer
+CRITERION = f"SELECT c.*, {RUBRIC_SERVICES} FROM rubric_criterion c WHERE c.id = ?"
 
 
-@app.get("/api/v1/rubric", response_model=Items[models.RubricCriterion])
+def criterion_links(database: Any, criterion_id: str, service_ids: list[str]) -> tuple[Any, Any]:
+    """(add, remove): the statements that make these the services of a question. Run add before the
+    question's own update and remove after it: the database never lets a NEED question be without a
+    service, and never lets a question become NEED without one. An unknown service fails add."""
+    listed = json.dumps(service_ids)  # one bound value, whatever the number of services
+    add = "INSERT OR IGNORE INTO rubric_criterion_service (criterion_id, service_id) SELECT ?1, value FROM json_each(?2)"
+    remove = "DELETE FROM rubric_criterion_service WHERE criterion_id = ?1 AND service_id NOT IN (SELECT value FROM json_each(?2))"
+    return database.prepare(add).bind(criterion_id, listed), database.prepare(remove).bind(criterion_id, listed)
+
+
+def question_services(body: dict[str, Any]) -> list[str] | None:
+    """The services a body names for a question, or None when it names none. Raises BadBody for too many."""
+    services = id_list(body, "service_ids")
+    if services is not None and len(services) > MAX_SERVICES:
+        raise BadBody(f"service_ids holds at most {MAX_SERVICES} services")
+    return services
+
+
+@app.get("/api/v1/rubric", response_model=Items[contract.Criterion])
 @action(READ)
 async def list_rubric(request: Request) -> JSONResponse:
     try:
-        result = await db(request).prepare(f"SELECT c.* {RUBRIC_FROM} {RUBRIC_ORDER}").all()
+        result = await db(request).prepare(f"SELECT c.*, {RUBRIC_SERVICES} {RUBRIC_FROM} {RUBRIC_ORDER}").all()
+        items = with_links(result["results"])
     except Exception as e:
         return failed(request, "list_rubric", e)
-    return JSONResponse({"items": result["results"]})
+    return JSONResponse({"items": items})
 
 
 @app.post("/api/v1/rubric/recompute", response_model=contract.Recomputed, status_code=202)
@@ -1333,12 +1359,17 @@ async def recompute_scores(request: Request) -> JSONResponse:
     return JSONResponse({"companies": count}, status_code=202)
 
 
-@app.post("/api/v1/rubric", response_model=models.RubricCriterion, status_code=201)
+@app.post("/api/v1/rubric", response_model=contract.Criterion, status_code=201)
 @action(MANAGE)
-@takes(models.CriterionBody)
+@takes(contract.CriterionBody)
 async def create_criterion(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, CRITERION_FIELDS)
+        services = question_services(body) or []
+        # A question about services is a Need question unless it says FIT; any other is a Fit question.
+        values["section"] = values.get("section") or ("NEED" if services else "FIT")
+        if values["section"] == "NEED" and not services:
+            raise BadBody("need_requires_service: a NEED question names at least one service in service_ids")
         if not values.get("prompt"):
             raise BadBody("prompt is required")
         if not valid_config(values.get("answer_type") or "YES_NO", values.get("config_json")):
@@ -1346,19 +1377,20 @@ async def create_criterion(request: Request, body: dict[str, Any]) -> JSONRespon
     except BadBody as e:
         return failed(request, "read_criterion", e)
     values["id"] = str(uuid.uuid4())
-    # A criterion of a service is a Need criterion; any other is a Fit criterion.
-    values["section"] = values.get("section") or ("NEED" if values.get("service_id") else "FIT")
 
+    database = db(request)
     try:
-        column = await unknown_code(db(request), values, CRITERION_CODES)
+        column = await unknown_code(database, values, CRITERION_CODES)
     except Exception as e:
         return failed(request, "check_criterion", e)
     if column:
         return error(request, 400)
 
     try:
-        results = await db(request).batch([insert(db(request), "rubric_criterion", values), rescore_mark(db(request))])
-        row = results[0]["results"][0]
+        # The question and its services are one batch. An unknown service fails it (service_unknown): 400, nothing stored.
+        add, _ = criterion_links(database, values["id"], services)
+        results = await database.batch([insert(database, "rubric_criterion", values), add, rescore_mark(database), database.prepare(CRITERION).bind(values["id"])])
+        row = with_links(results[3]["results"])[0]
     except Exception as e:
         return failed(request, "insert_criterion", e)
 
@@ -1370,49 +1402,67 @@ async def create_criterion(request: Request, body: dict[str, Any]) -> JSONRespon
     return JSONResponse(row, status_code=201)
 
 
-@app.patch("/api/v1/rubric/{criterion_id}", response_model=models.RubricCriterion)
+@app.patch("/api/v1/rubric/{criterion_id}", response_model=contract.Criterion)
 @action(MANAGE)
-@takes(models.CriterionBody)
+@takes(contract.CriterionBody)
 @reread
 async def update_criterion(request: Request, criterion_id: str, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, CRITERION_FIELDS)
+        services = question_services(body)
     except BadBody as e:
         return failed(request, "read_criterion", e)
 
+    database = db(request)
     try:
-        current = await db(request).prepare("SELECT * FROM rubric_criterion WHERE id = ?").bind(criterion_id).first()
+        found = await database.prepare(CRITERION).bind(criterion_id).all()
+        rows = with_links(found["results"])
     except Exception as e:
         return failed(request, "load_criterion", e)
-    if not current:
+    if not rows:
         return error(request, 404)
-    if not values:
-        return JSONResponse(current)
+    current = rows[0]
 
     changed = {column: value for column, value in values.items() if value != current[column]}
+    if services == current["service_ids"]:
+        services = None
     merged = {**current, **values}
     try:
-        column = await unknown_code(db(request), changed, CRITERION_CODES)
+        column = await unknown_code(database, changed, CRITERION_CODES)
     except Exception as e:
         return failed(request, "check_criterion", e)
     if column or not valid_config(merged["answer_type"], merged["config_json"]):
         return error(request, 400)
+    if merged["section"] == "NEED" and not (current["service_ids"] if services is None else services):
+        return failed(request, "read_criterion", BadBody("need_requires_service: a NEED question names at least one service in service_ids"))
 
-    if not changed:
+    if not changed and services is None:
         return JSONResponse(current)
-    rescore = bool(SCORING_COLUMNS & set(changed))
+    rescore = bool(SCORING_COLUMNS & set(changed)) or services is not None
     try:
-        await audit(request, f"the rubric question {current['prompt']}", None, current, changed)  # no company: the Worker log only
-        statements = [update(db(request), "rubric_criterion", changed, criterion_id, stamp=False)]
+        edits = {**changed, **({"service_ids": services} if services is not None else {})}
+        await audit(request, f"the rubric question {current['prompt']}", None, current, edits)  # no company: the Worker log only
+        statements: list[Any] = []
         if {"answer_type", "config_json"} & set(changed):
             # The two were checked against each other, so both must still be as read.
             read = {column: current[column] for column in ("answer_type", "config_json")}
-            statements.insert(0, edit_guard(db(request), "rubric_criterion", criterion_id, current, read))
-        place = len(statements) - 1  # where the update is
-        results = await db(request).batch(statements + ([rescore_mark(db(request))] if rescore else []))
-        row = results[place]["results"][0]
+            statements.append(edit_guard(database, "rubric_criterion", criterion_id, current, read))
+        # New services first, then the question, then the services that go. The rule that a NEED question has a
+        # service was checked on a read; the database holds it in this batch (the triggers of migration 0058),
+        # so a change that arrived in between fails the batch and nothing is written.
+        add, remove = criterion_links(database, criterion_id, services) if services is not None else (None, None)
+        statements += [add] if add else []
+        statements += [update(database, "rubric_criterion", changed, criterion_id, stamp=False)] if changed else []
+        statements += [remove] if remove else []
+        statements += [rescore_mark(database)] if rescore else []
+        statements.append(database.prepare(CRITERION).bind(criterion_id))
+        results = await database.batch(statements)
+        after = with_links(results[-1]["results"])
     except Exception as e:
         return failed(request, "update_criterion", e)
+    if not after:
+        return error(request, 404)  # deleted meanwhile: the question is not written
+    row = after[0]
 
     if rescore:
         try:
@@ -1429,7 +1479,7 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
 async def list_answers(request: Request, company_id: str) -> JSONResponse:
     # Every criterion in use, with the company's answer beside it. An unanswered one has a null value.
     sql = (
-        "SELECT c.*, a.value, a.points, a.source, a.ai_run_id, a.answered_by, a.answered_at, x.cleared_by, x.cleared_at"
+        f"SELECT c.*, {RUBRIC_SERVICES}, a.value, a.points, a.source, a.ai_run_id, a.answered_by, a.answered_at, x.cleared_by, x.cleared_at"
         f" {RUBRIC_FROM} LEFT JOIN rubric_answer a ON a.criterion_id = c.id AND a.company_id = ?"
         " LEFT JOIN rubric_cleared x ON x.criterion_id = c.id AND x.company_id = ?"
         f" WHERE c.active = 1 {RUBRIC_ORDER}"
@@ -1441,7 +1491,11 @@ async def list_answers(request: Request, company_id: str) -> JSONResponse:
         return failed(request, "list_answers", e)
     if not company:
         return error(request, 404)
-    return JSONResponse({"items": result["results"]})
+    try:
+        items = with_links(result["results"])
+    except Exception as e:
+        return failed(request, "read_answers", e)
+    return JSONResponse({"items": items})
 
 
 # For each question, the answer of the applied run with the latest moment: what a hand-back puts in place.

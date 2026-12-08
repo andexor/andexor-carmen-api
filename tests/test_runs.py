@@ -306,7 +306,7 @@ class Statement:
         self.database.written.append(self)
 
 
-QUESTION = {"id": "q1", "prompt": "Is it so?", "section": "FIT", "service_id": None, "answer_type": "YES_NO", "weight": 1, "config_json": None, "active": 1}
+QUESTION = {"id": "q1", "prompt": "Is it so?", "section": "FIT", "service_ids": "[]", "answer_type": "YES_NO", "weight": 1, "config_json": None, "active": 1}
 
 
 class Scores:
@@ -327,7 +327,7 @@ class Scores:
         return Statement(self, sql)
 
     def rows(self, sql: str) -> list[dict[str, Any]]:
-        if sql.startswith("SELECT * FROM rubric_criterion"):
+        if sql.startswith("SELECT c.*, (SELECT json_group_array(service_id"):
             return [QUESTION]
         if sql.startswith("SELECT criterion_id, value, source FROM rubric_answer"):
             return [{"criterion_id": "q1", "value": self.stored, "source": "AI"}] if self.stored else []
@@ -342,7 +342,7 @@ class Scores:
         if "FROM job_claim" in statements[0].sql:  # the claim is free; its own tests run on the real schema
             claimed: list[dict[str, Any]] = [{"results": []}, {"results": [{"key": "rescore"}]}, {"results": []}]
             return claimed[: len(statements)]
-        if statements[0].sql.startswith("SELECT * FROM rubric_criterion"):
+        if statements[0].sql.startswith("SELECT c.*, (SELECT json_group_array(service_id"):
             self.reads += 1  # one read of the rubric, the answers, and the mark together
             return [{"results": self.rows(statement.sql)} for statement in statements]
         if self.refuse:

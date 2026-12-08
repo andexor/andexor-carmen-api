@@ -447,7 +447,6 @@ class RubricCriterion(Row):
 
     id: str
     section: str = Field(description="A code of the SRT domain RUBRIC_SECTION")
-    service_id: str | None
     prompt: str
     help: str | None
     answer_type: str = Field(description="A code of the SRT domain ANSWER_TYPE")
@@ -456,6 +455,14 @@ class RubricCriterion(Row):
     enrichment_key: str | None
     sort_order: int
     active: int = Field(description="0 or 1")
+    scored: int = Field(description="0 or 1")
+
+
+class RubricCriterionService(Row):
+    """One row of the table rubric_criterion_service."""
+
+    criterion_id: str
+    service_id: str
 
 
 class Service(Row):
@@ -610,7 +617,6 @@ class CriterionBody(BaseModel):
     """The fields a body may set: records.CRITERION_FIELDS. Which ones a route needs is checked by the code."""
 
     section: str | None = Field(None, description="A code of the SRT domain RUBRIC_SECTION")
-    service_id: str | None = None
     prompt: str | None = None
     help: str | None = None
     answer_type: str | None = Field(None, description="A code of the SRT domain ANSWER_TYPE")
@@ -619,6 +625,7 @@ class CriterionBody(BaseModel):
     weight: int | None = None
     sort_order: int | None = None
     active: bool | None = None
+    scored: bool | None = None
 
 
 class DealBody(BaseModel):

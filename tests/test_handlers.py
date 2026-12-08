@@ -1897,6 +1897,80 @@ class Questions(Harness):
         self.assertEqual((self.get("SELECT COUNT(*) FROM qna"), self.get("SELECT COUNT(*) FROM qna_answer")), ([0], [0]))
 
 
+class QuestionServices(Harness):
+    """specs/109-question-services/spec.md: a question names its services, and can be kept out of the score."""
+
+    def make(self, **body: Any) -> dict[str, Any]:
+        status, question = self.call(api.create_criterion, body={"prompt": "Is it so?", **body})
+        self.assertEqual(status, 201, body)
+        return question
+
+    def links(self, question_id: str) -> list[Any]:
+        return self.get("SELECT service_id FROM rubric_criterion_service WHERE criterion_id = ? ORDER BY service_id", question_id)
+
+    def test_a_question_is_stored_with_its_services_in_one_write(self):
+        before = self.get("SELECT COUNT(*) FROM rubric_criterion")[0]
+        shared = self.make(service_ids=["web-hosting", "technical-seo", "web-hosting"])
+        self.assertEqual((shared["section"], shared["service_ids"], shared["scored"]), ("NEED", ["technical-seo", "web-hosting"], 1))
+        self.assertEqual((self.make()["section"], self.make()["service_ids"]), ("FIT", []))
+        about = self.make(section="FIT", service_ids=["web-hosting"], scored=False)
+        self.assertEqual((about["section"], about["service_ids"], about["scored"]), ("FIT", ["web-hosting"], 0))
+        many = [f"service-{number}" for number in range(21)]
+        refused: list[dict[str, Any]] = [{"section": "NEED"}, {"service_ids": ["no-such-service"]}, {"service_ids": many}, {"service_ids": "web-hosting"}, {"section": "NEED", "service_ids": []}]
+        for body in refused:
+            self.assertEqual(self.call(api.create_criterion, body={"prompt": "Refused", **body})[0], 400, body)
+        self.assertEqual(self.get("SELECT COUNT(*) FROM rubric_criterion")[0], before + 4)  # a refused question leaves no row
+        listed = {item["id"]: item for item in self.call(api.list_rubric)[1]["items"]}
+        self.assertEqual(listed[shared["id"]]["service_ids"], ["technical-seo", "web-hosting"])
+        answers = {item["id"]: item for item in self.call(api.list_answers, company_id="c1")[1]["items"]}
+        self.assertEqual(answers[shared["id"]]["service_ids"], ["technical-seo", "web-hosting"])
+
+    def test_the_services_of_a_question_are_replaced_and_every_score_is_recomputed(self):
+        question = self.make(service_ids=["web-hosting"])
+        self.put("UPDATE setting SET value = '' WHERE key = 'rescore.requested'")
+        status, after = self.call(api.update_criterion, criterion_id=question["id"], body={"service_ids": ["technical-seo"]})
+        self.assertEqual((status, after["service_ids"], self.links(question["id"])), (200, ["technical-seo"], ["technical-seo"]))
+        self.assertNotEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.requested'"), [""])
+        # The same services again change nothing, and ask for no rescoring.
+        self.put("UPDATE setting SET value = '' WHERE key = 'rescore.requested'")
+        self.assertEqual(self.call(api.update_criterion, criterion_id=question["id"], body={"service_ids": ["technical-seo"]})[0], 200)
+        self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.requested'"), [""])
+        status, after = self.call(api.update_criterion, criterion_id=question["id"], body={"scored": False})
+        self.assertEqual((status, after["scored"]), (200, 0))
+        self.assertNotEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.requested'"), [""])
+
+    def test_a_need_question_always_has_a_service(self):
+        question = self.make(service_ids=["web-hosting"])
+        refused: list[dict[str, Any]] = [{"service_ids": []}, {"service_ids": ["no-such-service"]}]
+        for body in refused:
+            self.assertEqual(self.call(api.update_criterion, criterion_id=question["id"], body=body)[0], 400, body)
+            self.assertEqual(self.links(question["id"]), ["web-hosting"], body)  # nothing was written
+        # To FIT and no service in one call: the section goes first, then the services.
+        status, after = self.call(api.update_criterion, criterion_id=question["id"], body={"section": "FIT", "service_ids": []})
+        self.assertEqual((status, after["section"], after["service_ids"]), (200, "FIT", []))
+        self.assertEqual(self.call(api.update_criterion, criterion_id=question["id"], body={"section": "NEED"})[0], 400)
+        # To NEED with a service in one call: the service goes first, then the section.
+        status, after = self.call(api.update_criterion, criterion_id=question["id"], body={"section": "NEED", "service_ids": ["web-hosting"]})
+        self.assertEqual((status, after["section"], after["service_ids"]), (200, "NEED", ["web-hosting"]))
+        self.assertEqual(self.call(api.update_criterion, criterion_id="nobody", body={"service_ids": ["web-hosting"]})[0], 404)
+
+    def test_a_service_that_goes_between_the_read_and_the_write_keeps_the_question_fit(self):
+        question = self.make(section="FIT", service_ids=["web-hosting"])
+        self.later(f"DELETE FROM rubric_criterion_service WHERE criterion_id = '{question['id']}'")
+        status, _ = self.call(api.update_criterion, criterion_id=question["id"], body={"section": "NEED"})
+        self.assertEqual(status, 400)  # the database refused it, in the write's own batch
+        self.assertEqual(self.get("SELECT section FROM rubric_criterion WHERE id = ?", question["id"]), ["FIT"])
+
+    def test_a_need_question_with_no_service_is_in_no_score_and_is_logged(self):
+        self.put("INSERT INTO rubric_criterion (id, section, prompt) VALUES ('stray', 'NEED', 'Made with no service')")
+        core.logger.disabled = False
+        with self.assertLogs("carmen", level="ERROR") as logged:
+            criteria, services, _ = asyncio.run(scores.load_rubric(self.database))
+        self.assertIn("stray", logged.output[0])
+        self.assertNotIn("stray", [row["id"] for row in scoring.in_use(criteria, services)])
+        self.assertEqual(scoring.score(criteria, {"stray": "NO"}, services, {})["services"], {})
+
+
 class CompanyList(Harness):
     """specs/106-company-list-filters/spec.md: several values, counts, sorts, and the quick reason."""
 
