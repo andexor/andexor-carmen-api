@@ -152,9 +152,9 @@ class RunHandlerTest(unittest.TestCase):
 
         link = sqlite3.connect(":memory:")
         link.executescript(
-            "CREATE TABLE ai_run (id TEXT, input_run_id TEXT, status TEXT, error TEXT, finished_at TEXT);"
+            "CREATE TABLE ai_run (id TEXT, input_run_id TEXT, status TEXT, error TEXT, finished_at TEXT, input_tokens INT, output_tokens INT, search_count INT);"
             "CREATE TABLE activity (id TEXT, company_id TEXT, kind TEXT, body TEXT, created_by TEXT);"
-            "INSERT INTO ai_run VALUES ('done', NULL, 'SUCCEEDED', NULL, NULL), ('waits1', 'done', 'QUEUED', NULL, NULL),"
+            "INSERT INTO ai_run (id, input_run_id, status, error, finished_at) VALUES ('done', NULL, 'SUCCEEDED', NULL, NULL), ('waits1', 'done', 'QUEUED', NULL, NULL),"
             " ('open', NULL, 'RUNNING', NULL, NULL), ('waits2', 'open', 'QUEUED', NULL, NULL);"
         )
 

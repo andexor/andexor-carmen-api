@@ -424,6 +424,16 @@ class ClaudeAdapter(unittest.TestCase):
         kept, dropped = ai.clean_answers(result["answers"], CRITERIA)
         self.assertEqual((len(kept), dropped), (1, 0))
 
+    def test_a_failure_after_a_reply_keeps_what_was_paid(self):
+        paid = {"input_tokens": 10, "output_tokens": 4}
+        cut = FakeClaude((200, {**searched("Dossier.", searches=2), "usage": {**paid, "server_tool_use": {"web_search_requests": 2}}}), (200, {**reply("{", stop="max_tokens"), "usage": paid}))
+        with self.assertRaisesRegex(ai.RunError, "cut off") as caught:
+            asyncio.run(ai.Claude(cut).run_research(None, "m", COMPANY, "s", KEYS, 5))
+        self.assertEqual(caught.exception.usage, {"input_tokens": 20, "output_tokens": 8, "search_count": 2})
+        with self.assertRaises(ai.BadOutput) as unread:
+            asyncio.run(ai.Claude(FakeClaude((200, {**reply("nope"), "usage": paid}))).score(None, {"model_id": "m"}, CRITERIA[:1], "x"))
+        self.assertEqual(unread.exception.usage, {**paid, "search_count": 0})
+
     def test_unreadable_scoring_output_is_bad_output_so_the_run_retries(self):
         with self.assertRaises(ai.BadOutput):
             asyncio.run(ai.Claude(FakeClaude((200, reply("nope")))).score(None, {"model_id": "m"}, CRITERIA[:1], "x"))
@@ -634,6 +644,11 @@ class WorkersAIAdapter(unittest.TestCase):
             with self.assertRaisesRegex(ai.RunError, message):
                 asyncio.run(ai.WorkersAI(FakeModel(canned, canned), FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
 
+    def test_a_failed_run_of_workers_ai_keeps_its_tokens(self):
+        with self.assertRaisesRegex(ai.RunError, "twice") as caught:
+            asyncio.run(ai.WorkersAI(FakeModel(chat("Dossier"), chat("no"), chat("no")), FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
+        self.assertEqual(caught.exception.usage, {"input_tokens": 300, "output_tokens": 90})
+
     def test_a_cut_off_answer_is_asked_for_once_more_with_twice_the_room_and_both_are_counted(self):
         model = FakeModel(chat("Dos", finish="length"), chat("Dossier"), chat('{"facts": []}'))
         with self.assertLogs("carmen", level="INFO"):
@@ -822,6 +837,17 @@ class NeverAResult(unittest.TestCase):
 
         with self.assertLogs("carmen", level="INFO"), self.assertRaisesRegex(ai.RunError, "no judgment"):
             asyncio.run(ai.TypeSafe(post).score(None, {"model_id": "jev"}, [self.RATING], "COMPANY"))
+
+    def test_a_reply_that_cannot_be_used_keeps_its_tokens(self):
+        cases: tuple[tuple[Row | None, type[ai.Spent]], ...] = (({"r": {"probs": {}}}, ai.RunError), (None, ai.BadOutput))
+        for answers, kind in cases:
+            async def post(env: object, body: Row) -> tuple[int, Row]:
+                return 200, {"answers": answers, "usage": {"input_tokens": 7, "output_tokens": 1}}
+
+            with self.assertLogs("carmen", level="INFO"), self.assertRaises(kind) as caught:
+                ai.logger.info("asked")
+                asyncio.run(ai.TypeSafe(post).score(None, {"model_id": "jev"}, [self.RATING], "COMPANY"))
+            self.assertEqual(caught.exception.usage, {"input_tokens": 7, "output_tokens": 1})
 
     def test_deeply_nested_json_is_bad_output(self):
         with self.assertRaises(ai.BadOutput):

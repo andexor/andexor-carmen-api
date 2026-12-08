@@ -27,3 +27,4 @@ Author: Ed Jenkins
 - **FR-011** (#269): A test sends a write with a foreign `Origin` through the whole application and gets 403, and the same write with no `Origin` is carried out.
 - **FR-012** (#270): `PATCH /api/v1/settings` (`MANAGE`) answers 400 for `rescore.requested` and `rescore.failures`, which Carmen alone writes. Turning `rescore.auto` to `ON` still puts the count back to 0.
 - **FR-013** (#271): Dependabot proposes a release of a GitHub Action only after a week, like a package, and a secret of the pipeline is given to the steps that use it, never to a whole job.
+- **FR-014** (#272): A run that fails after a provider replied keeps `input_tokens`, `output_tokens`, and `search_count` of the replies that came, and a run that succeeds after an unreadable asking counts both. A run stopped at its time limit still keeps none (`specs/072-add-ai-models/spec.md`).

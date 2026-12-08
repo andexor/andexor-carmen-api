@@ -1420,6 +1420,13 @@ class Patterns(Harness):
         self.put("UPDATE ai_run SET finished_at = ? WHERE id = 'r1'", made)
         self.assertEqual(stuck(), ["s1"])
 
+    def test_a_failed_run_stores_the_tokens_it_paid_for(self):
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'RESEARCH', id, 'QUEUED' FROM ai_model WHERE provider = 'STUB'")
+        error = api.ai.RunError("cut off", {"input_tokens": 20, "output_tokens": 8, "search_count": 2})
+        with unittest.mock.patch.object(api.ai.ADAPTERS["STUB"], "research", side_effect=error), unittest.mock.patch.object(runs.logger, "disabled", True):
+            self.assertTrue(asyncio.run(runs.process_run(self.env(), "r1")))
+        self.assertEqual(self.get("SELECT status || ' ' || input_tokens || ' ' || output_tokens || ' ' || search_count FROM ai_run WHERE id = 'r1'"), ["FAILED 20 8 2"])
+
     def test_a_second_message_leaves_a_working_run_alone(self):
         model = self.get("SELECT id FROM ai_model WHERE provider = 'STUB'")[0]
         self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) VALUES ('r1', 'c1', 'RESEARCH', ?, 'RUNNING')", model)
