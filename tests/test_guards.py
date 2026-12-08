@@ -23,6 +23,7 @@ import app as api  # noqa: E402
 import check_locks  # noqa: E402
 import core  # noqa: E402
 import gen_models  # noqa: E402
+import migrate  # noqa: E402
 from fastapi import Request  # noqa: E402
 from fastapi.routing import APIRoute  # noqa: E402
 
@@ -101,6 +102,12 @@ class Guards(unittest.TestCase):
             # Ten spaces is the env of one step: a secret further out is seen by every action of the job.
             wide = [line.strip() for line in path.read_text().splitlines() if "secrets." in line and not line.startswith(" " * 10)]
             self.assertEqual(wide, [], path.name)
+
+    def test_the_migrated_database_is_the_one_the_worker_is_bound_to(self):
+        config = json.loads((ROOT / "wrangler.jsonc").read_text())
+        self.assertEqual(migrate.configured("prod"), config["d1_databases"][0]["database_id"])
+        self.assertEqual(migrate.configured("prev"), config["env"]["preview"]["d1_databases"][0]["database_id"])
+        self.assertNotIn("andexor-carmen-api-", (ROOT / "tools/migrate.py").read_text())  # no name kept beside the configuration
 
     def test_a_deploy_by_hand_tests_the_preview_first(self):
         lines = (ROOT / "deploy-prod.sh").read_text().splitlines()

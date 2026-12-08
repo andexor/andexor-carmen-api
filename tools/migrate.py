@@ -16,7 +16,19 @@ from typing import Any
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DB = ROOT / "db" / "carmen"
 Migration = tuple[int, str, pathlib.Path]
-NAMES = {"prev": "andexor-carmen-api-prev", "prod": "andexor-carmen-api-prod"}
+WRANGLER = ROOT / "wrangler.jsonc"
+ENVIRONMENTS = ("prev", "prod")
+
+
+def configured(environment: str) -> str:
+    """The id of the database that the Worker of an environment is bound to. It is the one that is migrated:
+    a database named only here could be another one than the Worker reads."""
+    try:
+        config = json.loads(WRANGLER.read_text())
+        section = config if environment == "prod" else config["env"]["preview"]
+        return str(next(d["database_id"] for d in section["d1_databases"] if d["binding"] == "DB"))
+    except (OSError, ValueError, KeyError, TypeError, StopIteration) as e:
+        raise SystemExit(f"{WRANGLER.name} gives no database for {environment}: {type(e).__name__}: {e}") from e
 
 
 def migrations() -> list[Migration]:
@@ -91,14 +103,16 @@ def run(db_id: str, sql: str) -> list[dict[str, Any]]:
 
 def main() -> None:
     args = [a for a in sys.argv[1:] if a != "--dry-run"]
-    if len(args) != 1 or args[0] not in NAMES:
+    if len(args) != 1 or args[0] not in ENVIRONMENTS:
         raise SystemExit(__doc__)
-    found = {d["name"]: d for d in cf("d1", "list")}
-    database = found.get(NAMES[args[0]]) or sys.exit(f"no database named {NAMES[args[0]]}")
+    wanted = configured(args[0])
+    found = {d["uuid"]: d for d in cf("d1", "list")}
+    database = found.get(wanted) or sys.exit(f"no database with the id {wanted}, which {WRANGLER.name} names for {args[0]}")
+    name = str(database["name"])
     # All data is stored in the United States (constitution, principle XII). A database made anywhere
     # else gets no schema, so the pipeline stops before any data reaches it.
     if database.get("jurisdiction") != JURISDICTION:
-        sys.exit(f"{NAMES[args[0]]} is not in the jurisdiction {JURISDICTION} (it is in {database.get('jurisdiction') or 'none'}); create it again there")
+        sys.exit(f"{name} is not in the jurisdiction {JURISDICTION} (it is in {database.get('jurisdiction') or 'none'}); create it again there")
     db_id = database["uuid"]
     has = run(db_id, "SELECT name FROM sqlite_master WHERE name='schema_migration'")
     rows = run(db_id, "SELECT * FROM schema_migration") if has else []  # every column: an older database has no checksum
@@ -107,12 +121,12 @@ def main() -> None:
     different = changed(rows, migrations())
     if different:
         # A migration is final once a database holds it: what was applied is not applied again.
-        sys.exit(f"{NAMES[args[0]]} was given another form of {', '.join(different)}; put the file back and make one more migration")
+        sys.exit(f"{name} was given another form of {', '.join(different)}; put the file back and make one more migration")
     if not todo:
-        print(f"{NAMES[args[0]]}: up to date (versions {sorted(applied)})")
+        print(f"{name}: up to date (versions {sorted(applied)})")
         return
     for version, name, path in todo:
-        print(f"{NAMES[args[0]]}: {'would apply' if '--dry-run' in sys.argv else 'applying'} {name}")
+        print(f"{name}: {'would apply' if '--dry-run' in sys.argv else 'applying'} {name}")
         if '--dry-run' not in sys.argv:
             run(db_id, path.read_text() + record(version, name, path))
 
