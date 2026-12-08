@@ -94,6 +94,14 @@ class Guards(unittest.TestCase):
         names = re.findall(r"^\s*(?:export\s+)?(CLOUDFLARE_\w+)=", (ROOT / ".env.example").read_text(), re.MULTILINE)
         self.assertEqual(names, [])  # wrangler would read them from .env
 
+    def test_the_pipeline_waits_for_new_releases_and_gives_a_secret_to_a_step_alone(self):
+        updates = (ROOT / ".github/dependabot.yml").read_text().split("- package-ecosystem:")[1:]
+        self.assertEqual([block.split()[0] for block in updates if "cooldown:\n      default-days: 7" not in block], [])
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            # Ten spaces is the env of one step: a secret further out is seen by every action of the job.
+            wide = [line.strip() for line in path.read_text().splitlines() if "secrets." in line and not line.startswith(" " * 10)]
+            self.assertEqual(wide, [], path.name)
+
     def test_a_deploy_by_hand_tests_the_preview_first(self):
         lines = (ROOT / "deploy-prod.sh").read_text().splitlines()
         self.assertLess(lines.index("./deploy-prev.sh"), lines.index("python3 tools/migrate.py prod"))

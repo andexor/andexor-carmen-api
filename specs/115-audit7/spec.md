@@ -26,3 +26,4 @@ Author: Ed Jenkins
 - **FR-010** (#268): `schema_migration` holds the sha256 of each migration applied from `0065` on, and `tools/migrate.py` stops, applying nothing, when an applied migration differs from its file. Rows from before have none and are not compared.
 - **FR-011** (#269): A test sends a write with a foreign `Origin` through the whole application and gets 403, and the same write with no `Origin` is carried out.
 - **FR-012** (#270): `PATCH /api/v1/settings` (`MANAGE`) answers 400 for `rescore.requested` and `rescore.failures`, which Carmen alone writes. Turning `rescore.auto` to `ON` still puts the count back to 0.
+- **FR-013** (#271): Dependabot proposes a release of a GitHub Action only after a week, like a package, and a secret of the pipeline is given to the steps that use it, never to a whole job.
