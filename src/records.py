@@ -8,6 +8,7 @@ and specs/003-activities-and-tasks/spec.md.
 """
 
 import calendar
+import json
 import re
 from datetime import UTC, date, datetime
 from collections.abc import Callable
@@ -256,6 +257,15 @@ MOST_NOTICE_DAYS = 3650
 RANGES: dict[str, tuple[int, int]] = {"term_months": (1, 1200), "renewal_notice_days": (0, MOST_NOTICE_DAYS)}
 
 
+def encoded(value: object, what: str) -> int:
+    """The length in bytes of a text, or of everything in a JSON value. Raises BadBody for text that cannot be
+    encoded (half of a surrogate pair, which JSON can spell): it could be stored but never answered."""
+    try:
+        return len((value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)).encode())
+    except (UnicodeError, ValueError, RecursionError) as e:
+        raise BadBody(f"{what} holds a character that is no text") from e
+
+
 def clean(body: Values, fields: dict[str, type]) -> Values:
     """The writable keys of a request body. Unknown keys are dropped, a blank string becomes None, and
     a date is put in ISO 8601 form. Raises BadBody for a wrong type or a date that is not understood."""
@@ -267,8 +277,8 @@ def clean(body: Values, fields: dict[str, type]) -> Values:
         if isinstance(value, str) and kind is str:
             value = value.strip() or None
             if value:
-                if len(value) > MOST_TEXT:
-                    raise BadBody(f"{key} is longer than {MOST_TEXT} characters")
+                if encoded(value, key) > MOST_TEXT:
+                    raise BadBody(f"{key} is longer than {MOST_TEXT} bytes")
                 value = iso(key, value)
         elif kind is float and type(value) is int and abs(value) < 10**15:  # 2 is a number of dollars too
             value = float(value)

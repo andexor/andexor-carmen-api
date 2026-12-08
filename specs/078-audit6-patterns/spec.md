@@ -31,7 +31,7 @@ Author: Ed Jenkins
 
 ### Input and replies are bounded
 
-- **FR-008**: Text in a body is at most 100,000 characters. A year is from 1000 to 2999.
+- **FR-008**: Text in a body is at most 100,000 bytes (`specs/115-audit7/spec.md`). A year is from 1000 to 2999.
 - **FR-009**: An import row with more values than the file has headers is refused, and its company and contact values meet the bounds of every other door.
 - **FR-010**: A provider's reply is a result only when its stop reason is known to mean a complete answer (`end_turn`, `stop_sequence`, `pause_turn`; `stop` for Workers AI). A Jev reply with no readable judgment fails the run, and a pick with an unreadable chance is not made. A fact's source is a web address or empty.
 - **FR-011**: Company text in a research prompt is one line a value.

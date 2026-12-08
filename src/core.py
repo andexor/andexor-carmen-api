@@ -10,6 +10,7 @@ import functools
 import inspect
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -26,7 +27,7 @@ from starlette.exceptions import HTTPException
 
 import access
 import models
-from records import CHECKER_FACTS, BadBody, LINKS, SHARED_HOSTS, Values, describe_change
+from records import CHECKER_FACTS, BadBody, LINKS, SHARED_HOSTS, Values, describe_change, encoded
 from roles import ADMIN, DELETE, MACHINE_CALLER, PUBLIC, READ, action, allowed
 from scoring import Row
 
@@ -88,6 +89,24 @@ async def authorize(request: Request) -> None:
     identity: Identity | None = getattr(request.state, "identity", None)
     if needed is None or identity is None or not allowed(identity.get("role"), needed):
         raise HTTPException(403)
+    await refuse_broken_text(request)
+
+
+# Where a body spells half of a surrogate pair, as a JSON escape or as raw bytes. A whole pair matches too and passes.
+SURROGATE = re.compile(rb"\\u[dD][89a-fA-F]|\xed[\xa0-\xbf]")
+
+
+async def refuse_broken_text(request: Request) -> None:
+    """Refuse a JSON body with text that cannot be encoded, whichever field holds it (specs/115-audit7/spec.md)."""
+    if not getattr(request.scope.get("endpoint"), "body_model", None):
+        return  # no JSON body: an uploaded file is bytes and is not read as text
+    try:
+        body = await request.body()
+        if SURROGATE.search(body):
+            encoded(json.loads(body), "the body")
+    except (BadBody, ValueError, RecursionError) as e:
+        log_error(request, "read_body_text", e)
+        raise HTTPException(400) from e
 
 
 # ---- The contract --------------------------------------------------------------------------------

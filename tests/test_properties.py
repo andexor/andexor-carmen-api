@@ -77,6 +77,16 @@ def criteria() -> st.SearchStrategy[dict[str, Any]]:
 
 class Records(unittest.TestCase):
     @CARMEN
+    @given(st.text(st.characters(codec=None), max_size=20))
+    @example("x\ud800")  # half of a surrogate pair: JSON can spell it, and no answer can hold it
+    def test_clean_keeps_only_text_that_can_be_encoded(self, text: str) -> None:
+        try:
+            kept = records.clean({"name": text}, {"name": str})["name"]
+        except records.BadBody:
+            return
+        if kept:
+            kept.encode()
+
     @given(st.sampled_from(FIELDS), st.data())
     def test_a_body_is_cleaned_or_refused_and_never_breaks(self, fields: dict[str, type], data: st.DataObject) -> None:
         body = data.draw(st.dictionaries(st.sampled_from(sorted(fields)), st.one_of(anything, moments), max_size=5))
