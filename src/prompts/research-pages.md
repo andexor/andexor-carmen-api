@@ -4,6 +4,7 @@ You cannot search the web. Below are pages fetched from the company's own websit
 
 - what the company does and who its customers are
 - how large it is and where it is
+- how far its customers reach: one city or metro area, a region, one country, or several countries. Look at what it says about whom and where it serves, service-area pages, the number and spread of its locations, shipping, languages, a store locator, and listings. State plainly which of these it is when the evidence shows it, and say so when nothing shows it
 - who runs it, and who would decide on buying services
 - what its website is like
 - anything that shows whether it needs help with: {{services}}

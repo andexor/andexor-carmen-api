@@ -13,6 +13,7 @@ import pathlib
 import sqlite3
 import sys
 import unittest
+import uuid
 from datetime import date
 import unittest.mock
 from collections.abc import Callable
@@ -26,13 +27,16 @@ import app as api  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
 import logos  # noqa: E402
+import notes  # noqa: E402
 import outbox  # noqa: E402
 import preferences  # noqa: E402
 import proposals  # noqa: E402
+import questions  # noqa: E402
 import reports  # noqa: E402
 import runs  # noqa: E402
 import scheduler  # noqa: E402
 import scores  # noqa: E402
+import scoring  # noqa: E402
 import uptime  # noqa: E402
 import gen_models  # noqa: E402
 import models  # noqa: E402
@@ -289,7 +293,7 @@ class Handlers(Harness):
         self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('p1', 'c1', 'Zoe Ray', 'zoe@one.example'), ('p2', 'c1', 'Abe Ray', NULL), ('p3', 'c1', 'Other', NULL)")
 
         def found(q: str | None) -> dict[str, list[str]]:
-            status, answer = self.call(api.list_companies, archived=False, q=q, stage="LEAD", sort="name", limit=50, cursor=0)
+            status, answer = self.call(api.list_companies, archived=False, q=q, stage=["LEAD"], sort="name", limit=50, cursor=0)
             self.assertEqual(status, 200)
             return {row["id"]: [one["id"] for one in row["matched_contacts"]] for row in answer["items"]}
 
@@ -302,7 +306,7 @@ class Handlers(Harness):
         self.put("INSERT INTO contact (id, company_id, name, phone) VALUES ('p1', 'c2', 'Zoe', '+1 555.301.9900'), ('p2', 'c2', 'Abe', NULL)")
 
         def found(q: str) -> dict[str, list[str]]:
-            status, answer = self.call(api.list_companies, archived=False, q=q, stage="LEAD", sort="name", limit=50, cursor=0)
+            status, answer = self.call(api.list_companies, archived=False, q=q, stage=["LEAD"], sort="name", limit=50, cursor=0)
             self.assertEqual(status, 200)
             return {row["id"]: [one["id"] for one in row["matched_contacts"]] for row in answer["items"]}
 
@@ -333,7 +337,7 @@ class Handlers(Harness):
     def test_a_deal_entered_its_stage_when_it_last_moved_or_was_made(self):
         self.put("INSERT INTO deal (id, company_id, name, created_at) VALUES ('d1', 'c1', 'One', '2020-01-01T00:00:00Z')")
         self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2020-01-01T00:00:00Z")
-        self.put("INSERT INTO activity (id, company_id, deal_id, kind, created_at) VALUES ('a1', 'c1', 'd1', 'STAGE_CHANGE', '2021-01-01T00:00:00Z'), ('a2', 'c1', 'd1', 'NOTE', '2022-01-01T00:00:00Z')")
+        self.put("INSERT INTO activity (id, company_id, deal_id, kind, created_at) VALUES ('a1', 'c1', 'd1', 'STAGE_CHANGE', '2021-01-01T00:00:00Z'), ('a2', 'c1', 'd1', 'CALL', '2022-01-01T00:00:00Z')")
         self.assertEqual(self.call(api.get_deal, deal_id="d1")[1]["stage_entered_at"], "2021-01-01T00:00:00Z")
         status, moved = self.call(api.update_deal, deal_id="d1", body={"stage": "MEETING"})
         self.assertEqual(status, 200)
@@ -344,7 +348,7 @@ class Handlers(Harness):
         self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-web', 60), ('c2', 'x-web', 59)")
 
         def found(service: str) -> list[str]:
-            status, answer = self.call(api.list_companies, archived=False, need_service_id=service, sort="name", limit=50, cursor=0)
+            status, answer = self.call(api.list_companies, archived=False, need_service_id=[service], sort="name", limit=50, cursor=0)
             self.assertEqual(status, 200)
             return [row["id"] for row in answer["items"]]
 
@@ -355,7 +359,7 @@ class Handlers(Harness):
 
     def test_the_company_list_names_the_next_task_and_the_last_activity(self):
         self.put("INSERT INTO task (id, company_id, title, due_date, status, completed_at) VALUES ('t1', 'c1', 'Later', '2030-02-01', 'OPEN', NULL), ('t2', 'c1', 'Sooner', '2030-01-01', 'OPEN', NULL), ('t3', 'c1', 'Done', '2020-01-01', 'DONE', '2020-01-02T00:00:00Z')")
-        self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c1', 'NOTE', '2020-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2021-01-01T00:00:00Z'), ('a3', 'c1', 'SYSTEM', '2022-01-01T00:00:00Z'), ('a4', 'c1', 'MEETING', '2999-01-01T00:00:00Z')")
+        self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c1', 'CALL', '2020-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2021-01-01T00:00:00Z'), ('a3', 'c1', 'SYSTEM', '2022-01-01T00:00:00Z'), ('a4', 'c1', 'MEETING', '2999-01-01T00:00:00Z')")
         status, answer = self.call(api.list_companies, archived=False, sort="name", limit=50, cursor=0)
         self.assertEqual(status, 200)
         found = {row["id"]: (row["next_task"], row["last_activity_at"]) for row in answer["items"]}
@@ -658,7 +662,7 @@ class Handlers(Harness):
     def test_every_other_delete_is_written_with_the_guard_that_holds_all_it_read(self):
         # The smoke test calls no delete, so each one runs here on the real schema.
         self.put("INSERT INTO contact (id, company_id, name) VALUES ('p1', 'c1', 'Ann')")
-        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'NOTE', 'Seen')")
+        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'CALL', 'Seen')")
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'founded', '1999', 'MANUAL')")
         self.put("INSERT INTO document (id, company_id, r2_key, file_name, content_type, size_bytes, sha256, uploaded_by) VALUES ('o1', 'c1', 'c1/o1', 'a.pdf', 'application/pdf', 1, 'x', 'u1')")
 
@@ -675,7 +679,7 @@ class Handlers(Harness):
     def test_an_undo_answers_what_it_deleted_not_what_it_read(self):
         self.put("INSERT INTO import_batch (id, source, file_name, created_by) VALUES ('i1', 'CSV', 'leads.csv', 'u1')")
         self.put("INSERT INTO company (id, name, stage, import_batch_id) VALUES ('k1', 'One', 'LEAD', 'i1')")
-        self.later("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'k1', 'NOTE', 'Called')")
+        self.later("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'k1', 'CALL', 'Called')")
 
         async def done(store: Any, key: str) -> dict[str, Any]:
             return {"status": "DONE"}
@@ -1018,7 +1022,7 @@ class Handlers(Harness):
         message("alert", "RENEWAL_ALERT", "FAILED", 30)
         message("digest-failed", "DAILY_DIGEST", "FAILED", 24)
         named = lambda: [row[1] for row in self.database.link.execute(scheduler.UNSENT)]  # noqa: E731
-        self.assertEqual(named(), ["alert", "digest-failed"])
+        self.assertEqual(named(), ["digest-failed", "alert"])  # the newest first
         message("digest-sent", "DAILY_DIGEST", "SENT", 2)
         self.assertEqual(named(), [])
 
@@ -1424,7 +1428,7 @@ class Patterns(Harness):
 
     def test_every_delete_holds_every_field_of_its_record(self):
         self.put("INSERT INTO contact (id, company_id, name) VALUES ('p1', 'c1', 'Ann')")
-        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'NOTE', 'Seen')")
+        self.put("INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'CALL', 'Seen')")
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'founded', '1999', 'MANUAL')")
         self.put("INSERT INTO deal (id, company_id, name, stage, owner_id) VALUES ('d1', 'c1', 'Renewal', 'QUALIFYING', 'u1')")
         self.put("INSERT INTO task (id, company_id, title, owner_id) VALUES ('t1', 'c1', 'Call', 'u1')")
@@ -1624,6 +1628,389 @@ class Logos(Harness):
         down = unittest.mock.AsyncMock(return_value="https://acme.example: no answer in 10 seconds")
         self.assertIsNone(asyncio.run(pages.find_icon("acme.example", 9, down, icon)))
         self.assertIsNone(asyncio.run(pages.find_icon("localhost", 9, page, icon)))
+
+
+class GeographicScale(Harness):
+    """specs/104-geographic-scale/spec.md: research sets the scale, and never one a person changed."""
+
+    def scale(self) -> tuple[Any, ...]:
+        return tuple(self.database.link.execute("SELECT geographic_scale, geographic_scale_by_person, updated_at = created_at FROM company WHERE id = 'c1'").fetchone())
+
+    def fact(self, value: str, observed: str, source: str = "AI") -> None:
+        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES (?, 'c1', 'geographic_scale', ?, ?, ?)", f"f{observed}{source}".lower(), value, source, observed)
+
+    def test_research_sets_the_scale_and_says_so_once(self):
+        self.assertEqual(self.scale(), ("UNKNOWN", 0, 1))
+        self.fact("regional", "2026-12-01T00:00:00Z")
+        self.assertEqual((self.scale(), self.entries()), (("REGIONAL", 0, 1), ["The geographic scale of this company has changed from UNKNOWN to REGIONAL, found by research."]))
+        # What is no scale changes nothing, and neither does research that is older than what is stored.
+        self.fact("GLOBAL", "2026-12-03T00:00:00Z")
+        self.fact("UNKNOWN", "2026-12-04T00:00:00Z")
+        self.fact("LOCAL", "2026-11-01T00:00:00Z")
+        self.assertEqual((self.scale()[0], len(self.entries())), ("REGIONAL", 1))
+        self.fact("NATIONAL", "2026-12-05T00:00:00Z")
+        self.assertEqual((self.scale()[0], self.entries()[-1]), ("NATIONAL", "The geographic scale of this company has changed from REGIONAL to NATIONAL, found by research."))
+        self.assertRegex(self.get("SELECT id FROM activity")[0], r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$")
+
+    def test_research_never_replaces_a_scale_a_person_changed(self):
+        self.fact("LOCAL", "2026-12-01T00:00:00Z")
+        status, row = self.call(api.update_company, company_id="c1", body={"geographic_scale": "NATIONAL"})
+        self.assertEqual((status, row["geographic_scale"], row["geographic_scale_by_person"]), (200, "NATIONAL", 1))
+        self.fact("INTERNATIONAL", "2026-12-09T00:00:00Z")
+        self.assertEqual(self.scale()[:2], ("NATIONAL", 1))
+        self.assertNotIn("by_person", " ".join(self.entries()))  # the mark is no part of the entry a person reads
+        # Also back to UNKNOWN: it is still what a person said.
+        self.call(api.update_company, company_id="c1", body={"geographic_scale": "UNKNOWN"})
+        self.fact("LOCAL", "2026-12-10T00:00:00Z")
+        self.assertEqual(self.scale()[:2], ("UNKNOWN", 1))
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"geographic_scale": "GLOBAL"})[0], 400)
+
+    def test_a_person_who_names_the_scale_the_company_has_keeps_it(self):
+        # "Do not guess": UNKNOWN on a company that is UNKNOWN changes no value, and is the person's from then on.
+        status, row = self.call(api.update_company, company_id="c1", body={"geographic_scale": "UNKNOWN"})
+        self.assertEqual((status, row["geographic_scale"], row["geographic_scale_by_person"]), (200, "UNKNOWN", 1))
+        self.assertEqual(self.entries(), ["The geographic scale of the company Acme was confirmed as UNKNOWN. Research no longer changes it."])
+        self.fact("LOCAL", "2026-12-10T00:00:00Z")
+        self.assertEqual(self.scale()[:2], ("UNKNOWN", 1))
+        self.call(api.update_company, company_id="c1", body={"geographic_scale": "UNKNOWN"})
+        self.assertEqual(len(self.entries()), 1)  # said once
+
+    def test_a_confirmation_is_of_the_scale_that_is_there_when_it_is_written(self):
+        # Research changes the scale between the person's read and write: the edit is read again, and is then a change.
+        self.later("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES ('fx', 'c1', 'geographic_scale', 'LOCAL', 'AI', '2026-12-01T00:00:00Z')")
+        status, row = self.call(api.update_company, company_id="c1", body={"geographic_scale": "UNKNOWN"})
+        self.assertEqual((status, row["geographic_scale"], row["geographic_scale_by_person"]), (200, "UNKNOWN", 1))
+        self.assertIn("has changed from LOCAL to UNKNOWN", " ".join(self.entries()))
+        self.assertNotIn("confirmed", " ".join(self.entries()))
+
+    def test_a_scale_given_with_a_new_company_is_a_persons(self):
+        row = self.call(api.create_company, body={"name": "Gamma", "geographic_scale": "REGIONAL"})[1]
+        self.assertEqual((row["geographic_scale"], row["geographic_scale_by_person"]), ("REGIONAL", 1))
+        row = self.call(api.create_company, body={"name": "Delta"})[1]
+        self.assertEqual((row["geographic_scale"], row["geographic_scale_by_person"]), ("UNKNOWN", 0))
+
+    def test_a_persons_fact_does_not_move_the_scale_and_an_import_writes_no_entry(self):
+        self.fact("NATIONAL", "2026-12-01T00:00:00Z", "MANUAL")
+        self.assertEqual(self.scale()[0], "UNKNOWN")
+        self.fact("LOCAL", "2026-12-02T00:00:00Z", "CSV")
+        self.assertEqual((self.scale(), self.entries()), (("LOCAL", 0, 1), []))
+
+
+class Notes(Harness):
+    """specs/105-company-notes/spec.md."""
+
+    def add(self, text: str = "Call after the trade show") -> dict[str, Any]:
+        status, note = self.call(notes.create_note, company_id="c1", body={"body": text})
+        self.assertEqual(status, 201)
+        return note
+
+    def test_a_note_is_added_apart_from_the_timeline(self):
+        note = self.add()
+        self.assertEqual((note["body"], note["version"], note["created_by"], note["company_id"]), ("Call after the trade show", 1, "u1", "c1"))
+        self.assertEqual(self.entries(), [])
+        self.add("A second one")
+        listed = self.call(notes.list_notes, company_id="c1", limit=50, cursor=0)[1]
+        self.assertEqual((listed["total"], len(listed["items"])), (2, 2))
+        for body, status in (({"body": "x" * 4001}, 400), ({"body": "  "}, 400), ({}, 400)):
+            self.assertEqual(self.call(notes.create_note, company_id="c1", body=body)[0], status, body)
+        self.assertEqual(self.call(notes.create_note, company_id="nobody", body={"body": "x"})[0], 404)
+        self.assertEqual(self.call(notes.list_notes, company_id="nobody", limit=50, cursor=0)[0], 404)
+        self.assertEqual(self.get("SELECT COUNT(*) FROM company_note"), [2])
+
+    def test_an_edit_names_the_version_it_read_and_keeps_the_old_text_in_the_timeline(self):
+        note = self.add()
+        status, edited = self.call(notes.update_note, "u2", note_id=note["id"], body={"body": "Call in March", "version": 1})
+        self.assertEqual((status, edited["body"], edited["version"], edited["created_by"]), (200, "Call in March", 2, "u1"))
+        self.assertIn("Call after the trade show", self.entries()[0])
+        # The same version again is stale; no version is refused; the same text changes nothing.
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Other", "version": 1})[0], 409)
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Other"})[0], 400)
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Call in March", "version": 2})[1]["version"], 2)
+        self.assertEqual(self.call(notes.update_note, note_id="nothing", body={"body": "Other", "version": 1})[0], 404)
+        self.assertEqual((self.get("SELECT body FROM company_note"), len(self.entries())), (["Call in March"], 1))
+
+    def test_an_edit_that_another_edit_overtook_is_refused_and_writes_nothing(self):
+        note = self.add()
+        self.later(f"UPDATE company_note SET body = 'Theirs', version = 2 WHERE id = '{note['id']}'")
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Mine", "version": 1})[0], 409)
+        self.assertEqual((self.get("SELECT body FROM company_note"), self.entries()), (["Theirs"], []))
+
+    def test_no_entry_is_written_for_an_edit_of_a_version_that_is_gone_although_the_text_is_back(self):
+        note = self.add("X")
+        # Two edits arrive between the read and the write: to another text and back, so the text is as read.
+        self.later(f"UPDATE company_note SET version = 3 WHERE id = '{note['id']}'")
+        self.assertEqual(self.call(notes.update_note, note_id=note["id"], body={"body": "Mine", "version": 1})[0], 409)
+        self.assertEqual((self.get("SELECT body, version FROM company_note")[0], self.entries()), ("X", []))
+
+    def test_the_timeline_takes_no_note_any_more(self):
+        for body in ({"body": "No kind"}, {"kind": "NOTE", "body": "A note"}):
+            self.assertEqual(self.call(api.create_activity, company_id="c1", body=body)[0], 400, body)
+        status, entry = self.call(api.create_activity, company_id="c1", body={"kind": "CALL", "body": "Called"})
+        self.assertEqual((status, entry["kind"]), (201, "CALL"))
+        self.assertEqual(self.call(api.update_activity, activity_id=entry["id"], body={"kind": "NOTE"})[0], 400)
+        # The database refuses it too, also for an entry that names no kind.
+        for sql in ("INSERT INTO activity (id, company_id, kind) VALUES ('n9', 'c1', 'NOTE')", "INSERT INTO activity (id, company_id) VALUES ('n9', 'c1')"):
+            with self.assertRaises(Exception):
+                self.put(sql)
+
+    def test_a_note_is_work_on_a_company_so_the_undo_of_its_import_keeps_it(self):
+        self.put("INSERT INTO import_batch (id, source, file_name) VALUES ('i1', 'CSV', 'leads.csv')")
+        self.put("INSERT INTO company (id, name, stage, import_batch_id) VALUES ('k1', 'One', 'LEAD', 'i1'), ('k2', 'Two', 'LEAD', 'i1')")
+        self.assertEqual(self.call(notes.create_note, company_id="k2", body={"body": "Met them"})[0], 201)
+        self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["k1"])
+        self.put("DELETE FROM company WHERE id = 'k2'")
+        self.assertEqual(self.get("SELECT COUNT(*) FROM company_note"), [0])  # the notes go with the company
+
+
+class Questions(Harness):
+    """specs/107-questions/spec.md."""
+
+    def report(self, run: str, recommendation: str | None, company: str = "c1", apply: bool = True) -> None:
+        sql = "INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, recommendation) SELECT ?, ?, 'SCORING', id, 'SUCCEEDED', ? FROM ai_model LIMIT 1"
+        self.put(sql, run, company, recommendation)
+        if apply:
+            self.apply(run)
+
+    def apply(self, run: str) -> None:
+        self.assertEqual(self.call(runs.apply_run, run_id=run)[0], 200)
+        # Two applies of a test can fall in one millisecond, which no two applies of one company do: date each one.
+        self.applied = getattr(self, "applied", 0) + 1
+        self.put("UPDATE ai_run SET applied_at = ? WHERE id = ?", f"2026-01-01T00:00:{self.applied:02d}.000Z", run)
+
+    def changes(self) -> list[Any]:
+        return self.database.link.execute("SELECT previous_run_id, ai_run_id, from_recommendation, to_recommendation FROM qna WHERE kind = 'RECOMMENDATION_CHANGE' ORDER BY rowid").fetchall()
+
+    def ask(self, **body: Any) -> dict[str, Any]:
+        status, question = self.call(questions.create_question, company_id="c1", body={"question": "Why now?", **body})
+        self.assertEqual(status, 201)
+        return question
+
+    def answer(self, question: str, text: str, user: str = "u1") -> dict[str, Any]:
+        status, entry = self.call(questions.create_answer, user, question_id=question, body={"body": text})
+        self.assertEqual(status, 201)
+        return entry
+
+    def test_a_report_with_another_recommendation_raises_one_question(self):
+        self.report("ra", "MAYBE")
+        self.report("rb", "MAYBE")
+        self.assertEqual(self.changes(), [])  # the first report, and one that says the same
+        self.report("rc", "REACH_OUT")
+        self.assertEqual(self.changes(), [("rb", "rc", "MAYBE", "REACH_OUT")])
+        self.apply("rc")  # applied again: the same pair
+        self.report("rd", None)  # a run that gave no recommendation asks nothing
+        self.report("never", "SKIP", apply=False)
+        self.assertEqual(len(self.changes()), 1)
+        self.report("re", "SKIP")  # back and forth: one question for each change, against the last report that recommended
+        self.assertEqual(self.changes()[1:], [("rc", "re", "REACH_OUT", "SKIP")])
+
+    def test_two_scores_that_finish_at_once_raise_one_question(self):
+        self.report("ra", "MAYBE")
+        self.report("rb", "REACH_OUT", apply=False)
+        # The other delivery wrote the question of the same pair between this apply's read and its write.
+        self.later("INSERT INTO qna (id, company_id, kind, ai_run_id, previous_run_id, from_recommendation, to_recommendation) VALUES ('q0', 'c1', 'RECOMMENDATION_CHANGE', 'rb', 'ra', 'MAYBE', 'REACH_OUT')")
+        self.assertEqual(self.call(runs.apply_run, run_id="rb")[0], 200)
+        self.assertEqual(self.changes(), [("ra", "rb", "MAYBE", "REACH_OUT")])
+        for _ in range(2):
+            self.put(runs.CHANGE_QUESTION, str(uuid.uuid4()), "rb")
+        self.assertEqual(self.get("SELECT COUNT(*) FROM qna"), [1])
+
+    def test_a_person_asks_any_number_about_a_report_or_the_company(self):
+        self.report("ra", "MAYBE")
+        self.report("open", "SKIP", apply=False)
+        self.put("INSERT INTO company (id, name, stage) VALUES ('c9', 'Other', 'LEAD')")
+        self.report("theirs", "MAYBE", company="c9")
+        about = self.ask(ai_run_id="ra")
+        self.assertEqual((about["kind"], about["question"], about["report"]["id"], about["answers"], about["created_by"]), ("ASKED", "Why now?", "ra", [], "u1"))
+        self.ask(ai_run_id="ra")  # the same words about the same report
+        self.assertEqual(self.ask()["report"], None)
+        refused: tuple[dict[str, Any], ...] = ({"question": "x" * 1001}, {"question": " "}, {}, {"question": "Q", "ai_run_id": "theirs"}, {"question": "Q", "ai_run_id": "open"}, {"question": "Q", "ai_run_id": "none"})
+        for body in refused:
+            self.assertEqual(self.call(questions.create_question, company_id="c1", body=body)[0], 400, body)
+        self.assertEqual(self.call(questions.create_question, company_id="nobody", body={"question": "Q"})[0], 404)
+        self.assertEqual((self.get("SELECT COUNT(*) FROM qna"), self.entries()[1:]), ([3], []))  # no timeline entry for a question
+        # The database refuses a report of another company too.
+        with self.assertRaises(Exception):
+            self.put("INSERT INTO qna (id, company_id, kind, ai_run_id, question) VALUES ('bad', 'c1', 'ASKED', 'theirs', 'Q')")
+
+    def test_two_answers_at_once_are_two_entries_and_the_question_is_no_longer_open(self):
+        first, second = self.ask(), self.ask(question="And then?")
+        self.put("UPDATE qna SET created_at = '2026-12-01T00:00:00Z' WHERE id = ?", first["id"])  # asked earlier: within one second the order is by id
+        opened = self.call(questions.open_questions, limit=50, cursor=0)[1]
+        self.assertEqual((opened["total"], [item["id"] for item in opened["items"]], opened["items"][0]["company_name"]), (2, [second["id"], first["id"]], "Acme"))  # the newest first
+        listed = self.call(api.list_companies, limit=50, cursor=0)[1]["items"]
+        self.assertEqual([item["next_question"]["id"] for item in listed if item["id"] == "c1"], [first["id"]])
+        # Another person's answer arrives between this one's start and its write: both stay.
+        self.later(f"INSERT INTO qna_answer (id, qna_id, body, created_by) VALUES ('a0', '{first['id']}', 'Theirs', 'u2')")
+        mine = self.answer(first["id"], "Mine")
+        self.assertEqual((mine["version"], mine["created_by"]), (1, "u1"))
+        # The list of a company holds the open questions unless all are asked for, the newest first.
+        status, listed = self.call(questions.list_questions, company_id="c1", limit=50, cursor=0)
+        self.assertEqual((status, listed["total"], [item["id"] for item in listed["items"]]), (200, 1, [second["id"]]))
+        listed = self.call(questions.list_questions, company_id="c1", status="ALL", limit=50, cursor=0)[1]
+        self.assertEqual((listed["total"], [item["id"] for item in listed["items"]]), (2, [second["id"], first["id"]]))
+        self.assertEqual(sorted(entry["body"] for entry in listed["items"][1]["answers"]), ["Mine", "Theirs"])
+        self.put("UPDATE qna_answer SET created_at = '2026-12-02T00:00:00Z' WHERE id = 'a0'")
+        listed = self.call(questions.list_questions, company_id="c1", status="ALL", limit=50, cursor=0)[1]
+        self.assertEqual([entry["body"] for entry in listed["items"][1]["answers"]], ["Mine", "Theirs"])  # the newest entry first
+        opened = self.call(questions.open_questions, limit=50, cursor=0)[1]
+        self.assertEqual((opened["total"], opened["items"][0]["id"]), (1, second["id"]))
+        self.put("UPDATE company SET archived_at = '2026-12-01T00:00:00Z' WHERE id = 'c1'")
+        self.assertEqual(self.call(questions.open_questions, limit=50, cursor=0)[1], {"items": [], "total": 0, "next_cursor": None})
+        for body, status in (({"body": "x" * 4001}, 400), ({"body": ""}, 400), ({}, 400)):
+            self.assertEqual(self.call(questions.create_answer, question_id=first["id"], body=body)[0], status, body)
+        self.assertEqual(self.call(questions.create_answer, question_id="nothing", body={"body": "x"})[0], 404)
+        self.assertEqual(self.call(questions.list_questions, company_id="nobody", limit=50, cursor=0)[0], 404)
+
+    def test_the_task_list_holds_the_open_tasks_unless_all_are_asked_for(self):
+        # specs/108-newest-first-open-first/spec.md.
+        self.put("INSERT INTO task (id, company_id, title, status, completed_at) VALUES ('t1', 'c1', 'Call', 'OPEN', NULL), ('t2', 'c1', 'Called', 'DONE', '2026-12-01T00:00:00Z'), ('t3', 'c1', 'Dropped', 'CANCELLED', NULL)")
+        for given, ids in (({}, ["t1"]), ({"status": "ALL"}, ["t1", "t2", "t3"]), ({"status": "DONE"}, ["t2"])):
+            status, listed = self.call(api.list_tasks, company_id="c1", limit=50, cursor=0, **given)
+            self.assertEqual((status, listed["total"], sorted(item["id"] for item in listed["items"])), (200, len(ids), ids), given)
+
+    def test_only_the_author_edits_an_entry_and_names_the_version_read(self):
+        entry = self.answer(self.ask()["id"], "The owner changed")
+        edit: dict[str, Any] = {"answer_id": entry["id"], "body": {"body": "A new owner", "version": 1}}
+        self.assertEqual(self.call(questions.update_answer, "u2", **edit)[0], 403)
+        status, edited = self.call(questions.update_answer, **edit)
+        self.assertEqual((status, edited["body"], edited["version"]), (200, "A new owner", 2))
+        self.assertIn("The owner changed", self.entries()[0])  # the timeline keeps the text that was replaced
+        self.assertEqual(self.call(questions.update_answer, **edit)[0], 409)  # the same version again is stale
+        self.assertEqual(self.call(questions.update_answer, answer_id=entry["id"], body={"body": "Other"})[0], 400)
+        self.assertEqual(self.call(questions.update_answer, answer_id="nothing", body={"body": "Other", "version": 1})[0], 404)
+        # The author's other device saved between this edit's read and its write.
+        self.later(f"UPDATE qna_answer SET body = 'From the phone', version = 3 WHERE id = '{entry['id']}'")
+        self.assertEqual(self.call(questions.update_answer, answer_id=entry["id"], body={"body": "From the desk", "version": 2})[0], 409)
+        self.assertEqual((self.get("SELECT body FROM qna_answer"), len(self.entries())), (["From the phone"], 1))
+
+    def test_a_question_is_work_on_a_company_and_goes_with_it(self):
+        self.put("INSERT INTO import_batch (id, source, file_name) VALUES ('i1', 'CSV', 'leads.csv')")
+        self.put("INSERT INTO company (id, name, stage, import_batch_id) VALUES ('k1', 'One', 'LEAD', 'i1'), ('k2', 'Two', 'LEAD', 'i1')")
+        status, question = self.call(questions.create_question, company_id="k2", body={"question": "Who referred them?"})
+        self.assertEqual(status, 201)
+        self.answer(question["id"], "A customer")
+        self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["k1"])
+        self.report("ra", "MAYBE")
+        self.report("rb", "SKIP")
+        self.ask(ai_run_id="rb")
+        self.put("DELETE FROM company WHERE id IN ('k2', 'c1')")
+        self.assertEqual((self.get("SELECT COUNT(*) FROM qna"), self.get("SELECT COUNT(*) FROM qna_answer")), ([0], [0]))
+
+
+class CompanyList(Harness):
+    """specs/106-company-list-filters/spec.md: several values, counts, sorts, and the quick reason."""
+
+    WEBSITE, METRO, DECIDER = "00000000-0000-4000-8000-000000000203", "00000000-0000-4000-8000-000000000101", "00000000-0000-4000-8000-000000000103"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put("UPDATE company SET city = 'Atlanta', region = 'GA', postal_code = '30301', recommendation = 'REACH_OUT', fit_score = 80, need_score = 70, geographic_scale = 'LOCAL' WHERE id = 'c1'")
+        self.put("UPDATE company SET city = 'Portland', region = 'OR', postal_code = '97201', stage = 'PROSPECT', recommendation = 'SKIP', fit_score = 10, need_score = 50 WHERE id = 'c2'")
+        self.put("INSERT INTO company (id, name, stage, city, region) VALUES ('c3', 'Gamma', 'LEAD', 'Atlanta', 'GA'), ('c4', 'Delta', 'CUSTOMER', 'Macon', NULL)")
+        for company, criterion, value, earned in (("c1", self.WEBSITE, "NO", 0), ("c1", self.DECIDER, "YES", 1), ("c1", self.METRO, "NO", 0), ("c2", self.METRO, "NO", 0), ("c2", self.WEBSITE, "YES", 1)):
+            self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points) VALUES (?, ?, ?, ?)", company, criterion, value, earned)
+
+    def names(self, **given: Any) -> list[str]:
+        status, answer = self.call(api.list_companies, limit=50, cursor=0, **given)
+        self.assertEqual(status, 200)
+        return [item["name"] for item in answer["items"]]
+
+    def test_any_value_of_a_filter_matches_and_the_filters_together_narrow(self):
+        self.assertEqual(self.names(stage=["LEAD", "PROSPECT"]), ["Acme", "Beta", "Gamma"])
+        self.assertEqual(self.names(stage=["LEAD", "PROSPECT"], place=["Atlanta, GA"]), ["Acme", "Gamma"])
+        self.assertEqual(self.names(place=["Portland, OR", "Macon"], postal_code=["97201"]), ["Beta"])
+        self.assertEqual(self.names(recommendation=["SKIP", "REACH_OUT"], geographic_scale=["LOCAL"]), ["Acme"])
+        self.assertEqual(self.names(stage=["NOTHING"]), [])
+
+    def test_a_sort_goes_both_ways_and_puts_an_empty_value_last(self):
+        self.assertEqual(self.names(sort="fit"), ["Acme", "Beta", "Delta", "Gamma"])
+        self.assertEqual(self.names(sort="fit", order="asc"), ["Beta", "Acme", "Delta", "Gamma"])
+        self.assertEqual(self.names(sort="recommendation"), ["Acme", "Beta", "Delta", "Gamma"])  # Reach out first
+        self.assertEqual(self.names(sort="recommendation", order="asc")[:2], ["Beta", "Acme"])
+        self.assertEqual(self.names(sort="stage"), ["Acme", "Gamma", "Beta", "Delta"])  # the order of the codes, not of their letters
+        self.assertEqual(self.names(sort="place", order="desc"), ["Beta", "Delta", "Acme", "Gamma"])
+        self.assertEqual(self.names(sort="postal_code"), ["Acme", "Beta", "Delta", "Gamma"])
+        self.put("INSERT INTO task (id, company_id, title, due_date) VALUES ('t1', 'c3', 'Call', '2027-01-05'), ('t2', 'c2', 'Mail', '2027-02-01')")
+        self.put("INSERT INTO activity (id, company_id, kind, occurred_at) VALUES ('a1', 'c4', 'CALL', '2026-01-01T00:00:00Z'), ('a2', 'c1', 'CALL', '2026-06-01T00:00:00Z')")
+        self.assertEqual(self.names(sort="next_task")[:2], ["Gamma", "Beta"])
+        self.assertEqual(self.names(sort="last_activity")[:2], ["Acme", "Delta"])
+        for sort in api.SORTS:  # every sort that exists can be asked for, in both directions
+            self.assertEqual((len(self.names(sort=sort, order="asc")), len(self.names(sort=sort, order="desc"))), (4, 4), sort)
+
+    def test_an_option_is_counted_with_every_other_filter_and_not_its_own(self):
+        def counts(facets: dict[str, Any], name: str) -> dict[str, int]:
+            return {option["value"]: option["count"] for option in facets[name]["items"]}
+
+        facets = self.call(api.company_facets, stage=["LEAD"])[1]
+        # The stage options are counted as if no stage were chosen; every code is there, also with 0.
+        self.assertEqual(counts(facets, "stage"), {"LEAD": 2, "PROSPECT": 1, "CUSTOMER": 1, "FORMER": 0, "DISQUALIFIED": 0})
+        self.assertEqual(counts(facets, "place"), {"Atlanta, GA": 2, "UNKNOWN": 0})  # the other filters apply: only leads
+        self.assertEqual(counts(facets, "recommendation"), {"REACH_OUT": 1, "MAYBE": 0, "SKIP": 0, "UNKNOWN": 1})
+        self.assertEqual((facets["place"]["total"], facets["stage"]["total"]), (2, 5))
+        everything = self.call(api.company_facets)[1]
+        self.assertEqual(counts(everything, "place"), {"Atlanta, GA": 2, "Macon": 1, "Portland, OR": 1, "UNKNOWN": 0})
+        self.assertEqual(counts(everything, "postal_code"), {"30301": 1, "97201": 1, "UNKNOWN": 2})
+        self.assertEqual(counts(everything, "geographic_scale")["LOCAL"], 1)
+        self.assertEqual(sorted(everything), ["geographic_scale", "need_service_id", "place", "postal_code", "recommendation", "source", "stage"])
+        self.assertEqual(counts(self.call(api.company_facets, q="gam")[1], "stage")["LEAD"], 1)  # the search applies too
+
+    def test_many_values_of_every_filter_stay_far_below_what_a_statement_may_bind(self):
+        # D1 takes 100 bound values in a statement; local SQLite takes thousands, so this is counted here.
+        twenty = [f"v{number}" for number in range(api.MAX_VALUES)]
+        chosen = {name: twenty for name in api.COMPANY_FILTERS}
+        _, params = api.company_where(chosen, twenty, "u1", False, "acme")
+        self.assertLessEqual(len(params) + 4 + 1 + 2, 30)  # with the search's columns, the ticked list, and the page
+        every: dict[str, Any] = {name: twenty for name in (*api.COMPANY_FILTERS, "need_service_id")}
+        self.assertEqual(self.call(api.list_companies, limit=50, cursor=0, q="acme", owner_id="u1", **every)[0], 200)
+        self.assertEqual(self.call(api.company_facets, q="acme", owner_id="u1", **every)[0], 200)
+
+    def test_unknown_is_the_companies_with_no_value(self):
+        self.assertEqual(self.names(recommendation=["UNKNOWN"]), ["Delta", "Gamma"])
+        self.assertEqual(self.names(recommendation=["UNKNOWN", "SKIP"]), ["Beta", "Delta", "Gamma"])
+        self.assertEqual(self.names(postal_code=["UNKNOWN"]), ["Delta", "Gamma"])
+        self.put("INSERT INTO company (id, name, stage) VALUES ('c5', 'Nowhere', 'LEAD')")
+        self.assertEqual(self.names(place=["UNKNOWN"]), ["Nowhere"])
+        self.assertEqual(self.names(place=["UNKNOWN", "Macon"]), ["Delta", "Nowhere"])
+        self.assertEqual(self.names(stage=["UNKNOWN"]), [])  # a stage is never missing, so the word is no option there
+        facets = self.call(api.company_facets, place=["UNKNOWN"])[1]
+        last = {name: (facets[name]["items"][-1]["value"], facets[name]["items"][-1]["label"], facets[name]["items"][-1]["count"]) for name in api.UNKNOWN_OPTION}
+        # Its own filter is left out of a count: every company with no place. The others count among those.
+        self.assertEqual(last, {"recommendation": ("UNKNOWN", "Unknown", 1), "place": ("UNKNOWN", "Unknown", 1), "postal_code": ("UNKNOWN", "Unknown", 1)})
+        self.assertEqual((facets["recommendation"]["total"], [option["value"] for option in facets["place"]["items"]].count("UNKNOWN")), (4, 1))
+        self.assertNotIn("UNKNOWN", [option["value"] for option in facets["stage"]["items"]])
+
+    def test_a_ticked_place_that_matches_nothing_is_still_an_option(self):
+        facets = self.call(api.company_facets, stage=["CUSTOMER"], place=["Atlanta, GA", "Nowhere, ZZ"], postal_code=["30301"])[1]
+        places = [(option["value"], option["count"]) for option in facets["place"]["items"]]
+        self.assertEqual((places, facets["place"]["total"]), ([("Atlanta, GA", 0), ("Nowhere, ZZ", 0), ("UNKNOWN", 0)], 3))  # in the order they were ticked, then Unknown
+        self.assertEqual(self.names(stage=["LEAD"], place=["Atlanta, GA", "Nowhere, ZZ"]), ["Acme", "Gamma"])
+
+    def test_a_skip_and_a_reach_out_say_why_in_one_line(self):
+        answer = self.call(api.list_companies, limit=50, cursor=0)[1]
+        reasons = {item["name"]: item["reason"] for item in answer["items"]}
+        self.assertEqual(reasons, {"Acme": "Do they have a website? No. Can I reach a decision maker? Yes.", "Beta": "Is the business in metro Atlanta? No.", "Gamma": None, "Delta": None})
+
+    def test_the_reason_is_the_answer_that_counts_most(self):
+        limits = scoring.DEFAULT_THRESHOLDS
+
+        def answer(section: str, weight: float, earned: float, prompt: str, value: str = "NO", kind: str = "YES_NO", order: int = 1, config: str | None = None) -> dict[str, Any]:
+            return {"id": prompt, "section": section, "weight": weight, "points": earned, "prompt": prompt, "value": value, "answer_type": kind, "sort_order": order, "config_json": config}
+
+        given = [answer("FIT", 3, 0, "Fit A?"), answer("FIT", 2, 1, "Fit B?", "YES"), answer("NEED", 4, 1, "Need A?", "YES"), answer("NEED", 3, 0.2, "Need B?", "1", "RATING")]
+        self.assertEqual(scoring.quick_reason("REACH_OUT", 80, 70, limits, given), "Need B? 1 of 5. Fit B? Yes.")
+        self.assertEqual(scoring.quick_reason("SKIP", 10, 50, limits, given), "Fit A? No.")  # Fit is below its limit
+        self.assertEqual(scoring.quick_reason("SKIP", 50, 5, limits, given), "Need A? Yes.")  # they already have it
+        self.assertEqual(scoring.quick_reason("SKIP", 25, 5, limits, given), "Need A? Yes.")  # both below: the one further below
+        self.assertEqual(scoring.quick_reason("SKIP", 5, 5, limits, given), "Fit A? No.")  # equally far: Fit
+        self.assertIsNone(scoring.quick_reason("MAYBE", 50, 50, limits, given))
+        self.assertIsNone(scoring.quick_reason(None, None, None, limits, given))
+        self.assertIsNone(scoring.quick_reason("SKIP", 10, 50, limits, []))
+        self.assertIsNone(scoring.quick_reason("REACH_OUT", 80, 70, limits, [answer("FIT", 3, 0, "Fit A?")]))
+        choice = answer("FIT", 2, 0.9, "Who?", "OWNER", "CHOICE", config='{"choices":[{"code":"OWNER","label":"The owner, part time","points":0.9}]}')
+        self.assertEqual(scoring.quick_reason("REACH_OUT", 80, 70, limits, [choice, answer("NEED", 1, 0, "Need C?  ")]), "Need C? No. Who? The owner, part time.")
+        # Equal effects: the higher weight, then the order of the questions.
+        tied = [answer("FIT", 2, 0, "Second?", order=2), answer("FIT", 2, 0, "First?", order=1), answer("FIT", 4, 0.5, "Heavier?")]
+        self.assertEqual(scoring.quick_reason("SKIP", 0, 50, limits, tied), "Heavier? No.")
 
 
 if __name__ == "__main__":

@@ -60,6 +60,7 @@ def stub_research(company: Row) -> Row:
         "facts": [
             {"key": "has_website", "value": "YES" if website else "NO", "source_url": website, "notes": "Stub fact"},
             {"key": "employee_count", "value": "12", "notes": "Stub fact"},
+            {"key": "geographic_scale", "value": "LOCAL", "notes": "Stub fact"},
         ],
         "input_tokens": 0,
         "output_tokens": 0,

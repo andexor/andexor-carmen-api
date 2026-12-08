@@ -66,6 +66,14 @@ entity company {
     logo_website : TEXT
     logo_at : TEXT
     logo_key : TEXT
+  * geographic_scale : TEXT <<SRT GEOGRAPHIC_SCALE>>
+  * geographic_scale_by_person : INTEGER
+}
+
+entity company_note {
+  * id : TEXT <<PK>>
+  --
+  * company_id : TEXT <<FK>>
 }
 
 entity company_service {
@@ -106,6 +114,12 @@ entity import_batch {
   * id : TEXT <<PK>>
 }
 
+entity qna {
+  * id : TEXT <<PK>>
+  --
+  * company_id : TEXT <<FK>>
+}
+
 entity rubric_answer {
   * company_id : TEXT <<PK>> <<FK>>
   * criterion_id : TEXT <<PK>> <<FK>>
@@ -133,12 +147,14 @@ agreement }o--|| company : company_id
 ai_run }o--|| company : company_id
 company }o--o| app_user : owner_id
 company }o--o| import_batch : import_batch_id
+company_note }o--|| company : company_id
 company_service }o--|| company : company_id
 contact }o--|| company : company_id
 deal }o--|| company : company_id
 document }o--|| company : company_id
 enrichment_fact }o--|| company : company_id
 fact_cleared }o--|| company : company_id
+qna }o--|| company : company_id
 rubric_answer }o--|| company : company_id
 rubric_cleared }o--|| company : company_id
 task }o--o| company : company_id

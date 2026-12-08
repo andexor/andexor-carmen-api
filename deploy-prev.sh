@@ -215,13 +215,44 @@ fi
 echo "ok: the timeline does not name the column is_primary"
 
 # The timeline and tasks (specs/003-activities-and-tasks/spec.md). Both hang off the test company.
-expect 201 '"kind":"NOTE"' -X POST "${JSON[@]}" -d '{"body":"Smoke note"}' "${BASE}/companies/${ID}/activities"
-expect 200 '"body":"Smoke note, edited"' -X PATCH "${JSON[@]}" -d '{"body":"Smoke note, edited"}' "${BASE}/activities/$(jq -r '.id' "${BODY}")"
+expect 201 '"kind":"CALL"' -X POST "${JSON[@]}" -d '{"kind":"CALL","body":"Smoke call"}' "${BASE}/companies/${ID}/activities"
+expect 200 '"body":"Smoke call, edited"' -X PATCH "${JSON[@]}" -d '{"body":"Smoke call, edited"}' "${BASE}/activities/$(jq -r '.id' "${BODY}")"
+# The kind NOTE is retired (specs/105-company-notes/spec.md): an entry names what happened, and a note is a company note.
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"body":"No kind"}' "${BASE}/companies/${ID}/activities"
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"kind":"NOTE","body":"A note"}' "${BASE}/companies/${ID}/activities"
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"kind":"SYSTEM"}' "${BASE}/companies/${ID}/activities"
 # The stage change above wrote an automatic entry, and it is permanent.
 expect 200 '"kind":"STAGE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=STAGE_CHANGE"
 ENTRY=$(jq -r '.items[0].id' "${BODY}")
 expect 409 '"error":"CONFLICT"' -X PATCH "${JSON[@]}" -d '{"body":"edited"}' "${BASE}/activities/${ENTRY}"
+# Notes (specs/105-company-notes/spec.md): apart from the timeline, and an edit names the version it read.
+expect 201 '"version":1' -X POST "${JSON[@]}" -d '{"body":"Smoke note of the company"}' "${BASE}/companies/${ID}/notes"
+NOTE=$(jq -r '.id' "${BODY}")
+expect 200 '"total":1' "${BASE}/companies/${ID}/notes"
+expect 200 '"version":2' -X PATCH "${JSON[@]}" -d '{"body":"Smoke note, changed","version":1}' "${BASE}/notes/${NOTE}"
+expect 409 '"error":"CONFLICT"' -X PATCH "${JSON[@]}" -d '{"body":"Too late","version":1}' "${BASE}/notes/${NOTE}"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"body":"No version"}' "${BASE}/notes/${NOTE}"
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"body":""}' "${BASE}/companies/${ID}/notes"
+expect 200 '"body":"Smoke note, changed"' "${BASE}/companies/${ID}/notes"
+# Questions (specs/107-questions/spec.md): a person asks, an answer is an entry of its own, and only its
+# author edits it. The question is answered in this run, so no open question of a smoke test stays behind.
+expect 201 '"kind":"ASKED"' -X POST "${JSON[@]}" -d '{"question":"Smoke question: what changed?"}' "${BASE}/companies/${ID}/questions"
+QUESTION=$(jq -r '.id' "${BODY}")
+# The open list is oldest first and the preview keeps every open question, so this one need not be on the first page:
+# the company's own next question, in the next step, shows that it is open.
+expect 200 '"total":' "${BASE}/questions/open"
+expect 200 "\"next_question\":{\"id\":\"${QUESTION}\"" "${BASE}/companies?sort=created&limit=200"
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"question":"About a run that is no report","ai_run_id":"none"}' "${BASE}/companies/${ID}/questions"
+expect 201 '"version":1' -X POST "${JSON[@]}" -d '{"body":"Smoke answer"}' "${BASE}/questions/${QUESTION}/answers"
+ANSWER=$(jq -r '.id' "${BODY}")
+expect 201 '"version":1' -X POST "${JSON[@]}" -d '{"body":"A second entry"}' "${BASE}/questions/${QUESTION}/answers"
+expect 200 '"version":2' -X PATCH "${JSON[@]}" -d '{"body":"Smoke answer, changed","version":1}' "${BASE}/answers/${ANSWER}"
+expect 409 '"error":"CONFLICT"' -X PATCH "${JSON[@]}" -d '{"body":"Too late","version":1}' "${BASE}/answers/${ANSWER}"
+# An answered question is no longer in the default list, which holds the open ones; ALL shows it.
+expect 200 '"total":0' "${BASE}/companies/${ID}/questions"
+expect 200 '"body":"A second entry"' "${BASE}/companies/${ID}/questions?status=ALL"
+# The edit is on the timeline with the text it replaced; the note itself is not.
+expect 200 'Smoke note of the company' "${BASE}/companies/${ID}/activities?kind=SYSTEM"
 # A date in another form is stored in ISO 8601 form.
 expect 201 '"due_date":"2026-12-01"' -X POST "${JSON[@]}" \
     -d "{\"title\":\"Smoke task\",\"company_id\":\"${ID}\",\"due_date\":\"12/1/2026\"}" "${BASE}/tasks"
@@ -463,6 +494,30 @@ echo "ok: the result was applied with no call to apply it"
 expect 200 '"decision":"ACCEPTED"' "${BASE}/runs/${RESEARCH}"
 expect 200 '"source":"AI"' "${BASE}/companies/${ID}/facts"
 expect 200 '"items"' "${BASE}/companies/${ID}/facts?latest=true"
+# The geographic scale (specs/104-geographic-scale/spec.md): the stub's research says LOCAL, the accepted fact
+# sets the company's field, and the list can be filtered by it. A person's change is marked as theirs.
+expect 200 '"geographic_scale":"LOCAL"' "${BASE}/companies/${ID}"
+expect 200 '"geographic_scale_by_person":0' "${BASE}/companies/${ID}"
+expect 200 'found by research' "${BASE}/companies/${ID}/activities?kind=SYSTEM&limit=200"
+expect 200 "\"id\":\"${ID}\"" "${BASE}/companies?geographic_scale=LOCAL&sort=created&limit=200"
+expect 200 '"geographic_scale_by_person":1' -X PATCH "${JSON[@]}" -d '{"geographic_scale":"NATIONAL"}' "${BASE}/companies/${ID}"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"geographic_scale":"GLOBAL"}' "${BASE}/companies/${ID}"
+# The company list (specs/106-company-list-filters/spec.md): several values of a filter, every sort in both
+# directions, the quick reason in every item, and the options of each filter with their counts.
+expect 200 "\"id\":\"${ID}\"" "${BASE}/companies?stage=LEAD&stage=PROSPECT&stage=CUSTOMER&stage=FORMER&stage=DISQUALIFIED&geographic_scale=NATIONAL&geographic_scale=LOCAL&sort=created&limit=200"
+expect 200 '"reason":' "${BASE}/companies?sort=recommendation&order=desc&limit=5"
+for SORTED in name created fit need place postal_code stage recommendation next_task last_activity; do
+    expect 200 '"total":' "${BASE}/companies?sort=${SORTED}&order=asc&limit=2" > /dev/null
+done
+echo "ok: every sort of the company list"
+expect 200 '"total":' "${BASE}/companies?recommendation=UNKNOWN&place=UNKNOWN&postal_code=UNKNOWN&limit=2"
+expect 400 '"error":"BAD_REQUEST"' "${BASE}/companies?sort=shoe_size"
+expect 400 '"error":"BAD_REQUEST"' "${BASE}/companies?$(printf 'postal_code=%s&' {1..21})limit=1"
+expect 200 '"need_service_id":{"items":' "${BASE}/companies/facets?geographic_scale=NATIONAL"
+if [[ "$(jq -c '[(.geographic_scale.items | map(select(.value == "NATIONAL"))[0].count >= 1), (.stage.total == (.stage.items | length)), (.stage.items | map(.value) | index("LEAD") != null), (.place | has("total")), ([.recommendation, .place, .postal_code] | map(.items[-1].value) | unique)]' "${BODY}")" != '[true,true,true,true,["UNKNOWN"]]' ]]; then
+    echo "FAILED: the counts of the filters are not as expected: $(cat "${BODY}")" >&2
+    exit 1
+fi
 # A person can still apply a result, and research is never applied.
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/runs/${RESEARCH}/apply"
 expect 200 '"recommendation":"' -X POST "${BASE}/runs/${SCORING}/apply"
@@ -629,7 +684,7 @@ if [[ "$(jq -c '[(.items | length), ([.items[] | select(.is_primary == 1)] | len
     exit 1
 fi
 echo "ok: the lead has two contacts, one of them primary"
-expect 200 '"body":"Please call me"' "${BASE}/companies/${LEAD_ID}/activities"
+expect 200 '"body":"A message came with the lead: Please call me"' "${BASE}/companies/${LEAD_ID}/activities?kind=SYSTEM"
 expect 200 '"added":2' "${JSON[@]}" \
     -d "{\"domain\":\"${MTAG}.example\",\"source\":\"GRASS_SPIDER\",\"facts\":[{\"key\":\"registrar\",\"value\":\"Example Registrar\"},{\"key\":\"mx\",\"value\":\"none\"}]}" "${BASE}/machine/facts"
 expect 200 '"source":"GRASS_SPIDER"' "${BASE}/companies/${LEAD_ID}/facts?key=registrar"
@@ -809,7 +864,7 @@ if [[ "$(jq -r '.end_date' "${BODY}")" < "$(date -u -d '+5 months' +%F)" ]]; the
 fi
 echo "ok: the renewal moved the end date forward by the term"
 expect 200 "has been approved for 6 months. The end date has changed from" "${BASE}/companies/${SCO}/activities?kind=SYSTEM"
-expect 200 '"status":"DONE"' "${BASE}/tasks?company_id=${SCO}"
+expect 200 '"status":"DONE"' "${BASE}/tasks?status=ALL&company_id=${SCO}"
 # The renewal kept the day of the month the term ended on, so a later renewal goes back to it after a
 # short month. An end date set by hand empties it (specs/061-renewal-day/spec.md).
 expect 200 "\"renewal_day\":$((10#${ENDS:8:2}))[,}]" "${BASE}/agreements/${RENEWING}"

@@ -82,6 +82,14 @@ entity enrichment_fact {
     ai_run_id : TEXT <<FK>>
 }
 
+entity qna {
+  * id : TEXT <<PK>>
+  --
+  * company_id : TEXT <<FK>>
+    ai_run_id : TEXT <<FK>>
+    previous_run_id : TEXT <<FK>>
+}
+
 entity rubric_answer {
   * company_id : TEXT <<PK>> <<FK>>
   * criterion_id : TEXT <<PK>> <<FK>>
@@ -99,5 +107,9 @@ ai_run_fact }o--|| ai_run : ai_run_id
 ai_run_service }o--|| ai_run : ai_run_id
 ai_run_unknown }o--|| ai_run : ai_run_id
 enrichment_fact }o--o| ai_run : ai_run_id
+qna }o--|| ai_run : company_id
+qna }o--o| ai_run : previous_run_id
+qna }o--|| ai_run : company_id
+qna }o--o| ai_run : ai_run_id
 rubric_answer }o--o| ai_run : ai_run_id
 @enduml

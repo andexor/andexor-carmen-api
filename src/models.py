@@ -229,6 +229,20 @@ class Company(Row):
     logo_website: str | None
     logo_at: str | None = Field(description="A time in UTC, ISO 8601")
     logo_key: str | None
+    geographic_scale: str = Field(description="A code of the SRT domain GEOGRAPHIC_SCALE")
+    geographic_scale_by_person: int = Field(description="0 or 1")
+
+
+class CompanyNote(Row):
+    """One row of the table company_note."""
+
+    id: str
+    company_id: str
+    body: str
+    version: int
+    created_by: str | None
+    created_at: str = Field(description="A time in UTC, ISO 8601")
+    updated_at: str = Field(description="A time in UTC, ISO 8601")
 
 
 class CompanyService(Row):
@@ -379,6 +393,33 @@ class Notification(Row):
     start_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
+class Qna(Row):
+    """One row of the table qna."""
+
+    id: str
+    company_id: str
+    kind: str = Field(description="A code of the SRT domain QNA_KIND")
+    ai_run_id: str | None
+    previous_run_id: str | None
+    from_recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
+    to_recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
+    question: str | None
+    created_by: str | None
+    created_at: str = Field(description="A time in UTC, ISO 8601")
+
+
+class QnaAnswer(Row):
+    """One row of the table qna_answer."""
+
+    id: str
+    qna_id: str
+    body: str
+    version: int
+    created_by: str | None
+    created_at: str = Field(description="A time in UTC, ISO 8601")
+    updated_at: str = Field(description="A time in UTC, ISO 8601")
+
+
 class RubricAnswer(Row):
     """One row of the table rubric_answer."""
 
@@ -521,6 +562,13 @@ class AgreementBody(BaseModel):
     term_months: int | None = None
 
 
+class AnswerBody(BaseModel):
+    """The fields a body may set: records.ANSWER_FIELDS. Which ones a route needs is checked by the code."""
+
+    body: str | None = None
+    version: int | None = None
+
+
 class CompanyBody(BaseModel):
     """The fields a body may set: records.COMPANY_FIELDS. Which ones a route needs is checked by the code."""
 
@@ -539,6 +587,7 @@ class CompanyBody(BaseModel):
     industry: str | None = None
     naics_code: str | None = None
     meeting_mode: str | None = Field(None, description="A code of the SRT domain MEETING_MODE")
+    geographic_scale: str | None = Field(None, description="A code of the SRT domain GEOGRAPHIC_SCALE")
     summary: str | None = None
     disqualified_reason: str | None = None
     owner_id: str | None = None
@@ -613,6 +662,20 @@ class ModelBody(BaseModel):
     sort_order: int | None = None
     input_usd_per_mtok: float | None = None
     output_usd_per_mtok: float | None = None
+
+
+class NoteBody(BaseModel):
+    """The fields a body may set: records.NOTE_FIELDS. Which ones a route needs is checked by the code."""
+
+    body: str | None = None
+    version: int | None = None
+
+
+class QuestionBody(BaseModel):
+    """The fields a body may set: records.QUESTION_FIELDS. Which ones a route needs is checked by the code."""
+
+    question: str | None = None
+    ai_run_id: str | None = None
 
 
 class RunBody(BaseModel):

@@ -36,6 +36,7 @@ COMPANY_FIELDS: dict[str, type] = {
             "industry",
             "naics_code",
             "meeting_mode",
+            "geographic_scale",
             "summary",
             "disqualified_reason",
             "owner_id",
@@ -50,6 +51,10 @@ CONTACT_FIELDS: dict[str, type] = {
 }
 
 ACTIVITY_FIELDS: dict[str, type] = dict.fromkeys(("kind", "body", "occurred_at", "contact_id", "deal_id"), str)
+NOTE_FIELDS: dict[str, type] = {"body": str, "version": int}
+# A question about a company and an entry that answers it (specs/107-questions/spec.md).
+QUESTION_FIELDS: dict[str, type] = {"question": str, "ai_run_id": str}
+ANSWER_FIELDS: dict[str, type] = {"body": str, "version": int}
 TASK_FIELDS: dict[str, type] = dict.fromkeys(
     ("title", "company_id", "deal_id", "agreement_id", "due_date", "status", "owner_id"), str
 )
@@ -127,7 +132,7 @@ RESERVED_SOURCES = ("CSV", "UPTIME_CHECK")
 AUTOMATIC_KINDS = ("STAGE_CHANGE", "SCORE_CHANGE", "SYSTEM")
 
 # Columns that hold a code, and the System Reference Table (SRT) domain of each.
-COMPANY_CODES = {"stage": "COMPANY_STAGE", "source": "LEAD_SOURCE", "meeting_mode": "MEETING_MODE"}
+COMPANY_CODES = {"stage": "COMPANY_STAGE", "source": "LEAD_SOURCE", "meeting_mode": "MEETING_MODE", "geographic_scale": "GEOGRAPHIC_SCALE"}
 CONTACT_CODES = {"role": "CONTACT_ROLE"}
 ACTIVITY_CODES = {"kind": "ACTIVITY_KIND"}
 TASK_CODES = {"status": "TASK_STATUS"}
@@ -359,6 +364,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "parent_agreement_id": ("agreement", "COALESCE(title, type)"),
     "service_id": ("service", "name"),
     "service_ids": ("service", "name"),
+    "ai_run_id": ("ai_run", "'the report of ' || substr(created_at, 1, 10)"),  # the report a question is about
 }
 SWITCHES = frozenset({"by_proposals", "pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search"})
 

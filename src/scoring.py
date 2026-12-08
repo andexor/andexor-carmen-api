@@ -274,3 +274,58 @@ def notable(old: Row, new: Row) -> bool:
         if (before is None) != (after is None) or (before is not None and after is not None and abs(after - before) >= 5):
             return True
     return old.get("recommendation") != new.get("recommendation")
+
+
+# ---- The quick reason (specs/106-company-list-filters/spec.md) ------------------------------------
+
+
+def answer_words(answer: Row) -> str:
+    """An answer as a person reads it: Yes or No, a rating of 5, the label of a choice, or the value."""
+    value, kind = str(answer.get("value", "")).strip(), answer.get("answer_type")
+    if kind == "YES_NO" and value.upper() in ("YES", "NO"):
+        return value.capitalize()
+    if kind == "RATING":
+        return f"{value} of 5"
+    if kind == "CHOICE":
+        for choice in _rows(_config(answer), "choices"):
+            if choice.get("code") == value:
+                return str(choice.get("label") or value)
+    return value
+
+
+def _strongest(answers: list[Row], section: str, lost: bool) -> Row | None:
+    """The answer of a section with the largest effect: its weight times the points it lost, or earned.
+    None when no answer has any. Ties: the higher weight, then the order of the questions, then the id."""
+    found: list[tuple[float, float, float, str, Row]] = []
+    for answer in answers:
+        weight, earned = _number(answer.get("weight")), _number(answer.get("points"))
+        if answer.get("section") != section or weight is None or earned is None:
+            continue
+        effect = weight * (1 - earned if lost else earned)
+        if effect > 0:
+            found.append((-effect, -weight, _number(answer.get("sort_order")) or 0, str(answer.get("id")), answer))
+    return min(found, key=lambda one: one[:4])[4] if found else None
+
+
+def quick_reason(recommendation: object, fit: object, need: object, limits: dict[str, float], answers: list[Row]) -> str | None:
+    """Why a company is a Skip or a Reach out, in one line: the question that counts most, with its
+    answer. None for any other recommendation, and when no answer explains it.
+
+    Points say how good an answer is, in Fit and in Need alike, and Need is the share not earned. So a
+    need shows in a NEED answer that lost points, and a company that already has it in one that earned them.
+    Skip: the side that is further below its limit (Fit when equal); for Fit the answer that lost the
+    most, for Need the one that earned the most. Reach out: the strongest need, then the Fit answer that
+    supports it most."""
+    chosen: list[Row | None] = []
+    if recommendation == "REACH_OUT":
+        chosen = [_strongest(answers, "NEED", lost=True), _strongest(answers, "FIT", lost=False)]
+    elif recommendation == "SKIP":
+        fit_score, need_score = _number(fit), _number(need)
+        short_fit = limits["score.skip.max_fit"] - fit_score if fit_score is not None else 0
+        short_need = limits["score.skip.max_need"] - need_score if need_score is not None else 0
+        if short_fit > 0 and short_fit >= short_need:
+            chosen = [_strongest(answers, "FIT", lost=True)]
+        elif short_need > 0:
+            chosen = [_strongest(answers, "NEED", lost=False)]
+    lines = [f"{' '.join(str(answer.get('prompt') or '').split())} {answer_words(answer)}." for answer in chosen if answer]
+    return " ".join(lines) or None
