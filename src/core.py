@@ -173,7 +173,7 @@ PARAMETERS = {
     "owner_id": "Only the records that this user owns.",
     "q": "Only the companies whose name or domain holds this text.",
     "recommendation": "Only the companies with this code of the SRT domain RECOMMENDATION.",
-    "renewing_within_days": "Only the agreements whose renewal notice date comes within this many days.",
+    "renewing_within_days": "Only the active agreements whose end date is no later than this many days from today.",
     "run_ids": "The ids of the scoring runs to compare, separated by commas. Nothing is changed and nothing is paid.",
     "sort": "The order of the list. Default: the company screen's order.",
     "source": "Only the companies from this code of the SRT domain LEAD_SOURCE.",
