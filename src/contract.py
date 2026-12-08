@@ -169,6 +169,7 @@ class StageChange(models.CompanyStageHistory):
 
     from_stage: str | None = Field(description="A code of the SRT domain COMPANY_STAGE")
     to_stage: str = Field(description="A code of the SRT domain COMPANY_STAGE")
+    source: str = Field(description="A code of the SRT domain STAGE_CHANGE_SOURCE: PERSON or AUTOMATIC")
     changed_by: str | None = Field(description="The user who changed it. Null for AUTOMATIC, and for a caller with no user")
     recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION: the company's, when the stage changed")
     company_name: str | None

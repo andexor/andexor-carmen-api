@@ -22,7 +22,7 @@ entity company_stage_history {
   * company_id : TEXT <<FK>>
     from_stage : TEXT
   * to_stage : TEXT
-  * source : TEXT <<SRT STAGE_CHANGE_SOURCE>>
+  * source : TEXT
     changed_by : TEXT <<FK>>
     reason : TEXT
     recommendation : TEXT

@@ -229,7 +229,11 @@ class AuditSix(unittest.TestCase):
 
     def test_only_set_stage_writes_the_stage_of_a_company(self):
         # specs/111-stage-history/spec.md, FR-003: the history needs to be told who changed a stage and why.
-        writes = re.compile(r"UPDATE company SET(?:(?!WHERE).)*?\bstage\s*=", re.DOTALL)
+        # Any update of the table that names the stage before its WHERE, however it is spaced or cased, and an upsert.
+        writes = re.compile(r"UPDATE\s+company\b(?:(?!\bWHERE\b).)*?\bstage\s*=|DO\s+UPDATE\s+SET\b[^;]*?\bstage\s*=", re.IGNORECASE | re.DOTALL)
+        for other in ("update company\n set name = ?, stage = ?", "UPDATE  company AS c SET stage = ?", "ON CONFLICT (id) DO UPDATE SET stage = excluded.stage"):
+            self.assertRegex(other, writes)
+        self.assertNotRegex("UPDATE company SET stage_change_reason = NULL WHERE id = ?", writes)
         found = [name for name, text in SOURCES.items() if name != "stages.py" and writes.search(text)]
         self.assertEqual(found, [], "company.stage is written by stages.set_stage alone")
         self.assertRegex(SOURCES["stages.py"], writes)  # the check finds the one writer, so it can find another

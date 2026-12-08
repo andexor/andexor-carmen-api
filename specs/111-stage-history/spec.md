@@ -22,7 +22,7 @@ This spec says what was built and where it differs from spec 101. Where the two 
 
 ## What changes
 
-- **FR-001**: The table `company_stage_history` holds one row for each stage a company came to: `id`, `company_id`, `from_stage` (null in the first row, the company's creation), `to_stage`, `source` (SRT domain `STAGE_CHANGE_SOURCE`: `PERSON`, `AUTOMATIC`), `changed_by` (a user, only with `PERSON`), `reason` (at most 2000 characters), `recommendation`, `fit_score`, `need_score`, `lead_service_id`, `changed_at`.
+- **FR-001**: The table `company_stage_history` holds one row for each stage a company came to: `id`, `company_id`, `from_stage` (null in the first row, the company's creation), `to_stage`, `source` (a code of the SRT domain `STAGE_CHANGE_SOURCE`, `PERSON` or `AUTOMATIC`, held by a check of the table), `changed_by` (a user, only with `PERSON`), `reason` (at most 2000 characters), `recommendation`, `fit_score`, `need_score`, `lead_service_id`, `changed_at`.
 - **FR-002**: Triggers on `company` write the rows, in the statement that changes the stage:
   - after an insert: the first row;
   - after an update of `stage`, only when the stage really changed: a row with the stage that the statement replaced;
@@ -31,7 +31,7 @@ This spec says what was built and where it differs from spec 101. Where the two 
 - **FR-003**: `stages.set_stage` in the new module `src/stages.py` is the only code that changes `company.stage`: the edit of a company, the first deal, an agreement that becomes active, and the end of the last active agreement (`stages.company_stage_move`, which the scheduler uses too). Its statement sets the hand-off and changes nothing while the company already has the stage. `core.update` refuses a stage of a company, and a unit test reads the source for any other `UPDATE company SET ... stage`.
 - **FR-004**: `PATCH /api/v1/companies/{id}` takes `stage_change_reason` with a `stage`. It is refused with 400 when it is no text, is longer than 2000 characters, or comes with no `stage`. The answer of the edit is read after the triggers, so the three hand-off columns are null in every answer.
 - **FR-005**: Rows are append-only: one trigger refuses every update of a row, and one refuses a delete while the row's company exists. The delete of a company removes its rows through the foreign key, after the company's own row is gone.
-- **FR-006**: `DELETE /api/v1/companies/{id}` writes the company's history to the Worker log before the delete, at most the newest 200 rows in one line, with the number of all of them.
+- **FR-006**: `DELETE /api/v1/companies/{id}` writes the company's history to the Worker log before the delete: at most the newest 200 rows, 50 in a line, with the number of all of them.
 - **FR-007**: `GET /api/v1/stage-changes` and `GET /api/v1/companies/{id}/stage-changes` list the rows newest first, with `total`, `limit`, `cursor`, and `next_cursor` as every paged list, and the filters `from_stage`, `to_stage`, `source`, `since` (at or after), `until` (before), and for the first also `company_id`. A row also carries `company_name`, `lead_service_name`, and `changed_by_name`, read when the list is answered. Both need `READ`. An unknown company answers 404 on the second route and an empty list on the first. A moment that is not stated outright answers 400 (`specs/068-explicit-dates/spec.md`).
 - **FR-008**: The undo of a CSV import keeps a company whose history holds more than its first row (`csv_import.UNTOUCHED`).
 
@@ -62,11 +62,12 @@ This spec says what was built and where it differs from spec 101. Where the two 
 | A writer forgets the hand-off, or changes a stage by plain SQL | The row is written all the same, as `AUTOMATIC` with no person: wrong at most in the source, never a stale person's name (tested). |
 | A hand-off is set and no stage changes | `set_stage` changes nothing while the company has the stage already, and a trigger empties a hand-off that came alone (tested). |
 | The change stops halfway | The row and the change are one statement, and the statement is in the batch of the edit with its timeline entry: all or nothing. |
-| The history row cannot be written | The stage change fails with it, and the caller gets 500 with a log line that names the step. The trigger is written so that data cannot cause this: the reason is cut to its limit, a person is named only for `PERSON`, and the copied codes are not checked again. |
+| The history row cannot be written | The stage change fails with it, and the caller gets an error with a log line that names the step. The trigger is written so that data cannot cause this: the reason is cut to its limit, a person is named only for `PERSON`, the copied codes are not checked again, and the source of a row is held by a check of the table, not by the SRT rows. A person's change still needs the code `PERSON` to be active, and a `stage_changed_by` that is no user is refused. |
 | A stage is retired later | A company still leaves it and still gets its row (tested). |
 | A reason is huge, empty, or no text | Refused with 400 at the boundary; an empty one is no reason. The database holds the limit too. |
 | A person deletes a company | Its rows go with it, after they were written to the Worker log. A direct delete or update of a row is refused by the database (tested with and without recursive triggers). |
 | The delete of a company and a stage change at the same moment | The change may be missing from the log line. Issue #264 gives this delete its guard. |
+| The table `company` is made again by a later migration | Dropping it would remove every row of the history through the foreign key, and inserting the companies again would write a false first row for each. Such a migration copies the history aside and restores it, with the triggers dropped first and created again last. `CLAUDE.md` and `db/README.md` say so. |
 | The migration runs before the new code is live | It only adds. The running code keeps working, and a stage it changes in between is recorded as `AUTOMATIC`. |
 | The list is huge | It is paged, with a total, at most 200 rows a page; two indexes serve the order. |
 | Which status does the API answer | 200; 400 for a moment or a reason that is refused; 404 for an unknown company on the company's route; never 500 for input. |

@@ -270,7 +270,7 @@ class CompanyStageHistory(Row):
     company_id: str
     from_stage: str | None
     to_stage: str
-    source: str = Field(description="A code of the SRT domain STAGE_CHANGE_SOURCE")
+    source: str
     changed_by: str | None
     reason: str | None
     recommendation: str | None

@@ -22,7 +22,8 @@ from roles import READ, action
 MAX_REASON = 2000  # the database holds the same limit
 PERSON, AUTOMATIC = "PERSON", "AUTOMATIC"  # the codes of the SRT domain STAGE_CHANGE_SOURCE
 STILL_ACTIVE = "EXISTS (SELECT 1 FROM agreement WHERE company_id = company.id AND status = 'ACTIVE')"
-LOGGED_ROWS = 200  # the most rows of a deleted company's history in one line of the Worker log
+LOGGED_ROWS = 200  # the most rows of a deleted company's history that go to the Worker log, the newest
+ROWS_A_LINE = 50  # a line of the log has a size limit, and a row can hold a reason of 2000 characters
 
 
 def set_stage(database: Any, company_id: str, new: str, source: str, by: str | None, reason: str | None, still: str = "") -> Any:
@@ -93,7 +94,10 @@ async def log_history(request: Request, company_id: str, label: str) -> None:
     found = await read_page(db(request), sql, [company_id], LOGGED_ROWS, 0)
     rows: list[Row] = found["results"][:LOGGED_ROWS]
     kept = "all of them" if found["total"] <= LOGGED_ROWS else f"the newest {LOGGED_ROWS}"
-    log_change(request, f"The stage history of {label} goes with it: {found['total']} rows, {kept} in this line.", company_id, {"stage_history": rows})
+    for start in range(0, len(rows), ROWS_A_LINE):
+        part = rows[start : start + ROWS_A_LINE]
+        change = f"The stage history of {label} goes with it: {found['total']} rows, {kept} in the log, {len(part)} from row {start + 1} in this line."
+        log_change(request, change, company_id, {"stage_history": part})
 
 
 # ---- The lists -----------------------------------------------------------------------------------

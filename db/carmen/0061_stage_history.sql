@@ -40,7 +40,9 @@ CREATE TABLE company_stage_history (
     -- their own: a stage that is retired later must not stop a company from leaving it.
     from_stage      TEXT,           -- none: the company was created with to_stage
     to_stage        TEXT NOT NULL,
-    source          TEXT NOT NULL,  -- SRT domain: STAGE_CHANGE_SOURCE
+    -- A code of STAGE_CHANGE_SOURCE, held here by a check and not by the SRT trigger: a row is written for
+    -- every new company, so nothing that is data may stop it.
+    source          TEXT NOT NULL CHECK (source IN ('PERSON', 'AUTOMATIC')),
     -- A user id alone is no mark of a person: a service token has none. So the source says it.
     changed_by      TEXT REFERENCES app_user(id),
     reason          TEXT CHECK (length(reason) <= 2000),
@@ -71,6 +73,8 @@ END;
 -- A row for each real change. SQLite runs an OF stage trigger for every update that names the stage,
 -- so the condition is needed: a stage set to the value it has writes nothing. OLD.stage is what this
 -- statement replaced, so two changes at the same moment leave a chain that reads from one to the next.
+-- The update that empties the hand-off names no stage, so it does not run this trigger again, and it
+-- leaves updated_at alone.
 CREATE TRIGGER company_stage_history_change AFTER UPDATE OF stage ON company
 WHEN OLD.stage IS NOT NEW.stage
 BEGIN
@@ -80,7 +84,6 @@ BEGIN
             CASE WHEN NEW.stage_change_source = 'PERSON' THEN NEW.stage_changed_by END,
             substr(COALESCE(NEW.stage_change_reason, CASE WHEN NEW.stage = 'DISQUALIFIED' THEN NEW.disqualified_reason END), 1, 2000),
             NEW.recommendation, NEW.fit_score, NEW.need_score, NEW.lead_service_id);
-    -- This update names no stage, so it does not run this trigger again, and it leaves updated_at alone.
     UPDATE company SET stage_change_source = NULL, stage_changed_by = NULL, stage_change_reason = NULL
      WHERE id = NEW.id AND (stage_change_source IS NOT NULL OR stage_changed_by IS NOT NULL OR stage_change_reason IS NOT NULL);
 END;
@@ -116,10 +119,3 @@ BEGIN SELECT RAISE(ABORT, 'SRT violation: company.stage_change_source value ' ||
 CREATE TRIGGER srt_company_stage_change_source_upd BEFORE UPDATE OF stage_change_source ON company
 WHEN NEW.stage_change_source IS NOT NULL AND NEW.stage_change_source IS NOT OLD.stage_change_source AND NOT EXISTS (SELECT 1 FROM srt WHERE domain='STAGE_CHANGE_SOURCE' AND code=NEW.stage_change_source AND active=1)
 BEGIN SELECT RAISE(ABORT, 'SRT violation: company.stage_change_source value ' || quote(NEW.stage_change_source) || ' is not in STAGE_CHANGE_SOURCE'); END;
-
-CREATE TRIGGER srt_company_stage_history_source_ins BEFORE INSERT ON company_stage_history
-WHEN NEW.source IS NOT NULL AND NOT EXISTS (SELECT 1 FROM srt WHERE domain='STAGE_CHANGE_SOURCE' AND code=NEW.source AND active=1)
-BEGIN SELECT RAISE(ABORT, 'SRT violation: company_stage_history.source value ' || quote(NEW.source) || ' is not in STAGE_CHANGE_SOURCE'); END;
-CREATE TRIGGER srt_company_stage_history_source_upd BEFORE UPDATE OF source ON company_stage_history
-WHEN NEW.source IS NOT NULL AND NEW.source IS NOT OLD.source AND NOT EXISTS (SELECT 1 FROM srt WHERE domain='STAGE_CHANGE_SOURCE' AND code=NEW.source AND active=1)
-BEGIN SELECT RAISE(ABORT, 'SRT violation: company_stage_history.source value ' || quote(NEW.source) || ' is not in STAGE_CHANGE_SOURCE'); END;
