@@ -25,3 +25,4 @@ Author: Ed Jenkins
 - **FR-009** (#267): A queued scoring run is not stopped as stuck while the research run it waits for is queued or running, or finished less than `ai.run.stuck_minutes` ago.
 - **FR-010** (#268): `schema_migration` holds the sha256 of each migration applied from `0065` on, and `tools/migrate.py` stops, applying nothing, when an applied migration differs from its file. Rows from before have none and are not compared.
 - **FR-011** (#269): A test sends a write with a foreign `Origin` through the whole application and gets 403, and the same write with no `Origin` is carried out.
+- **FR-012** (#270): `PATCH /api/v1/settings` (`MANAGE`) answers 400 for `rescore.requested` and `rescore.failures`, which Carmen alone writes. Turning `rescore.auto` to `ON` still puts the count back to 0.

@@ -3247,6 +3247,11 @@ async def list_settings(request: Request) -> JSONResponse:
     return JSONResponse({"items": result["results"]})
 
 
+# The settings that hold state, not a choice: a value written by hand would skip what the code does with the
+# write (a rescore request puts the failure count back to 0 and is queued).
+CODE_SETTINGS = (RESCORE, RESCORE_FAILURES)
+
+
 @app.patch("/api/v1/settings", response_model=Items[models.Setting])
 @action(MANAGE)
 @takes(contract.SettingsBody)
@@ -3262,6 +3267,8 @@ async def update_settings(request: Request, body: dict[str, Any]) -> JSONRespons
         for key, value in body.items():
             if key not in current:
                 raise BadBody(f"there is no setting {key}")
+            if key in CODE_SETTINGS:
+                raise BadBody(f"{key} is written by Carmen alone")
             if problem := setting_problem(key, value):
                 raise BadBody(problem)
             if str(value).strip() != current[key]:
@@ -3280,7 +3287,7 @@ async def update_settings(request: Request, body: dict[str, Any]) -> JSONRespons
                 await audit(request, f"the setting {key}", None, {"value": current[key]}, {"value": value})
             sql = f"UPDATE setting SET value = ?, updated_at = {NOW} WHERE key = ?"
             statements = [database.prepare(sql).bind(value, key) for key, value in changed.items()]
-            if changed.get(RESCORE_AUTO) == "ON" and RESCORE_FAILURES not in changed:
+            if changed.get(RESCORE_AUTO) == "ON":
                 # The switch is ON again: a rescoring that was stopped after it failed may be tried again.
                 statements.append(database.prepare(f"UPDATE setting SET value = '0', updated_at = {NOW} WHERE key = ?").bind(RESCORE_FAILURES))
             await database.batch(statements + ([rescore_mark(database)] if rescore else []))
