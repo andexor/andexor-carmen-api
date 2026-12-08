@@ -51,6 +51,12 @@ class Items(Row, Generic[T]):
     items: list[T]
 
 
+class Counted(Items[T], Generic[T]):
+    """A whole list, with how many rows it holds."""
+
+    total: int
+
+
 # ---- Records with more than their row ------------------------------------------------------------
 
 
@@ -71,13 +77,24 @@ class AgreementDetail(AgreementOut):
 
 
 class ServiceScore(Row):
-    """How much a company needs one service."""
+    """The scores of one service, for a company or by a run. Fit or Need is null while no question of that
+    section has an answer. confidence is the weight answered over the weight of all the questions that
+    count for the service, Fit and Need together. A run from before 2026-12-08 kept no Fit and no recommendation."""
 
     service_id: str
     name: str
     offered: int
+    fit_score: int | None
     need_score: int | None
     confidence: int | None
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION, from this service's own numbers")
+
+
+class LeadService(Row):
+    """The service whose scores are the company's: the best of the offered services that have a score."""
+
+    id: str
+    name: str
 
 
 class MatchedContact(Row):
@@ -115,7 +132,8 @@ class CompanyListItem(models.Company):
     next_question: Question | None  # the oldest open question
     last_activity_at: str | None
     matched_contacts: list[MatchedContact]
-    reason: str | None  # one line for a Skip or a Reach out: the question that counts most, with its answer; else none
+    reason: str | None  # one line for a Skip or a Reach out of the lead service: the question that counts most, with its answer; else none
+    lead_service: LeadService | None  # none: no offered service has a score
 
 
 class FacetOption(Row):
@@ -155,6 +173,7 @@ class Scores(Row):
     confidence: int | None
     recommendation: str | None
     services: list[ServiceScore]
+    lead_service: LeadService | None
 
 
 class Criterion(models.RubricCriterion):
@@ -176,6 +195,30 @@ class Answer(Criterion):
     answered_at: str | None
     cleared_by: str | None = Field(description="The person who cleared the question, which automation then does not fill")
     cleared_at: str | None
+
+
+class ServiceReason(Answer):
+    """A question that is about a service, with the company's answer if it has one. scored says whether
+    it is in the score, and an empty service_ids that it is general: about every service."""
+
+    effect: float | None = Field(description="What the answer does to the score: for FIT its weight times the points it earned, for NEED its weight times the points it did not earn. Null with no answer, and for a question that is not in the score")
+
+
+class CompanyService(Row):
+    """One service for one company: its own Fit, Need, confidence, and recommendation, with the reason in one line."""
+
+    service_id: str
+    name: str
+    category: str | None
+    offered: int = Field(description="0: the service is scored and shown, and is never the lead service")
+    sort_order: int
+    scored: bool = Field(description="False: no scored question that names this service has an answer yet, and every score is null")
+    lead: bool = Field(description="True for the lead service, whose scores are the company's")
+    fit_score: int | None
+    need_score: int | None
+    confidence: int | None
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION, from this service's own numbers")
+    reason: str | None = Field(description="One line for a Skip or a Reach out: the question that counts most for this service, with its answer")
 
 
 class FactKey(Row):
@@ -216,6 +259,7 @@ class ModelStats(Row):
 
 class RunOut(models.AiRun):
     model_label: str
+    lead_service_name: str | None = Field(description="The name of the service whose scores are the run's (lead_service_id). Null for a research run, and when no offered service was scored")
     provider: str
     answers_strong: int = Field(description="Questions answered on strong evidence")
     answers_weak: int = Field(description="Questions answered on weak evidence, which are in the scores")
@@ -403,7 +447,7 @@ class RunInProgress(Row):
 class NeedService(Row):
     service_id: str
     name: str
-    need_score: int
+    need_score: int | None  # none: the lead service is scored by its Fit alone
 
 
 class TodayLead(models.Company):

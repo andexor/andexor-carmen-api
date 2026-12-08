@@ -296,10 +296,28 @@ if [[ "$(jq -c --arg id "${NEED_QUESTION}" '.items[] | select(.id == $id) | {ser
 fi
 echo "ok: the refused edits left the services of a question as they were"
 answer() { echo "{\"answers\":[{\"criterion_id\":\"${CRITERION}\",\"value\":$1}]}"; }
+# Every service is scored on its own (specs/110-service-scores/spec.md). An answer to a question that
+# names a service gives that service a score, and the company the scores of its lead service; general
+# answers alone score no service.
+# The question is one about a service that is offered, so that its service can lead, whatever was changed on the preview.
+expect 200 '"offered":1' "${BASE}/services"
+OFFERED=$(jq -c '[.items[] | select(.offered == 1 and .active == 1) | .id]' "${BODY}")
+expect 200 '"scored":1' "${BASE}/rubric"
+SERVICE_QUESTION=$(jq -r --argjson offered "${OFFERED}" '[.items[] | select(.active == 1 and .scored == 1 and .section == "NEED" and .answer_type == "YES_NO" and ((.service_ids - $offered | length) < (.service_ids | length)))][0].id' "${BODY}")
+expect 200 '"lead_service":{"id":"' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${SERVICE_QUESTION}\",\"value\":\"NO\"}]}" "${BASE}/companies/${ID}/answers"
+LEAD=$(jq -r '.lead_service.id' "${BODY}")
 expect 200 '"fit_score":[0-9]' -X PUT "${JSON[@]}" -d "$(answer '"YES"')" "${BASE}/companies/${ID}/answers"
 expect 200 '"value":"YES"' "${BASE}/companies/${ID}/answers"
 expect 200 '"recommendation":"' "${BASE}/companies/${ID}"
 expect 200 '"kind":"SCORE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=SCORE_CHANGE"
+expect 200 '"lead":true' "${BASE}/companies/${ID}/services"
+jq -e --arg lead "${LEAD}" '.total == (.items | length) and ([.items[] | select(.lead) | .service_id] == [$lead])' "${BODY}" > /dev/null \
+    || { echo "FAILED: the services of a company have a wrong total, or not the one lead ${LEAD}" >&2; exit 1; }
+expect 200 '"effect":' "${BASE}/companies/${ID}/services/${LEAD}/reasons"
+jq -e --arg id "${SERVICE_QUESTION}" '.total == (.items | length) and any(.items[]; .value == null) and any(.items[]; .id == $id and .effect > 0)' "${BODY}" > /dev/null \
+    || { echo "FAILED: the reasons of the service ${LEAD} do not hold its questions, answered and not" >&2; exit 1; }
+expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/${ID}/services/no-such-service/reasons"
+expect 200 '"lead_service":{"id":"' "${BASE}/companies?need_service_id=${LEAD}&limit=200"
 # Two saves at the same moment (specs/039-score-version-mark/spec.md). Each write of scores gives the
 # company a new mark, and a save that meets a moved mark is done again, so both succeed. The scores
 # must then follow from both answers: a full rescoring right after changes nothing for this company.
@@ -355,6 +373,8 @@ expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"prompt":"Smoke","c
 expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
 rescored
 expect 200 '"fit_score":null' -X PUT "${JSON[@]}" -d "$(answer null)" "${BASE}/companies/${ID}/answers"
+# The question that names a service goes back to automation, so the runs below find it as they would without this test.
+expect 200 '"lead_service":null' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${SERVICE_QUESTION}\",\"automatic\":true}]}" "${BASE}/companies/${ID}/answers"
 # A service id is in the form of a page name (specs/035-service-id-form/spec.md). A refusal adds nothing.
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"name":"Smoke","id":"smoke,test"}' "${BASE}/services"
 
@@ -493,6 +513,9 @@ for attempt in $(seq "${QUEUE_CHECKS}"); do
 done
 echo "ok: the runs finished with ${STATUS} after ${attempt} checks"
 expect 200 '"status":"SUCCEEDED"' "${BASE}/runs/${SCORING}"
+# A run keeps the scores of each service and names its lead service (specs/110-service-scores/spec.md).
+jq -e '.lead_service_id as $lead | .lead_service_name != null and any(.services[]; .service_id == $lead and .recommendation != null)' "${BODY}" > /dev/null \
+    || { echo "FAILED: the scoring run ${SCORING} does not name a lead service among its services" >&2; exit 1; }
 # With no approval, the facts are accepted and the scores applied by themselves (specs/073-no-approval/spec.md).
 # Applying follows the stored result, so it is waited for.
 for attempt in $(seq "${QUEUE_CHECKS}"); do

@@ -88,7 +88,9 @@ RUN_COUNT_COLUMNS = "".join(f" (SELECT COUNT(*) FROM {table} n WHERE n.ai_run_id
 
 RUN_SELECT = (
     f"SELECT{RUN_COUNT_COLUMNS} r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
-    " r.input_run_id, r.status, r.fit_score, r.need_score, r.confidence, r.recommendation, r.input_tokens,"
+    " r.input_run_id, r.status, r.fit_score, r.need_score, r.confidence, r.recommendation, r.lead_service_id,"
+    # The service whose scores are the run's, by the name it has now (specs/110-service-scores/spec.md).
+    " (SELECT name FROM service WHERE id = r.lead_service_id) AS lead_service_name, r.input_tokens,"
     " r.output_tokens, r.search_count, r.duration_ms, r.model_ms, r.user_rating, r.user_note, r.applied_at,"
     " r.requested_by, r.by_proposals, r.proposals_start, r.auto_apply, r.applied_manually, r.applied_by, r.apply_skipped, r.error, r.created_at, r.started_at, r.finished_at"
     " FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
@@ -717,11 +719,11 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None, re
         tokens_in, tokens_out = ai.token_counts(output)
         finish = (
             "UPDATE ai_run SET status = 'SUCCEEDED', finished_at = ?, dossier = ?, fit_score = ?, need_score = ?,"
-            " confidence = ?, recommendation = ?, input_tokens = ?, output_tokens = ?, search_count = ?, model_ms = ?,"
+            " confidence = ?, recommendation = ?, lead_service_id = ?, input_tokens = ?, output_tokens = ?, search_count = ?, model_ms = ?,"
             " model_id_used = COALESCE(?, model_id_used)"
             " WHERE id = ? AND status = 'RUNNING'"  # a run the scheduler stopped meanwhile stays stopped
         )
-        results = [output.get(key) for key in ("dossier", "fit_score", "need_score", "confidence", "recommendation")]
+        results = [output.get(key) for key in ("dossier", "fit_score", "need_score", "confidence", "recommendation", "lead_service_id")]
         searches = output.get("search_count") if isinstance(output.get("search_count"), int) else None
         # An alias can move, so the version that answered replaces the name that was asked for.
         used = output.get("model_id_used") if isinstance(output.get("model_id_used"), str) else None
@@ -832,7 +834,7 @@ async def get_run(request: Request, run_id: str) -> JSONResponse:
         answers = await database.prepare(sql).bind(run_id).all()
         answers["results"] = with_links(answers["results"])
         sql = (
-            "SELECT x.service_id, s.name, s.offered, x.need_score, x.confidence FROM ai_run_service x"
+            "SELECT x.service_id, s.name, s.offered, x.fit_score, x.need_score, x.confidence, x.recommendation FROM ai_run_service x"
             " JOIN service s ON s.id = x.service_id WHERE x.ai_run_id = ? ORDER BY x.need_score DESC, s.sort_order, s.id"
         )
         services = await database.prepare(sql).bind(run_id).all()

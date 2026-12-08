@@ -125,6 +125,7 @@ class AiRun(Row):
     applied_by: str | None
     apply_skipped: str | None = Field(description="A code of the SRT domain APPLY_SKIP")
     proposals_start: str | None
+    lead_service_id: str | None
 
 
 class AiRunAnswer(Row):
@@ -165,6 +166,8 @@ class AiRunService(Row):
     service_id: str
     need_score: int | None
     confidence: int | None
+    fit_score: int | None
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
 
 
 class AiRunUnknown(Row):
@@ -231,6 +234,7 @@ class Company(Row):
     logo_key: str | None
     geographic_scale: str = Field(description="A code of the SRT domain GEOGRAPHIC_SCALE")
     geographic_scale_by_person: int = Field(description="0 or 1")
+    lead_service_id: str | None
 
 
 class CompanyNote(Row):
@@ -252,6 +256,8 @@ class CompanyService(Row):
     service_id: str
     need_score: int | None
     confidence: int | None
+    fit_score: int | None
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
 
 
 class Contact(Row):

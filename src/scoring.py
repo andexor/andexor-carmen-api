@@ -214,84 +214,101 @@ def in_use(criteria: list[Row], services: list[Row]) -> list[Row]:
     ]
 
 
-def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thresholds: dict[str, float]) -> Row:
-    """Fit, Need per service, Need, confidence, and the recommendation.
+def about(criterion: Row, service_id: str) -> bool:
+    """Whether a question counts for a service: it names the service, or it is a general FIT question."""
+    return service_id in linked(criterion) or (not linked(criterion) and criterion["section"] == "FIT")
 
-    criteria are rubric_criterion rows, answers map a criterion id to its answer value, services are
-    service rows, and thresholds are the score.* settings. Retired criteria and services are ignored.
-    Unknown never lowers a score; it lowers confidence. Fit is the share of points earned. Need is
-    the share of points not earned: a good answer to a Need question means little need. A question
-    counts fully in the Need of every service it is about, and one that is not scored counts nowhere
-    (specs/109-question-services/spec.md). Fit is still one number for the company, over every scored
-    FIT question in use, until each service gets its own (specs/101-service-scores/spec.md, FR-007).
+
+def recommend(fit: int | None, need: int | None, confidence: int, limits: dict[str, float]) -> str | None:
+    """The recommendation that follows from one service's numbers. None when it has neither Fit nor Need."""
+    if fit is None and need is None:
+        return None
+    if (
+        fit is not None
+        and need is not None
+        and fit >= limits["score.reach_out.min_fit"]
+        and need >= limits["score.reach_out.min_need"]
+        and confidence >= limits["score.min_confidence"]
+    ):
+        return "REACH_OUT"
+    if (fit is not None and fit < limits["score.skip.max_fit"]) or (need is not None and need < limits["score.skip.max_need"]):
+        return "SKIP"
+    return "MAYBE"
+
+
+RANK = {"REACH_OUT": 0, "MAYBE": 1, "SKIP": 2}  # the best recommendation first
+
+
+def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thresholds: dict[str, float]) -> Row:
+    """The scores of every service, the lead service, and the company's scores, which are the lead's
+    (specs/110-service-scores/spec.md).
+
+    criteria are rubric_criterion rows with their service_ids, answers map a criterion id to its answer
+    value, services are service rows, and thresholds are the score.* settings. Retired criteria and
+    services are ignored, and a question that is not scored counts nowhere. Unknown never lowers a
+    score; it lowers confidence.
+
+    A score is always the score of one service. Its Fit is the share of points earned over its FIT
+    questions: the general ones and those about the service. Its Need is the share of points not
+    earned over its NEED questions: a good answer to a Need question means little need. A question
+    counts fully in every service it is about. A service is scored once a scored question that names
+    it has an answer: general answers alone score no service, since every service would then show the
+    same Fit. Once it is scored, all of its questions are in play, so a half-examined service has a
+    low confidence.
+
+    The lead service is the best of the offered ones: by its recommendation, then the lower of its Fit
+    and Need (a missing one counts as -1), then their sum, then the order of the services. A service
+    that is not offered is scored and is never the lead.
     """
     active = [criterion for criterion in in_use(criteria, services) if criterion.get("scored", 1)]
-    fit_earned, fit_answered, fit_total = _tally([c for c in active if c["section"] == "FIT"], answers)
-    fit = _percent(fit_earned, fit_answered) if fit_answered else None
-
-    per_service: dict[str, Row] = {}
-    need: int | None = None
-    answered, in_play = fit_answered, fit_total
-    for service in services:
-        if not service.get("active", 1):
-            continue
-        own = [c for c in active if c["section"] == "NEED" and service["id"] in linked(c)]
-        earned, done, total = _tally(own, answers)
-        if done:
-            # Every question is worded so that yes, or a high value, is the good outcome, and points
-            # say how good an answer is. A need is where an answer is false or low. That translation
-            # is made here, once, for every Need question: Need is the share of the points that were
-            # NOT earned. No question carries a setting for it, and nobody has to flip anything in
-            # their head (constitution, Principle VII; specs/022-need-direction/spec.md).
-            service_need = _percent(done - earned, done)
-            per_service[service["id"]] = {"need_score": service_need, "confidence": _percent(done, total)}
-        # A service that is not offered is recorded but never counts toward Need or confidence.
-        # A service with no answer yet is not in play: looking into one need never requires the others.
-        # Once it has an answer, all of its criteria are in play, so a half-examined need lowers confidence.
-        if service.get("offered", 1) and done:
-            answered += done
-            in_play += total
-            if need is None or per_service[service["id"]]["need_score"] > need:
-                need = per_service[service["id"]]["need_score"]
-
     limits = {**DEFAULT_THRESHOLDS, **thresholds}
-    confidence = _percent(answered, in_play) if in_play else 0
-    recommendation: str | None = None
-    if fit is not None or need is not None:
-        if (
-            fit is not None
-            and need is not None
-            and fit >= limits["score.reach_out.min_fit"]
-            and need >= limits["score.reach_out.min_need"]
-            and confidence >= limits["score.min_confidence"]
-        ):
-            recommendation = "REACH_OUT"
-        elif (fit is not None and fit < limits["score.skip.max_fit"]) or (
-            need is not None and need < limits["score.skip.max_need"]
-        ):
-            recommendation = "SKIP"
-        else:
-            recommendation = "MAYBE"
-    return {
-        "fit_score": fit,
-        "need_score": need,
-        "confidence": confidence,
-        "recommendation": recommendation,
-        "services": per_service,
-    }
+    per_service: dict[str, Row] = {}
+    offered: list[tuple[int, int, int, float, str]] = []
+    names: dict[str, Any] = {}
+    for service in services:
+        service_id = service["id"]
+        if not service.get("active", 1) or not _tally([c for c in active if service_id in linked(c)], answers)[1]:
+            continue
+        earned, fit_done, fit_all = _tally([c for c in active if c["section"] == "FIT" and about(c, service_id)], answers)
+        fit = _percent(earned, fit_done) if fit_done else None
+        earned, need_done, need_all = _tally([c for c in active if c["section"] == "NEED" and about(c, service_id)], answers)
+        # Every question is worded so that yes, or a high value, is the good outcome, and points say how
+        # good an answer is. A need is where an answer is false or low. That translation is made here,
+        # once, for every Need question: Need is the share of the points that were NOT earned
+        # (constitution, Principle VII; specs/022-need-direction/spec.md).
+        need = _percent(need_done - earned, need_done) if need_done else None
+        confidence = _percent(fit_done + need_done, fit_all + need_all)
+        per_service[service_id] = {"fit_score": fit, "need_score": need, "confidence": confidence, "recommendation": recommend(fit, need, confidence, limits)}
+        names[service_id] = service.get("name")
+        if service.get("offered", 1):
+            low, high = sorted(-1 if number is None else number for number in (fit, need))
+            offered.append((RANK[per_service[service_id]["recommendation"]], -low, -(low + high), _number(service.get("sort_order")) or 0, service_id))
+    lead = min(offered)[4] if offered else None
+    none: Row = {"fit_score": None, "need_score": None, "confidence": None, "recommendation": None}
+    return {**(per_service[lead] if lead else none), "services": per_service, "lead_service_id": lead, "lead_service_name": names.get(lead or "")}
 
 
 def notable(old: Row, new: Row) -> bool:
     """True when the change belongs on the timeline: Fit or Need moved by 5 or more, appeared, or
-    went away, or the recommendation changed."""
+    went away, or the recommendation or the lead service changed."""
     for key in ("fit_score", "need_score"):
         before, after = old.get(key), new.get(key)
         if (before is None) != (after is None) or (before is not None and after is not None and abs(after - before) >= 5):
             return True
-    return old.get("recommendation") != new.get("recommendation")
+    return old.get("recommendation") != new.get("recommendation") or old.get("lead_service_id") != new.get("lead_service_id")
 
 
 # ---- The quick reason (specs/106-company-list-filters/spec.md) ------------------------------------
+
+
+def effect(answer: Row) -> float | None:
+    """What an answer does to the score of a service: for FIT its weight times the points it earned, for
+    NEED its weight times the points it did not earn. None for a question with no answer, and for one
+    that is kept out of the score."""
+    weight, earned = _number(answer.get("weight")), _number(answer.get("points"))
+    if weight is None or earned is None or not answer.get("scored", 1):
+        return None
+    return weight * (1 - earned if answer.get("section") == "NEED" else earned)
 
 
 def answer_words(answer: Row) -> str:

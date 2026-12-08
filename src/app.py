@@ -165,7 +165,7 @@ from scores import (
     scores_moved,
 )
 from runs import RUN_COUNTS, by_the_facts, decided_facts
-from scoring import DEFAULT_THRESHOLDS, Row, points, quick_reason, score, valid_config
+from scoring import DEFAULT_THRESHOLDS, Row, about, effect, in_use as questions_in_use, points, quick_reason, score, valid_config
 
 # ---- Reference codes -----------------------------------------------------------------------------
 
@@ -244,7 +244,9 @@ LIST_EXTRAS = (
     " (SELECT MAX(occurred_at) FROM activity WHERE company_id = company.id"
     " AND julianday(occurred_at) <= julianday('now')) AS last_activity_at,"
     # The oldest open question: a screen shows it as the next task when no open task has a due date.
-    f" {questions.NEXT_QUESTION}"
+    f" {questions.NEXT_QUESTION},"
+    # The service whose scores are the company's, by the name it has now (specs/110-service-scores/spec.md).
+    " (SELECT json_object('id', id, 'name', name) FROM service WHERE id = company.lead_service_id) AS lead_service"
 )
 
 
@@ -365,35 +367,40 @@ SortOrder = Annotated[
     Query(description="asc or desc. Default: asc for name, place, postal_code, stage, and next_task; desc for created, fit, need, recommendation (Reach out first), and last_activity."),
 ]
 
-# The answers that a quick reason is made from: those of the questions in use (specs/106-company-list-filters/spec.md).
+# The answers that a quick reason is made from: those of the questions that are in the scores of the
+# company's lead service (specs/106-company-list-filters/spec.md, specs/110-service-scores/spec.md).
 # Binds: the ids of the companies, as one JSON list.
 REASON_ANSWERS = (
     "SELECT a.company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json"
-    " FROM rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id"
+    " FROM rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id JOIN company o ON o.id = a.company_id"
     " WHERE a.company_id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND c.scored = 1"
-    # as scoring.in_use: a general FIT question, or a question about a service that is active
+    # as scoring.about for the lead service: a general FIT question, or a question that names it while it is active
     " AND ((c.section = 'FIT' AND NOT EXISTS (SELECT 1 FROM rubric_criterion_service WHERE criterion_id = c.id)) OR EXISTS (SELECT 1 FROM rubric_criterion_service l"
-    " JOIN service s ON s.id = l.service_id WHERE l.criterion_id = c.id AND s.active = 1))"
+    " JOIN service s ON s.id = l.service_id WHERE l.criterion_id = c.id AND l.service_id = o.lead_service_id AND s.active = 1))"
 )
+SKIP_LIMITS = "SELECT key, value FROM setting WHERE key IN ('score.skip.max_fit', 'score.skip.max_need')"
+
+
+def skip_limits(settings: list[Row]) -> dict[str, float]:
+    """The limits below which a service is a Skip, which a quick reason is told. A missing or damaged setting is the default."""
+    limits = dict(DEFAULT_THRESHOLDS)
+    for setting in settings:
+        limits[setting["key"]] = whole_setting(setting["value"], int(limits[setting["key"]]), 0)
+    return limits
 
 
 async def add_reasons(database: Any, rows: list[Row]) -> None:
-    """Give each company of a page its quick reason: one line for a Skip or a Reach out, else none. One
-    read for the whole page. Nothing is stored: a reason follows the answers that are in effect."""
+    """Give each company of a page its quick reason: one line for a Skip or a Reach out of its lead
+    service, else none. One read for the whole page. Nothing is stored: a reason follows the answers
+    that are in effect."""
     ids = [row["id"] for row in rows if row["recommendation"] in ("SKIP", "REACH_OUT")]
     answers: dict[str, list[Row]] = {}
     limits = dict(DEFAULT_THRESHOLDS)
     if ids:
-        found, settings = await database.batch(
-            [
-                database.prepare(REASON_ANSWERS).bind(json.dumps(ids)),
-                database.prepare("SELECT key, value FROM setting WHERE key IN ('score.skip.max_fit', 'score.skip.max_need')"),
-            ]
-        )
+        found, settings = await database.batch([database.prepare(REASON_ANSWERS).bind(json.dumps(ids)), database.prepare(SKIP_LIMITS)])
         for answer in found["results"]:
             answers.setdefault(answer["company_id"], []).append(answer)
-        for setting in settings["results"]:
-            limits[setting["key"]] = whole_setting(setting["value"], int(limits[setting["key"]]), 0)
+        limits = skip_limits(settings["results"])
     for row in rows:
         row["reason"] = quick_reason(row["recommendation"], row["fit_score"], row["need_score"], limits, answers.get(row["id"], []))
 
@@ -425,7 +432,7 @@ async def list_companies(
     try:
         # The columns come before the conditions in the statement, and so do their values.
         result = await read_page(db(request), sql, [*contact_binds, *params], limit, cursor)
-        result["results"] = [with_matches(nested(nested(row, "next_task"), "next_question")) for row in result["results"]]
+        result["results"] = [with_matches(nested(nested(nested(row, "next_task"), "next_question"), "lead_service")) for row in result["results"]]
     except Exception as e:
         return failed(request, "list_companies", e)
     try:
@@ -1287,7 +1294,8 @@ async def update_service(request: Request, service_id: str, body: dict[str, Any]
 
     if not changed:
         return JSONResponse(current)
-    rescore = "offered" in changed or "active" in changed
+    # The order of the services is the last thing that decides a lead service (specs/110-service-scores/spec.md).
+    rescore = bool({"offered", "active", "sort_order"} & set(changed))
     try:
         await audit(request, f"the service {current['name']}", None, current, changed)  # no company: the Worker log only
         statements = [update(db(request), "service", changed, service_id, stamp=False)]
@@ -1474,19 +1482,21 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
 
 # ---- Answers -------------------------------------------------------------------------------------
 
+# Every active question, with the company's answer beside it. An unanswered one has a null value. Binds: the company, twice.
+ANSWERS_OF = (
+    f"SELECT c.*, {RUBRIC_SERVICES}, a.value, a.points, a.source, a.ai_run_id, a.answered_by, a.answered_at, x.cleared_by, x.cleared_at"
+    f" {RUBRIC_FROM} LEFT JOIN rubric_answer a ON a.criterion_id = c.id AND a.company_id = ?"
+    " LEFT JOIN rubric_cleared x ON x.criterion_id = c.id AND x.company_id = ?"
+    f" WHERE c.active = 1 {RUBRIC_ORDER}"
+)
+
+
 @app.get("/api/v1/companies/{company_id}/answers", response_model=Items[contract.Answer])
 @action(READ)
 async def list_answers(request: Request, company_id: str) -> JSONResponse:
-    # Every criterion in use, with the company's answer beside it. An unanswered one has a null value.
-    sql = (
-        f"SELECT c.*, {RUBRIC_SERVICES}, a.value, a.points, a.source, a.ai_run_id, a.answered_by, a.answered_at, x.cleared_by, x.cleared_at"
-        f" {RUBRIC_FROM} LEFT JOIN rubric_answer a ON a.criterion_id = c.id AND a.company_id = ?"
-        " LEFT JOIN rubric_cleared x ON x.criterion_id = c.id AND x.company_id = ?"
-        f" WHERE c.active = 1 {RUBRIC_ORDER}"
-    )
     try:
         company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
-        result = await db(request).prepare(sql).bind(company_id, company_id).all()
+        result = await db(request).prepare(ANSWERS_OF).bind(company_id, company_id).all()
     except Exception as e:
         return failed(request, "list_answers", e)
     if not company:
@@ -1496,6 +1506,81 @@ async def list_answers(request: Request, company_id: str) -> JSONResponse:
     except Exception as e:
         return failed(request, "read_answers", e)
     return JSONResponse({"items": items})
+
+
+# ---- The scores of each service (specs/110-service-scores/spec.md) -------------------------------
+
+
+@app.get("/api/v1/companies/{company_id}/services", response_model=contract.Counted[contract.CompanyService])
+@action(READ)
+async def company_services(request: Request, company_id: str) -> JSONResponse:
+    """Every active service with the company's stored scores for it, in the order of the services, also
+    one with no score yet. The reason of each is made now, from the answers in effect, as in the list."""
+    database = db(request)
+    try:
+        # One batch, so the scores, the lead service, and the answers are of one moment.
+        company, services, stored, found, settings = await database.batch(
+            [
+                database.prepare("SELECT id, lead_service_id FROM company WHERE id = ?").bind(company_id),
+                database.prepare("SELECT * FROM service WHERE active = 1 ORDER BY sort_order, name, id"),
+                database.prepare("SELECT * FROM company_service WHERE company_id = ?").bind(company_id),
+                database.prepare(ANSWERS_OF).bind(company_id, company_id),
+                database.prepare(SKIP_LIMITS),
+            ]
+        )
+    except Exception as e:
+        return failed(request, "load_company_services", e)
+    if not company["results"]:
+        return error(request, 404)
+    try:
+        answers = [row for row in questions_in_use(with_links(found["results"]), services["results"]) if row["scored"]]
+        limits = skip_limits(settings["results"])
+    except Exception as e:
+        return failed(request, "read_company_services", e)
+    scores: dict[str, Row] = {row["service_id"]: row for row in stored["results"]}
+    items: list[Row] = []
+    for service in services["results"]:
+        own: Row = scores.get(service["id"], {})
+        numbers: Row = {key: own.get(key) for key in ("fit_score", "need_score", "confidence", "recommendation")}
+        about_it = [row for row in answers if about(row, service["id"])]
+        items.append(
+            {
+                "service_id": service["id"],
+                **{key: service[key] for key in ("name", "category", "offered", "sort_order")},
+                "scored": bool(own),
+                "lead": service["id"] == company["results"][0]["lead_service_id"],
+                **numbers,
+                "reason": quick_reason(numbers["recommendation"], numbers["fit_score"], numbers["need_score"], limits, about_it),
+            }
+        )
+    return JSONResponse({"items": items, "total": len(items)})
+
+
+@app.get("/api/v1/companies/{company_id}/services/{service_id}/reasons", response_model=contract.Counted[contract.ServiceReason])
+@action(READ)
+async def service_reasons(request: Request, company_id: str, service_id: str) -> JSONResponse:
+    """Every question that counts for one service, answered or not: the general FIT questions and those
+    that name the service. A retired service has none: it is not scored."""
+    database = db(request)
+    try:
+        company, services, found = await database.batch(
+            [
+                database.prepare("SELECT id FROM company WHERE id = ?").bind(company_id),
+                database.prepare("SELECT * FROM service"),
+                database.prepare(ANSWERS_OF).bind(company_id, company_id),
+            ]
+        )
+    except Exception as e:
+        return failed(request, "load_service_reasons", e)
+    service = next((row for row in services["results"] if row["id"] == service_id), None)
+    if not company["results"] or not service:
+        return error(request, 404)
+    try:
+        used = questions_in_use(with_links(found["results"]), services["results"]) if service["active"] else []
+    except Exception as e:
+        return failed(request, "read_service_reasons", e)
+    items = [{**row, "effect": effect(row)} for row in used if about(row, service_id)]
+    return JSONResponse({"items": items, "total": len(items)})
 
 
 # For each question, the answer of the applied run with the latest moment: what a hand-back puts in place.
@@ -1929,12 +2014,12 @@ async def hand_back_fact(request: Request, company_id: str, body: dict[str, Any]
 
 # ---- Today ---------------------------------------------------------------------------------------
 
-# The offered service with the highest Need of the company (specs/087-today-need-service/spec.md).
+# The company's lead service, with its Need (specs/087-today-need-service/spec.md). It was the offered
+# service with the highest Need, and is the lead service since specs/110-service-scores/spec.md.
 NEED_SERVICE = (
     "(SELECT json_object('service_id', s.id, 'name', s.name, 'need_score', cs.need_score)"
     " FROM company_service cs JOIN service s ON s.id = cs.service_id"
-    " WHERE cs.company_id = company.id AND s.offered = 1 AND s.active = 1 AND cs.need_score IS NOT NULL"
-    " ORDER BY cs.need_score DESC, s.sort_order, s.id LIMIT 1) AS need_service"
+    " WHERE cs.company_id = company.id AND cs.service_id = company.lead_service_id) AS need_service"
 )
 
 

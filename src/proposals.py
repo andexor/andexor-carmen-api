@@ -47,11 +47,12 @@ PROPOSAL_MIN_NEED = "COALESCE((SELECT CAST(value AS INTEGER) FROM setting WHERE 
 
 
 # Offered services the company does not already have, the best match first. ?2 is an agreement whose
-# services are left out too: the one that was just completed, in the email.
+# services are left out too: the one that was just completed, in the email. A service that is a Skip by
+# its own numbers is not proposed, however high its Need (Ed, 2026-12-08, specs/110-service-scores/spec.md).
 PROPOSED_SERVICES = (
     "SELECT s.id AS service_id, s.name, s.category, cs.need_score, cs.confidence FROM company_service cs"
     " JOIN service s ON s.id = cs.service_id WHERE cs.company_id = ?1 AND s.offered = 1 AND s.active = 1"
-    f" AND cs.need_score >= {PROPOSAL_MIN_NEED}"
+    f" AND cs.need_score >= {PROPOSAL_MIN_NEED} AND cs.recommendation IS NOT 'SKIP'"
     " AND NOT EXISTS (SELECT 1 FROM agreement_service x JOIN agreement a ON a.id = x.agreement_id"
     " WHERE x.service_id = s.id AND a.company_id = ?1 AND (a.status = 'ACTIVE' OR a.id = ?2))"
     " ORDER BY cs.need_score DESC, cs.confidence DESC, s.sort_order, s.id"
@@ -127,11 +128,13 @@ async def proposals_if_applied(database: Any, company_id: str, agreement_id: str
     taken = {row["service_id"] for row in held["results"]}
     minimum = floor["results"][0]["floor"]
     wanted: list[Row] = [
-        {"service_id": service["id"], "name": service["name"], "category": service.get("category"), **scores["services"][service["id"]]}
+        {"service_id": service["id"], "name": service["name"], "category": service.get("category"), **{key: scores["services"][service["id"]][key] for key in ("need_score", "confidence")}}
         for service in sorted(services, key=lambda row: (row.get("sort_order") or 0, row["id"]))
         if service["id"] in scores["services"] and service["offered"] and service.get("active", 1) and service["id"] not in taken
+        and scores["services"][service["id"]]["recommendation"] != "SKIP"  # as PROPOSED_SERVICES
     ]
-    wanted = sorted((row for row in wanted if row["need_score"] >= minimum), key=lambda row: (-row["need_score"], -(row["confidence"] or 0)))
+    # A service that is scored by its Fit alone has no Need, and is not proposed.
+    wanted = sorted((row for row in wanted if row["need_score"] is not None and row["need_score"] >= minimum), key=lambda row: (-row["need_score"], -(row["confidence"] or 0)))
     reasons = {row["criterion_id"]: row["rationale"] for row in why["results"]}
     now: dict[str, Row] = {row["criterion_id"]: row for row in shown["results"]}
     answers: list[Row] = []

@@ -23,7 +23,7 @@ from scoring import Row, notable, points, score
 # The arithmetic is in scoring.py. Here the rubric is read, and the scores are written.
 
 SERVICE_SCORES_OF = (
-    "SELECT cs.service_id, s.name, s.offered, cs.need_score, cs.confidence FROM company_service cs"
+    "SELECT cs.service_id, s.name, s.offered, cs.fit_score, cs.need_score, cs.confidence, cs.recommendation FROM company_service cs"
     " JOIN service s ON s.id = cs.service_id WHERE cs.company_id = ? ORDER BY cs.need_score DESC, s.sort_order, s.id"
 )
 
@@ -72,7 +72,10 @@ SCORE_TRIES = 5  # enough for five writers of one company at the same moment; me
 
 
 # What a writer of scores reads of the company. score_writes needs all of it.
-SCORED_COMPANY = "SELECT id, name, domain, fit_score, need_score, recommendation, score_token FROM company"
+SCORED_COMPANY = (
+    "SELECT id, name, domain, fit_score, need_score, recommendation, score_token, lead_service_id,"
+    " (SELECT name FROM service WHERE id = company.lead_service_id) AS lead_service_name FROM company"
+)
 
 
 async def scores_moved(database: Any, companies: list[Row]) -> bool:
@@ -91,7 +94,9 @@ async def scores_moved(database: Any, companies: list[Row]) -> bool:
 
 
 def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
-    """The statements that store a company's scores, with a timeline entry when the change is notable.
+    """The statements that store a company's scores, with a timeline entry when the change is notable:
+    the scores of each service, the lead service, and the company's own, which are the lead's. Nothing
+    else writes company.lead_service_id or a row of company_service (specs/110-service-scores/spec.md).
 
     company is a row of SCORED_COMPANY: the id, the scores before the change, and the mark that was
     read with the answers. The statements go through only while that mark is still the stored one.
@@ -105,17 +110,25 @@ def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
         row = {"company_id": company_id, "service_id": service_id, **own}
         statements.append(insert(database, "company_service", row))
     sql = (
-        "UPDATE company SET fit_score = ?, need_score = ?, confidence = ?, recommendation = ?, score_token = ?,"
+        "UPDATE company SET fit_score = ?, need_score = ?, confidence = ?, recommendation = ?, lead_service_id = ?, score_token = ?,"
         f" scored_at = {NOW}, updated_at = {NOW} WHERE id = ?"
     )
-    values = [scores[key] for key in ("fit_score", "need_score", "confidence", "recommendation")]
+    values = [scores[key] for key in ("fit_score", "need_score", "confidence", "recommendation", "lead_service_id")]
     statements.append(database.prepare(sql).bind(*values, str(uuid.uuid4()), company_id))
     if notable(company, scores):
 
         def moved(key: str) -> str:
             return f"from {company.get(key) if company.get(key) is not None else 'nothing'} to {scores[key] if scores[key] is not None else 'nothing'}"
 
-        change = f"The scores have changed: Fit {moved('fit_score')}, Need {moved('need_score')}, and the recommendation {moved('recommendation')}."
+        sentences: list[str] = []
+        # A new lead service with the same numbers says only that: no "from 40 to 40".
+        if any(company.get(key) != scores[key] for key in ("fit_score", "need_score", "recommendation")):
+            sentences.append(f"The scores have changed: Fit {moved('fit_score')}, Need {moved('need_score')}, and the recommendation {moved('recommendation')}.")
+        if company.get("lead_service_id") != scores["lead_service_id"]:
+            # By name, as a person reads it. A service whose name cannot be read is named by its id.
+            was, now = (row.get("lead_service_name") or row.get("lead_service_id") or "nothing" for row in (company, scores))
+            sentences.append(f"The lead service has changed from {was} to {now}.")
+        change = " ".join(sentences)
         log_change(request, change, company_id)
         entry = {
             "id": str(uuid.uuid4()),
@@ -506,5 +519,7 @@ def scores_body(scores: Row, services: list[Row]) -> Row:
         {"service_id": service_id, "name": named[service_id]["name"], "offered": named[service_id]["offered"], **own}
         for service_id, own in scores["services"].items()
     ]
-    per_service.sort(key=lambda row: -row["need_score"])
-    return {**scores, "services": per_service}
+    per_service.sort(key=lambda row: (row["need_score"] is None, -(row["need_score"] or 0)))  # the highest Need first, none last
+    lead = scores["lead_service_id"]
+    body = {key: value for key, value in scores.items() if not key.startswith("lead_service")}
+    return {**body, "services": per_service, "lead_service": {"id": lead, "name": named[lead]["name"]} if lead else None}

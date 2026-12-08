@@ -45,6 +45,7 @@ entity ai_run {
     applied_by : TEXT <<FK>>
     apply_skipped : TEXT <<SRT APPLY_SKIP>>
     proposals_start : TEXT
+    lead_service_id : TEXT <<FK>>
 }
 
 entity ai_run_answer {
@@ -97,6 +98,11 @@ entity rubric_answer {
     ai_run_id : TEXT <<FK>>
 }
 
+entity service {
+  * id : TEXT <<PK>>
+}
+
+ai_run }o--o| service : lead_service_id
 ai_run }o--o| app_user : applied_by
 ai_run }o--o| app_user : requested_by
 ai_run }o--o| ai_run : input_run_id
