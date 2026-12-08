@@ -18,6 +18,8 @@ entity company_service {
   --
     need_score : INTEGER
     confidence : INTEGER
+    fit_score : INTEGER
+    recommendation : TEXT <<SRT RECOMMENDATION>>
 }
 
 entity service {

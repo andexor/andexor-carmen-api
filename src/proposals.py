@@ -127,11 +127,12 @@ async def proposals_if_applied(database: Any, company_id: str, agreement_id: str
     taken = {row["service_id"] for row in held["results"]}
     minimum = floor["results"][0]["floor"]
     wanted: list[Row] = [
-        {"service_id": service["id"], "name": service["name"], "category": service.get("category"), **scores["services"][service["id"]]}
+        {"service_id": service["id"], "name": service["name"], "category": service.get("category"), **{key: scores["services"][service["id"]][key] for key in ("need_score", "confidence")}}
         for service in sorted(services, key=lambda row: (row.get("sort_order") or 0, row["id"]))
         if service["id"] in scores["services"] and service["offered"] and service.get("active", 1) and service["id"] not in taken
     ]
-    wanted = sorted((row for row in wanted if row["need_score"] >= minimum), key=lambda row: (-row["need_score"], -(row["confidence"] or 0)))
+    # A service that is scored by its Fit alone has no Need, and is not proposed.
+    wanted = sorted((row for row in wanted if row["need_score"] is not None and row["need_score"] >= minimum), key=lambda row: (-row["need_score"], -(row["confidence"] or 0)))
     reasons = {row["criterion_id"]: row["rationale"] for row in why["results"]}
     now: dict[str, Row] = {row["criterion_id"]: row for row in shown["results"]}
     answers: list[Row] = []

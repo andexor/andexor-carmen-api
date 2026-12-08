@@ -513,7 +513,8 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
             answer["rationale"] = f"{answer.get('rationale') or ''} {what_carmen_knows(by_id[answer['criterion_id']], research, given)}".strip()
     statements = [insert(database, "ai_run_answer", {"ai_run_id": run["id"], **answer}) for answer in answers]
     statements += [
-        insert(database, "ai_run_service", {"ai_run_id": run["id"], "service_id": service_id, **own})
+        # A run keeps the Need of each service. Its Fit for each is not stored (specs/110-service-scores/spec.md).
+        insert(database, "ai_run_service", {"ai_run_id": run["id"], "service_id": service_id, "need_score": own["need_score"], "confidence": own["confidence"]})
         for service_id, own in scores["services"].items()
     ]
     # What the adapter left unknown with a note. A measured question that code answered is not unknown.

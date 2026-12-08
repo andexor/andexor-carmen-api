@@ -68,6 +68,7 @@ ai_run_service }o--|| service
 ai_run_service }o--|| ai_run
 ai_run_unknown }o--|| rubric_criterion
 ai_run_unknown }o--|| ai_run
+company }o--o| service
 company }o--o| app_user
 company }o--o| import_batch
 company_note }o--o| app_user

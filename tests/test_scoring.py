@@ -12,6 +12,8 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
 
+from collections.abc import Mapping  # noqa: E402
+
 import scoring  # noqa: E402
 
 Row = dict[str, Any]
@@ -143,7 +145,13 @@ class Measured(unittest.TestCase):
         self.assertEqual(scoring.points(self.FAST, "NO"), 0.0)
 
 
+def scored(fit: int | None, need: int | None, confidence: int, recommendation: str) -> Row:
+    return {"fit_score": fit, "need_score": need, "confidence": confidence, "recommendation": recommendation}
+
+
 class Score(unittest.TestCase):
+    """specs/110-service-scores/spec.md: a score is always the score of one service."""
+
     def setUp(self):
         self.criteria = [
             criterion("f1", weight=3),
@@ -159,19 +167,41 @@ class Score(unittest.TestCase):
         return scoring.score(changes.get("criteria", self.criteria), answers, changes.get("services", self.services), changes.get("thresholds", {}))
 
     def test_nothing_answered(self):
-        self.assertEqual(self.score({}), {"fit_score": None, "need_score": None, "confidence": 0, "recommendation": None, "services": {}})
+        nothing: Row = {"fit_score": None, "need_score": None, "confidence": None, "recommendation": None, "services": {}, "lead_service_id": None, "lead_service_name": None}
+        self.assertEqual(self.score({}), nothing)
+        # General answers alone score no service: every service would show the same Fit.
+        self.assertEqual(self.score({"f1": "YES", "f2": "NO"}), nothing)
 
     def test_fit_is_weighted_over_answered_criteria_only(self):
-        self.assertEqual(self.score({"f1": "YES"})["fit_score"], 100)
-        self.assertEqual(self.score({"f1": "YES", "f2": "NO"})["fit_score"], 75)
-        self.assertEqual(self.score({"f1": "NO", "f2": "YES", "f3": "5"})["fit_score"], 50)
+        self.assertEqual(self.score({"f1": "YES", "a1": "NO"})["fit_score"], 100)
+        self.assertEqual(self.score({"f1": "YES", "f2": "NO", "a1": "NO"})["fit_score"], 75)
+        self.assertEqual(self.score({"f1": "NO", "f2": "YES", "f3": "5", "a1": "NO"})["fit_score"], 50)
 
-    def test_need_is_the_highest_offered_service(self):
-        # A need is where the answer is NO: the heavy web question is NO, so web is the greater need.
+    def test_each_service_has_its_own_scores_and_the_company_has_those_of_its_lead(self):
+        # A need is where the answer is NO: the heavy web question is NO, so web has the need.
         result = self.score({"a1": "NO", "a2": "YES", "b1": "YES"})
-        self.assertEqual(result["services"], {"web": {"need_score": 80, "confidence": 100}, "seo": {"need_score": 0, "confidence": 100}})
-        self.assertEqual(result["need_score"], 80)
-        self.assertIsNone(result["fit_score"])
+        self.assertEqual(result["services"], {"web": scored(None, 80, 45, "MAYBE"), "seo": scored(None, 0, 25, "SKIP")})
+        self.assertEqual({key: result[key] for key in scored(0, 0, 0, "")}, result["services"]["web"])
+        self.assertEqual(result["lead_service_id"], "web")
+
+    def test_a_fit_question_about_a_service_is_in_the_fit_of_that_service_alone(self):
+        # specs/101-service-scores/spec.md, User Story 1.1: no marketing budget does not end the conversation.
+        criteria = [
+            {**criterion("marketing-budget", weight=3), "service_ids": ["growth", "leads"]},
+            {**criterion("technology-budget", weight=3), "service_ids": ["seo"]},
+            criterion("fast", weight=3, service="seo"),
+            criterion("active", weight=3, service="growth"),
+        ]
+        services = [{**service("growth"), "name": "Growth", "sort_order": 1}, {**service("leads"), "sort_order": 2}, {**service("seo"), "name": "Search", "sort_order": 3}]
+        result = scoring.score(criteria, {"marketing-budget": "NO", "technology-budget": "YES", "fast": "NO"}, services, {})
+        self.assertEqual(result["services"]["growth"], scored(0, None, 50, "SKIP"))
+        self.assertEqual(result["services"]["leads"], scored(0, None, 100, "SKIP"))
+        self.assertEqual(result["services"]["seo"], scored(100, 100, 100, "REACH_OUT"))
+        self.assertEqual((result["recommendation"], result["lead_service_id"], result["lead_service_name"]), ("REACH_OUT", "seo", "Search"))
+        # The marketing answers change, and the other service stays as it was.
+        for marketing in ({"marketing-budget": "YES", "active": "NO"}, {"active": "YES"}, {}):
+            again = scoring.score(criteria, {"technology-budget": "YES", "fast": "NO", **marketing}, services, {})
+            self.assertEqual(again["services"]["seo"], result["services"]["seo"], marketing)
 
     def test_a_good_answer_means_little_need(self):
         # Questions are worded so that yes or a high value is good. The engine turns that into need.
@@ -180,32 +210,34 @@ class Score(unittest.TestCase):
         rated = [criterion("r", "RATING", service="web")]
         self.assertEqual([self.score({"r": value}, criteria=rated)["need_score"] for value in ("5", "4", "0")], [0, 20, 100])
         # Fit is not turned around: a good answer raises it.
-        self.assertEqual(self.score({"f1": "YES"})["fit_score"], 100)
+        self.assertEqual(self.score({"f1": "YES", "a1": "NO"})["fit_score"], 100)
 
-    def test_a_service_not_offered_is_recorded_but_does_not_count(self):
+    def test_a_service_not_offered_is_scored_and_is_never_the_lead(self):
         services = [service("web", offered=0), service("seo")]
         result = self.score({"a1": "NO", "b1": "YES", "f1": "YES"}, services=services)
-        self.assertEqual(result["services"]["web"], {"need_score": 100, "confidence": 80})
-        self.assertEqual(result["need_score"], 0)
-        self.assertEqual(result["confidence"], 63)  # (3 + 2) of (6 + 2); the web criteria are not in play
+        self.assertEqual(result["services"]["web"], scored(100, 100, 64, "REACH_OUT"))
+        self.assertEqual((result["lead_service_id"], result["recommendation"], result["need_score"], result["confidence"]), ("seo", "SKIP", 0, 63))
+        only = self.score({"a1": "NO", "f1": "YES"}, services=services)  # nothing that is offered has a score
+        self.assertEqual((only["lead_service_id"], only["recommendation"], only["fit_score"], list(only["services"])), (None, None, None, ["web"]))
 
-    def test_confidence_is_answered_weight_over_weight_in_play(self):
-        self.assertEqual(self.score({"f1": "YES"})["confidence"], 50)  # 3 of the 6 Fit points; no service is in play
-        # One answer puts all of that service's criteria in play, and only that service's.
-        self.assertEqual(self.score({"f1": "YES", "a1": "YES"})["confidence"], 64)  # (3 + 4) of (6 + 5)
-        self.assertEqual(self.score({"f1": "YES", "a1": "YES", "a2": "NO"})["confidence"], 73)  # (3 + 5) of (6 + 5)
-        self.assertEqual(self.score({"f1": "YES", "a1": "YES", "b1": "NO"})["confidence"], 69)  # (3 + 4 + 2) of (6 + 5 + 2)
+    def test_confidence_is_answered_weight_over_the_weight_of_the_service(self):
+        # One answer puts all of that service's questions in play, the general ones too, and only that service's.
+        self.assertEqual(self.score({"f1": "YES", "a1": "YES"})["services"]["web"]["confidence"], 64)  # (3 + 4) of (6 + 5)
+        self.assertEqual(self.score({"f1": "YES", "a1": "YES", "a2": "NO"})["services"]["web"]["confidence"], 73)  # (3 + 5) of (6 + 5)
+        both = self.score({"f1": "YES", "a1": "YES", "b1": "NO"})["services"]
+        self.assertEqual((both["web"]["confidence"], both["seo"]["confidence"]), (64, 63))  # seo: (3 + 2) of (6 + 2)
         everything = {"f1": "YES", "f2": "YES", "f3": "5", "a1": "YES", "a2": "YES", "b1": "YES"}
-        self.assertEqual(self.score(everything)["confidence"], 100)
+        self.assertEqual({own["confidence"] for own in self.score(everything)["services"].values()}, {100})
 
     def test_retired_criteria_and_services_are_ignored(self):
         criteria = [*self.criteria, criterion("old", weight=10, active=0), criterion("gone", weight=10, service="dead")]
         services = [*self.services, service("dead", active=0)]
-        answers = {"f1": "YES", "old": "NO", "gone": "YES"}
-        self.assertEqual(self.score(answers, criteria=criteria, services=services), self.score({"f1": "YES"}))
+        answers = {"f1": "YES", "a1": "NO", "old": "NO", "gone": "YES"}
+        self.assertEqual(self.score(answers, criteria=criteria, services=services), self.score({"f1": "YES", "a1": "NO"}))
 
     def test_a_value_that_no_longer_suits_counts_as_unknown(self):
-        self.assertEqual(self.score({"f1": "YES", "f3": "YES"}), self.score({"f1": "YES"}))
+        self.assertEqual(self.score({"f1": "YES", "f3": "YES", "a1": "NO"}), self.score({"f1": "YES", "a1": "NO"}))
+        self.assertEqual(self.score({"a1": "MAYBE"})["services"], {})  # and scores no service
 
     def test_recommendation(self):
         high = {"f1": "YES", "f2": "YES", "f3": "5", "a1": "NO", "a2": "NO", "b1": "NO"}  # a good fit with every need
@@ -214,8 +246,7 @@ class Score(unittest.TestCase):
         self.assertEqual(self.score({"f2": "YES", "a2": "NO"})["recommendation"], "MAYBE")  # confidence 18 is too low
         self.assertEqual(self.score({"f1": "NO", "a1": "NO"})["recommendation"], "SKIP")
         self.assertEqual(self.score({"f1": "YES", "a1": "YES"})["recommendation"], "SKIP")  # a good fit with no need
-        self.assertEqual(self.score({"f1": "YES"})["recommendation"], "MAYBE")  # Need is unknown, not low
-        self.assertEqual(self.score({"f1": "NO"})["recommendation"], "SKIP")
+        self.assertEqual(self.score({"a1": "NO"})["recommendation"], "MAYBE")  # Fit is unknown, not low
         self.assertEqual(self.score({"f3": "2", "a1": "NO"})["recommendation"], "MAYBE")  # Fit 40
 
     def test_thresholds_come_from_the_settings(self):
@@ -226,11 +257,43 @@ class Score(unittest.TestCase):
         self.assertEqual(self.score(answers, thresholds=strict)["recommendation"], "MAYBE")
 
     def test_halves_round_up(self):
-        criteria = [criterion("x", "RATING", weight=1), criterion("y", weight=7)]
-        self.assertEqual(self.score({"x": "5", "y": "NO"}, criteria=criteria)["fit_score"], 13)  # 12.5
+        need = criterion("n", service="web")
+        criteria = [criterion("x", "RATING", weight=1), criterion("y", weight=7), need]
+        self.assertEqual(self.score({"x": "5", "y": "NO", "n": "NO"}, criteria=criteria)["fit_score"], 13)  # 12.5
         # 22.5, although 3 x 0.3 is a little under 0.9 in floating point.
         choice = criterion("c", "CHOICE", weight=3, config={"choices": [{"code": "A", "points": 0.3}]})
-        self.assertEqual(self.score({"c": "A", "y": "NO"}, criteria=[choice, criterion("y", weight=1)])["fit_score"], 23)
+        self.assertEqual(self.score({"c": "A", "y": "NO", "n": "NO"}, criteria=[choice, criterion("y", weight=1), need])["fit_score"], 23)
+
+
+class Lead(unittest.TestCase):
+    """The lead service: the recommendation, then the lower of Fit and Need, then their sum, then the order of the services."""
+
+    def lead(self, numbers: Mapping[str, tuple[str | None, str | None]], **order: int) -> str | None:
+        """Each service with the rating that is its Fit and the rating that is its Need: 5 is a Fit of 100, and a Need of 0."""
+        criteria: list[Row] = []
+        answers: Row = {}
+        for name, (fit, need) in numbers.items():
+            criteria += [{**criterion(f"{name}-fit", "RATING"), "service_ids": [name]}, criterion(f"{name}-need", "RATING", service=name)]
+            answers.update({key: value for key, value in ((f"{name}-fit", fit), (f"{name}-need", need)) if value is not None})
+        services = [{**service(name), "sort_order": order.get(name, 0)} for name in numbers]
+        return scoring.score(criteria, answers, services, {})["lead_service_id"]
+
+    def test_the_best_recommendation_leads(self):
+        self.assertEqual(self.lead({"a": ("3", "3"), "b": ("4", "0"), "c": ("5", "5")}), "b")  # a Maybe, a Reach out, a Skip
+        self.assertEqual(self.lead({"a": ("5", "5"), "b": ("3", "3")}), "b")  # a Maybe before a Skip, whatever the numbers
+
+    def test_then_the_lower_of_fit_and_need_then_their_sum(self):
+        self.assertEqual(self.lead({"a": ("5", "2"), "b": ("4", "1")}), "b")  # both Reach out: 100 and 60, against 80 and 80
+        self.assertEqual(self.lead({"a": ("3", "2"), "b": ("3", "0")}), "b")  # the lower is 60 in both: 120 in all, against 160
+        self.assertEqual(self.lead({"a": ("3", "3"), "b": ("2", "1")}), "b")  # both Maybe, the lower is 40 in both: 100 against 120
+        self.assertEqual(self.lead({"a": (None, "0"), "b": ("2", "3")}), "b")  # a missing number counts as -1
+
+    def test_then_the_order_of_the_services_and_a_skip_still_leads(self):
+        same = {"b": ("3", "3"), "a": ("3", "3")}
+        self.assertEqual(self.lead(same, a=2, b=1), "b")
+        self.assertEqual(self.lead(same), "a")  # the same place: by id, so that it never depends on the order of a read
+        self.assertEqual(self.lead({"a": ("0", "5"), "b": ("1", "5")}), "b")  # every service a Skip: the one that came closest
+        self.assertIsNone(self.lead({"a": (None, None)}))
 
 
 class Notable(unittest.TestCase):
@@ -244,6 +307,7 @@ class Notable(unittest.TestCase):
             ({"need_score": 46}, False),
             ({"recommendation": "SKIP"}, True),
             ({"fit_score": None}, True),
+            ({"lead_service_id": "seo"}, True),
         ]
         for change, expected in cases:
             self.assertEqual(scoring.notable(base, {**base, **change}), expected, repr(change))
@@ -276,20 +340,20 @@ class QuestionServices(unittest.TestCase):
     def test_a_shared_question_counts_fully_in_each_of_its_services(self):
         criteria = [criterion("n1", service="s1"), self.shared()]
         found = scoring.score(criteria, {"n1": "YES", "n2": "NO"}, [service("s1"), service("s2")], {})
-        self.assertEqual(found["services"], {"s1": {"need_score": 50, "confidence": 100}, "s2": {"need_score": 100, "confidence": 100}})
+        self.assertEqual(found["services"], {"s1": scored(None, 50, 100, "MAYBE"), "s2": scored(None, 100, 100, "MAYBE")})
         self.assertEqual(found["need_score"], 100)
 
     def test_a_question_kept_out_of_the_score_counts_nowhere(self):
         criteria = [criterion("n1", service="s1"), self.shared(scored=0), {**criterion("f1"), "scored": 0}]
         found = scoring.score(criteria, {"n1": "YES", "n2": "NO", "f1": "NO"}, [service("s1"), service("s2")], {})
-        self.assertEqual((found["services"], found["fit_score"], found["confidence"]), ({"s1": {"need_score": 0, "confidence": 100}}, None, 100))
+        self.assertEqual((found["services"], found["fit_score"], found["confidence"]), ({"s1": scored(None, 0, 100, "SKIP")}, None, 100))
 
     def test_a_question_about_retired_services_alone_is_in_no_score(self):
-        retired = {**criterion("f2"), "service_ids": ["s2"]}
-        found = scoring.score([criterion("f1"), retired], {"f1": "YES"}, [service("s1"), service("s2", active=0)], {})
+        retired, need = {**criterion("f2"), "service_ids": ["s2"]}, criterion("n1", service="s1")
+        found = scoring.score([criterion("f1"), retired, need], {"f1": "YES", "n1": "NO"}, [service("s1"), service("s2", active=0)], {})
         self.assertEqual((found["fit_score"], found["confidence"]), (100, 100))  # the question that is not asked does not lower confidence
-        found = scoring.score([criterion("f1"), retired], {"f1": "YES", "f2": "NO"}, [service("s1"), service("s2", active=0)], {})
-        self.assertEqual(found["fit_score"], 100)  # and an old answer to it counts no more
+        found = scoring.score([criterion("f1"), retired, need], {"f1": "YES", "f2": "NO", "n1": "NO"}, [service("s1"), service("s2", active=0)], {})
+        self.assertEqual((found["fit_score"], list(found["services"])), (100, ["s1"]))  # and an old answer to it counts no more
 
     def test_a_question_is_asked_while_one_of_its_services_is_active(self):
         general, stray = criterion("f1"), {**criterion("n9"), "section": "NEED"}

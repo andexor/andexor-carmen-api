@@ -18,6 +18,12 @@ entity ai_run_service {
   * service_id : TEXT <<PK>> <<FK>>
 }
 
+entity company {
+  * id : TEXT <<PK>>
+  --
+    lead_service_id : TEXT <<FK>>
+}
+
 entity company_service {
   * company_id : TEXT <<PK>> <<FK>>
   * service_id : TEXT <<PK>> <<FK>>
@@ -45,6 +51,7 @@ entity service {
 
 agreement_service }o--|| service : service_id
 ai_run_service }o--|| service : service_id
+company }o--o| service : lead_service_id
 company_service }o--|| service : service_id
 deal_service }o--|| service : service_id
 rubric_criterion_service }o--|| service : service_id

@@ -231,6 +231,7 @@ class Company(Row):
     logo_key: str | None
     geographic_scale: str = Field(description="A code of the SRT domain GEOGRAPHIC_SCALE")
     geographic_scale_by_person: int = Field(description="0 or 1")
+    lead_service_id: str | None
 
 
 class CompanyNote(Row):
@@ -252,6 +253,8 @@ class CompanyService(Row):
     service_id: str
     need_score: int | None
     confidence: int | None
+    fit_score: int | None
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
 
 
 class Contact(Row):

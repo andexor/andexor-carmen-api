@@ -366,14 +366,16 @@ class Handlers(Harness):
         self.assertEqual(found["c1"], ({"id": "t2", "title": "Sooner", "due_date": "2030-01-01"}, "2022-01-01T00:00:00Z"))
         self.assertEqual(found["c2"], (None, None))
 
-    def test_a_top_lead_names_the_offered_service_with_the_highest_need(self):
+    def test_a_top_lead_names_its_lead_service_with_its_need(self):
         self.put("UPDATE company SET recommendation = 'MAYBE' WHERE id IN ('c1', 'c2')")
         self.put("INSERT INTO service (id, name, category, offered) VALUES ('x-low', 'Low', 'TECHNICAL', 1), ('x-high', 'High', 'TECHNICAL', 1), ('x-off', 'Off', 'TECHNICAL', 0)")
         self.put("INSERT INTO company_service (company_id, service_id, need_score) VALUES ('c1', 'x-low', 20), ('c1', 'x-high', 80), ('c1', 'x-off', 99)")
+        # The lead service, which the scores chose, also where another service has a higher Need (specs/110-service-scores/spec.md).
+        self.put("UPDATE company SET lead_service_id = 'x-low' WHERE id = 'c1'")
         status, answer = self.call(api.today, limit=50, cursor=0)
         self.assertEqual(status, 200)
         found = {lead["id"]: lead["need_service"] for lead in answer["top_leads"]}
-        self.assertEqual(found, {"c1": {"service_id": "x-high", "name": "High", "need_score": 80}, "c2": None})
+        self.assertEqual(found, {"c1": {"service_id": "x-low", "name": "Low", "need_score": 20}, "c2": None})
 
     def test_the_user_list_holds_every_user_also_an_inactive_one(self):
         self.put("UPDATE app_user SET active = 0 WHERE id = 'u2'")
@@ -1978,7 +1980,7 @@ class CompanyList(Harness):
 
     def setUp(self) -> None:
         super().setUp()
-        self.put("UPDATE company SET city = 'Atlanta', region = 'GA', postal_code = '30301', recommendation = 'REACH_OUT', fit_score = 80, need_score = 70, geographic_scale = 'LOCAL' WHERE id = 'c1'")
+        self.put("UPDATE company SET city = 'Atlanta', region = 'GA', postal_code = '30301', recommendation = 'REACH_OUT', fit_score = 80, need_score = 70, geographic_scale = 'LOCAL', lead_service_id = 'web-development' WHERE id = 'c1'")
         self.put("UPDATE company SET city = 'Portland', region = 'OR', postal_code = '97201', stage = 'PROSPECT', recommendation = 'SKIP', fit_score = 10, need_score = 50 WHERE id = 'c2'")
         self.put("INSERT INTO company (id, name, stage, city, region) VALUES ('c3', 'Gamma', 'LEAD', 'Atlanta', 'GA'), ('c4', 'Delta', 'CUSTOMER', 'Macon', NULL)")
         for company, criterion, value, earned in (("c1", self.WEBSITE, "NO", 0), ("c1", self.DECIDER, "YES", 1), ("c1", self.METRO, "NO", 0), ("c2", self.METRO, "NO", 0), ("c2", self.WEBSITE, "YES", 1)):
@@ -2085,6 +2087,132 @@ class CompanyList(Harness):
         # Equal effects: the higher weight, then the order of the questions.
         tied = [answer("FIT", 2, 0, "Second?", order=2), answer("FIT", 2, 0, "First?", order=1), answer("FIT", 4, 0.5, "Heavier?")]
         self.assertEqual(scoring.quick_reason("SKIP", 0, 50, limits, tied), "Heavier? No.")
+
+
+class ServiceScores(Harness):
+    """specs/110-service-scores/spec.md: every service is scored on its own, and the company has the scores of its lead service."""
+
+    SEO = {"id": "technical-seo", "name": "Technical SEO"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put("UPDATE rubric_criterion SET active = 0")  # the questions of this test alone
+        self.marketing = self.make("Is there a marketing budget?", section="FIT", service_ids=["growth-marketing", "lead-generation"])
+        self.technology = self.make("Is there a technology budget?", section="FIT", service_ids=["technical-seo"])
+        self.fast = self.make("Is the site fast?", service_ids=["technical-seo"])
+        self.leads = self.make("Do they have enough leads?", service_ids=["lead-generation"])
+        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
+
+    def make(self, prompt: str, **body: Any) -> str:
+        status, question = self.call(api.create_criterion, body={"prompt": prompt, "weight": 3, **body})
+        self.assertEqual(status, 201, body)
+        return question["id"]
+
+    def answer(self, **values: str) -> dict[str, Any]:
+        entries = [{"criterion_id": getattr(self, name), "value": value} for name, value in values.items()]
+        status, found = self.call(api.set_answers, company_id="c1", body={"answers": entries})
+        self.assertEqual(status, 200)
+        return found
+
+    def stored(self, service: str) -> list[Any]:
+        return self.database.link.execute("SELECT fit_score, need_score, confidence, recommendation FROM company_service WHERE company_id = 'c1' AND service_id = ?", (service,)).fetchall()
+
+    def company(self) -> tuple[Any, ...]:
+        return self.database.link.execute("SELECT stage, lead_service_id, recommendation, fit_score, need_score, confidence FROM company WHERE id = 'c1'").fetchone()
+
+    def test_no_marketing_budget_does_not_end_the_conversation(self):
+        # specs/101-service-scores/spec.md, User Story 1.1, on the real schema with questions this test made.
+        found = self.answer(marketing="NO", technology="YES", fast="NO")
+        by = {row["service_id"]: row for row in found["services"]}
+        self.assertEqual({name: row["recommendation"] for name, row in by.items()}, {"growth-marketing": "SKIP", "lead-generation": "SKIP", "technical-seo": "REACH_OUT"})
+        self.assertEqual((found["recommendation"], found["fit_score"], found["need_score"], found["lead_service"]), ("REACH_OUT", 100, 100, self.SEO))
+        self.assertEqual(self.company(), ("PROSPECT", "technical-seo", "REACH_OUT", 100, 100, 100))
+        self.assertEqual(self.stored("technical-seo"), [(100, 100, 100, "REACH_OUT")])
+        self.assertEqual(self.stored("lead-generation"), [(0, None, 50, "SKIP")])  # its Need question has no answer yet
+        self.assertIn("The lead service has changed from nothing to Technical SEO.", self.entries()[-1])
+        # The marketing answers change, and Technical SEO stays as it was, and stays the lead: it comes first in the order of the services.
+        after = self.answer(marketing="YES", leads="NO")
+        self.assertEqual(self.stored("lead-generation"), [(100, 100, 100, "REACH_OUT")])
+        self.assertEqual(self.stored("growth-marketing"), [(100, None, 100, "MAYBE")])
+        self.assertEqual((self.stored("technical-seo"), after["lead_service"]), ([(100, 100, 100, "REACH_OUT")], self.SEO))
+
+    def test_the_list_and_the_services_of_a_company_say_which_service_leads_and_why(self):
+        self.answer(marketing="NO", technology="YES", fast="NO")
+        acme = self.call(api.list_companies, limit=50, cursor=0)[1]["items"][0]
+        self.assertEqual((acme["lead_service"], acme["reason"]), (self.SEO, "Is the site fast? No. Is there a technology budget? Yes."))
+        self.assertEqual(self.call(api.list_companies, limit=50, cursor=0)[1]["items"][1]["lead_service"], None)
+        status, listed = self.call(api.company_services, company_id="c1")
+        every = self.get("SELECT id FROM service WHERE active = 1 ORDER BY sort_order, name, id")
+        self.assertEqual((status, listed["total"], [item["service_id"] for item in listed["items"]]), (200, len(every), every))
+        by = {item["service_id"]: item for item in listed["items"]}
+        seo = by["technical-seo"]
+        self.assertEqual((seo["lead"], seo["scored"], seo["fit_score"], seo["need_score"], seo["recommendation"], seo["reason"]), (True, True, 100, 100, "REACH_OUT", acme["reason"]))
+        growth = by["growth-marketing"]
+        self.assertEqual((growth["lead"], growth["recommendation"], growth["reason"]), (False, "SKIP", "Is there a marketing budget? No."))
+        idle = by["web-development"]
+        self.assertEqual((idle["scored"], idle["lead"], idle["fit_score"], idle["need_score"], idle["confidence"], idle["recommendation"], idle["reason"]), (False, False, None, None, None, None, None))
+        self.assertEqual(self.call(api.company_services, company_id="nobody")[0], 404)
+
+    def test_every_question_of_a_service_is_among_its_reasons(self):
+        general = self.make("Can I reach a decision maker?", section="FIT")
+        aside = self.make("Do they run ads?", service_ids=["lead-generation"], scored=False)
+        self.aside = aside
+        self.answer(marketing="NO", technology="YES", fast="NO", aside="NO")
+        status, found = self.call(api.service_reasons, company_id="c1", service_id="lead-generation")
+        rows = [(row["id"], row["value"], row["effect"], row["scored"], row["service_ids"]) for row in found["items"]]
+        both = ["growth-marketing", "lead-generation"]
+        expected: list[tuple[Any, ...]] = [(self.marketing, "NO", 0, 1, both), (general, None, None, 1, []), (self.leads, None, None, 1, ["lead-generation"]), (aside, "NO", None, 0, ["lead-generation"])]
+        self.assertEqual((status, found["total"], sorted(rows, key=str)), (200, 4, sorted(expected, key=str)))
+        seo = self.call(api.service_reasons, company_id="c1", service_id="technical-seo")[1]["items"]
+        self.assertEqual({row["id"]: row["effect"] for row in seo}, {self.technology: 3, general: None, self.fast: 3})  # a need: the points that were not earned
+        self.assertEqual(self.call(api.service_reasons, company_id="c1", service_id="no-such-service")[0], 404)
+        self.assertEqual(self.call(api.service_reasons, company_id="nobody", service_id="technical-seo")[0], 404)
+        self.put("UPDATE service SET active = 0 WHERE id = 'technical-seo'")  # a retired service is not scored
+        self.assertEqual(self.call(api.service_reasons, company_id="c1", service_id="technical-seo")[1], {"items": [], "total": 0})
+        self.assertNotIn("technical-seo", [item["service_id"] for item in self.call(api.company_services, company_id="c1")[1]["items"]])
+
+    def test_no_way_of_scoring_changes_the_stage(self):
+        self.answer(marketing="NO", technology="YES", fast="NO")
+        self.assertEqual(self.company()[:3], ("PROSPECT", "technical-seo", "REACH_OUT"))
+        # A run that is applied.
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'SCORING', id, 'SUCCEEDED' FROM ai_model LIMIT 1")
+        self.put("INSERT INTO ai_run_answer (ai_run_id, criterion_id, value, points, basis) VALUES ('r1', ?, 'NO', 0, 'STRONG')", self.leads)
+        self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
+        self.assertEqual((self.company()[0], self.stored("lead-generation")), ("PROSPECT", [(0, 100, 100, "SKIP")]))
+        # The rescoring of every company, after the lead service was retired: another service leads, by its own numbers.
+        self.put("UPDATE service SET active = 0 WHERE id = 'technical-seo'")
+        env = type("Env", (), {"DB": self.database})()
+        self.assertEqual(asyncio.run(scores.rescore_all(core.job_request(env, "test"))), 1)
+        self.assertEqual(self.company(), ("PROSPECT", "lead-generation", "SKIP", 0, 100, 100))
+        self.assertEqual(self.stored("technical-seo"), [])
+        self.assertIn("The lead service has changed from Technical SEO to Lead Generation.", self.entries()[-1])
+        # Nothing that names a service is answered any more: the company has no lead service and no scores.
+        self.call(api.set_answers, company_id="c1", body={"answers": [{"criterion_id": self.marketing, "clear": True}, {"criterion_id": self.leads, "clear": True}]})
+        self.assertEqual(self.company(), ("PROSPECT", None, None, None, None, None))
+
+    def test_a_service_is_named_as_it_is_named_now(self):
+        self.answer(marketing="NO", technology="YES", fast="NO")
+        self.put("UPDATE service SET name = 'Search Engine Work' WHERE id = 'technical-seo'")
+        named = {"id": "technical-seo", "name": "Search Engine Work"}
+        self.assertEqual(self.call(api.list_companies, limit=50, cursor=0)[1]["items"][0]["lead_service"], named)
+        services = {item["service_id"]: item["name"] for item in self.call(api.company_services, company_id="c1")[1]["items"]}
+        detail = {item["service_id"]: item["name"] for item in self.call(api.get_company, company_id="c1")[1]["services"]}
+        self.assertEqual((services["technical-seo"], detail["technical-seo"]), ("Search Engine Work", "Search Engine Work"))
+        self.assertEqual(self.answer(fast="YES", marketing="YES")["lead_service"]["id"], "lead-generation")  # a Maybe before a Skip
+        self.assertEqual(self.answer(fast="NO", marketing="NO")["lead_service"], named)
+        self.put("UPDATE company SET stage = 'LEAD' WHERE id = 'c1'")
+        lead = self.call(api.today, limit=50, cursor=0)[1]["top_leads"][0]
+        self.assertEqual(lead["need_service"], {"service_id": "technical-seo", "name": "Search Engine Work", "need_score": 100})
+        self.assertIn("to Search Engine Work.", " ".join(self.entries()))
+
+    def test_scores_that_another_writer_changed_first_are_read_again_with_the_lead(self):
+        self.answer(marketing="NO", technology="YES", fast="NO")
+        # Another writer makes Lead Generation the lead between this request's read and its write.
+        self.later("UPDATE company SET lead_service_id = 'lead-generation', score_token = 'other' WHERE id = 'c1'")
+        found = self.answer(fast="YES")
+        # Every service is a Skip now, and Technical SEO came closest: it has a Fit of 100.
+        self.assertEqual((found["lead_service"]["id"], self.company()[1:3]), ("technical-seo", ("technical-seo", "SKIP")))
+        self.assertIn("The lead service has changed from Lead Generation to Technical SEO.", self.entries()[-1])  # from what was stored, not from what was read first
 
 
 if __name__ == "__main__":

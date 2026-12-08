@@ -190,6 +190,12 @@ class Scoring(unittest.TestCase):
         result = scoring.score(rows, answers, services, {})
         for value in (result["fit_score"], result["need_score"], result["confidence"]):
             self.assertTrue(value is None or 0 <= value <= 100, value)
+        # The company's scores are those of its lead service, which is an offered one, and never anything else.
+        lead = result["services"].get(result["lead_service_id"], dict.fromkeys(("fit_score", "need_score", "confidence", "recommendation")))
+        self.assertEqual({key: result[key] for key in lead}, lead)
+        self.assertEqual(result["lead_service_id"] is None, "s1" not in result["services"])
+        for own in result["services"].values():
+            self.assertIn(own["recommendation"], scoring.RANK)
         self.assertIsNone(scoring.score(rows, {}, services, {})["recommendation"])  # nothing known recommends nothing
 
 

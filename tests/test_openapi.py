@@ -169,7 +169,7 @@ class Specification(unittest.TestCase):
             self.assertEqual(len(contract_check.problems_of(spec, [{**good, "response": wrong}])[0]), 1, wrong)
         self.assertEqual(len(contract_check.problems_of(spec, [{**good, "status": 201}])[0]), 1)
         sent = {"method": "PUT", "url": "https://test.invalid/api/v1/companies/c1/answers?x=1", "status": 200, "request": '{"answers": "all"}'}
-        scores = '{"fit_score": 1, "need_score": null, "confidence": 1, "recommendation": null, "services": []}'
+        scores = '{"fit_score": 1, "need_score": null, "confidence": 1, "recommendation": null, "services": [], "lead_service": null}'
         found = contract_check.problems_of(spec, [{**sent, "response": scores}])[0]
         self.assertEqual(len(found), 1)
         self.assertIn("a body the API accepted does not fit", found[0])
