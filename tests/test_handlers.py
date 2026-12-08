@@ -2136,6 +2136,17 @@ class ServiceScores(Harness):
         self.assertEqual(self.stored("growth-marketing"), [(100, None, 100, "MAYBE")])
         self.assertEqual((self.stored("technical-seo"), after["lead_service"]), ([(100, 100, 100, "REACH_OUT")], self.SEO))
 
+    def test_a_service_that_is_a_skip_is_not_proposed_however_high_its_need(self):
+        self.answer(marketing="NO", technology="YES", fast="NO", leads="NO")
+        self.assertEqual(self.stored("lead-generation"), [(0, 100, 100, "SKIP")])  # every need, and no budget for it
+        found = asyncio.run(proposals.proposals_of(self.database, "c1"))
+        assert found is not None
+        self.assertEqual([item["service_id"] for item in found["items"]], ["technical-seo"])
+        self.answer(marketing="YES")
+        found = asyncio.run(proposals.proposals_of(self.database, "c1"))
+        assert found is not None
+        self.assertEqual(sorted(item["service_id"] for item in found["items"]), ["lead-generation", "technical-seo"])
+
     def test_the_list_and_the_services_of_a_company_say_which_service_leads_and_why(self):
         self.answer(marketing="NO", technology="YES", fast="NO")
         acme = self.call(api.list_companies, limit=50, cursor=0)[1]["items"][0]

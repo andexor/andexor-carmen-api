@@ -35,6 +35,7 @@ This spec says what was built and where it differs from spec 101. Where the two 
 - **FR-011**: `GET /api/v1/companies/{id}/services` lists every active service in the order of the services, each with its stored scores, `scored`, `lead`, `offered`, and its own reason in one line; a service with no score has nulls. `GET /api/v1/companies/{id}/services/{service_id}/reasons` lists every question that counts for the service, answered or not, with its answer, where it came from, `scored`, `service_ids` (empty: general), and its `effect`. Both answer `items` and `total`, and neither is cut: the lists are as long as the services and the questions.
 - **FR-012**: The service of a top lead on Today (`need_service`) is the lead service, with its Need. The field keeps its name.
 - **FR-013**: A change of a service's `sort_order` asks for the rescoring of every company, as `offered` and `active` do, because the order decides a lead between equals.
+- **FR-015**: The proposals job proposes no service that is a `SKIP` by its own numbers, however high its Need (Ed, 2026-12-08): in the email, in `GET` of a company's proposals, and in the comparison of a run.
 - **FR-014**: The name of a service is read from `service.name` when an answer is made. A test renames a service and finds the new name in every answer that carries one.
 
 ## Where this differs from spec 101
