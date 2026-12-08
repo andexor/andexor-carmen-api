@@ -49,7 +49,7 @@ c = sqlite3.connect(":memory:")
 
 files = migrate.migrations()
 for version, name, path in files:
-    c.executescript(path.read_text() + migrate.record(version, name))  # what migrate.py sends
+    c.executescript(path.read_text() + migrate.record(version, name, path))  # what migrate.py sends
 tables = c.execute("select count(*) from sqlite_master where type='table'").fetchone()[0]
 trig = c.execute("select count(*) from sqlite_master where type='trigger'").fetchone()[0]
 print(f"carmen: loaded, {tables} tables, {trig} triggers")
@@ -259,6 +259,12 @@ for label, applied in (("a gap in applied versions", {1, 3}), ("a version the re
         check(f"{label} is rejected", False)
     except SystemExit:
         check(f"{label} is rejected", True)
+
+# tools/migrate.py stops for a file that is not what a database was given.
+cursor = c.execute("SELECT * FROM schema_migration")
+rows = [dict(zip([column[0] for column in cursor.description], row)) for row in cursor.fetchall()]
+check("an applied migration that matches its file is accepted", migrate.changed(rows, files) == [])
+check("an applied migration that differs from its file is refused", migrate.changed([{**row, "checksum": "0" * 64} for row in rows if row["checksum"]], files) != [])
 
 # The diagrams in doc/uml must be what gen_erd.py would write now.
 import gen_erd

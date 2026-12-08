@@ -13,5 +13,6 @@ entity schema_migration {
   --
   * name : TEXT
   * applied_at : TEXT
+    checksum : TEXT
 }
 @enduml
