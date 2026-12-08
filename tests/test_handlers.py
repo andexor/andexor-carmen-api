@@ -463,7 +463,7 @@ class Handlers(Harness):
     # ---- Deletes and the archive ----
 
     def test_an_agreement_that_became_active_in_between_is_not_deleted(self):
-        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_date) VALUES ('x', 'c1', 'SOW', 'DRAFT', 'ONE_TIME', '2030-01-01')")
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_basis, end_date) VALUES ('x', 'c1', 'SOW', 'DRAFT', 'ONE_TIME', 'SIGNED_CONTRACT', '2030-01-01')")
         self.later("UPDATE agreement SET status = 'ACTIVE' WHERE id = 'x'")
         self.assertEqual(self.call(api.delete_agreement, agreement_id="x")[0], 409)
         self.assertEqual((self.get("SELECT status FROM agreement WHERE id = 'x'"), self.entries()), (["ACTIVE"], []))
@@ -497,8 +497,8 @@ class Handlers(Harness):
     # ---- Renewals ----
 
     def renewing(self) -> None:
-        fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months)"
-        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', '2027-01-31', 6)")
+        fields = "(id, company_id, type, title, status, renewal_policy, end_basis, end_date, term_months)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2027-01-31', 6)")
         self.put("INSERT INTO task (id, company_id, agreement_id, title) VALUES ('t1', 'c1', 'a1', 'Renewal: Hosting'), ('t2', 'c1', 'a1', 'Send the invoice')")
 
     def test_an_approved_renewal_closes_its_task_and_says_so_once(self):
@@ -749,8 +749,8 @@ class Handlers(Harness):
         return self.get(scheduler.ALERTS_DUE, 30, date, 30, date, 0, scheduler.DIGEST_ROWS)
 
     def test_the_pipelines_run_touches_only_its_own_agreements_and_blocks_no_real_message(self):
-        fields = "(id, company_id, type, title, status, renewal_policy, end_date, pipeline_test)"
-        self.put(f"INSERT INTO agreement {fields} VALUES ('mine', 'c1', 'SOW', 'Real', 'ACTIVE', 'ONE_TIME', '2026-11-01', 0), ('ci', 'c1', 'SOW', 'Piped', 'ACTIVE', 'ONE_TIME', '2026-11-01', 1)")
+        fields = "(id, company_id, type, title, status, renewal_policy, end_basis, end_date, pipeline_test)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('mine', 'c1', 'SOW', 'Real', 'ACTIVE', 'ONE_TIME', 'SIGNED_CONTRACT', '2026-11-01', 0), ('ci', 'c1', 'SOW', 'Piped', 'ACTIVE', 'ONE_TIME', 'SIGNED_CONTRACT', '2026-11-01', 1)")
         queued: list[Any] = []
 
         async def queue(env: Any, agreement_id: str, fresh: bool = False) -> str:
@@ -768,8 +768,8 @@ class Handlers(Harness):
         self.assertEqual(queued, ["ci", "mine"])
 
     def test_the_alert_of_a_pipeline_agreement_is_stubbed_and_any_other_is_sent(self):
-        fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months, renewal_notice_days, pipeline_test)"
-        self.put(f"INSERT INTO agreement {fields} VALUES ('mine', 'c1', 'MSA', 'Real', 'ACTIVE', 'APPROVAL', '2026-12-10', 12, 30, 0), ('ci', 'c1', 'MSA', 'Piped', 'ACTIVE', 'APPROVAL', '2026-12-10', 12, 30, 1)")
+        fields = "(id, company_id, type, title, status, renewal_policy, end_basis, end_date, term_months, renewal_notice_days, pipeline_test)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('mine', 'c1', 'MSA', 'Real', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-12-10', 12, 30, 0), ('ci', 'c1', 'MSA', 'Piped', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-12-10', 12, 30, 1)")
 
         class Real:
             status = "SENT"
@@ -788,8 +788,8 @@ class Handlers(Harness):
         self.assertEqual(self.get("SELECT COUNT(*) FROM agreement"), [0])
 
     def test_a_renewed_term_gets_its_own_alert_also_when_the_notice_is_longer_than_the_term(self):
-        fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months, renewal_notice_days)"
-        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', '2027-02-15', 1, 60)")
+        fields = "(id, company_id, type, title, status, renewal_policy, end_basis, end_date, term_months, renewal_notice_days)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2027-02-15', 1, 60)")
         self.assertEqual(self.alerts("2027-01-15"), ["a1"])
         subject, _ = notify.render("renewal", heading="Renewal", title="Hosting", company="Acme", end_date="2027-02-15", notice_date="2026-12-17", what_happens="x")
         self.put("INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, status, created_at) VALUES ('n1', 'RENEWAL_ALERT', 'r', ?, 'b', 'a1', 'SENT', '2027-01-15T12:00:00Z')", f"PREV: {subject}")
@@ -799,8 +799,8 @@ class Handlers(Harness):
         self.assertEqual(self.alerts("2027-01-16"), ["a1"])
 
     def test_lowered_notice_days_make_no_second_alert_for_the_same_end_date(self):
-        fields = "(id, company_id, type, title, status, renewal_policy, end_date, term_months, renewal_notice_days)"
-        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', '2027-03-01', 12, 60)")
+        fields = "(id, company_id, type, title, status, renewal_policy, end_basis, end_date, term_months, renewal_notice_days)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'Hosting', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2027-03-01', 12, 60)")
         self.put("INSERT INTO notification (id, kind, recipient, subject, body, agreement_id, status, created_at) VALUES ('n1', 'RENEWAL_ALERT', 'r', 'Renewal: Hosting ends 2027-03-01', 'b', 'a1', 'SENT', '2026-12-31T12:00:00Z')")
         self.put("UPDATE agreement SET renewal_notice_days = 30 WHERE id = 'a1'")
         self.assertEqual(self.alerts("2027-01-30"), [])
@@ -820,8 +820,8 @@ class Handlers(Harness):
 
     def test_the_scheduler_counts_only_the_agreements_it_ended(self):
         self.put("UPDATE company SET stage = 'CUSTOMER'")
-        fields = "(id, company_id, type, status, renewal_policy, end_date, term_months)"
-        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', '2026-11-01', 6), ('a2', 'c2', 'MSA', 'ACTIVE', 'APPROVAL', '2026-11-01', 6)")
+        fields = "(id, company_id, type, status, renewal_policy, end_basis, end_date, term_months)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-11-01', 6), ('a2', 'c2', 'MSA', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-11-01', 6)")
         self.later("UPDATE agreement SET end_date = '2027-05-01' WHERE id = 'a2'")  # its renewal is approved in between
         counts = asyncio.run(scheduler.end_agreements(type("Env", (), {"DB": self.database})(), "2026-11-29"))
         self.assertEqual(counts, {"COMPLETED": 0, "EXPIRED": 1})
@@ -980,13 +980,13 @@ class Handlers(Harness):
         self.assertEqual(self.entries(), [])
 
     def test_the_scheduler_does_not_end_an_agreement_whose_policy_changed_meanwhile(self):
-        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_date, term_months) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', '2026-11-01', 6)")
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_basis, end_date, term_months) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-11-01', 6)")
         self.later("UPDATE agreement SET renewal_policy = 'ONE_TIME' WHERE id = 'a1'")
         self.assertEqual(asyncio.run(scheduler.end_agreements(self.env(), "2026-11-29")), {"COMPLETED": 0, "EXPIRED": 0})
         self.assertEqual((self.get("SELECT status FROM agreement"), self.entries()), (["ACTIVE"], []))
 
     def test_no_alert_for_an_agreement_that_was_renewed_after_it_was_read(self):
-        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_date, term_months) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', '2026-12-10', 6)")
+        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_basis, end_date, term_months) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-12-10', 6)")
         self.later("UPDATE agreement SET end_date = '2027-06-10' WHERE id = 'a1'")
         made = asyncio.run(scheduler.renewal_alerts(self.env(), notify.PROVIDERS["STUB"], "2026-11-30", 30, "Ann <ann@test.example>"))
         self.assertEqual((made, self.get("SELECT id FROM task"), self.get("SELECT id FROM notification")), (0, [], []))
@@ -1611,6 +1611,12 @@ class Patterns(Harness):
         self.later("UPDATE agreement SET status = 'SENT', terminated_at = NULL WHERE id = 'a1'")
         self.call(api.update_agreement, "u1", agreement_id="a1", body={"terminated_at": "2026-12-01"})
         self.assertEqual(self.get("SELECT terminated_at FROM agreement WHERE id = 'a1'"), [None])
+
+        # The database refuses it too, from a writer that skips the handlers.
+        for sql in ("UPDATE agreement SET terminated_at = '2026-12-01' WHERE id = 'a1'",
+                    "INSERT INTO agreement (id, company_id, type, status, terminated_at, owner_id) VALUES ('a9', 'c1', 'SOW', 'SENT', '2026-12-01', 'u1')"):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "CHECK constraint failed"):
+                self.put(sql)
 
     def test_agreements_never_form_a_circle(self):
         for row in ("a1", "a2", "a3"):

@@ -124,8 +124,8 @@ class RunHandlerTest(unittest.TestCase):
         self.assertEqual(database.sql, ["batch", "batch"])  # one fail_run for each, and no run is started
         self.assertIn("The run did not finish and was stopped", "".join(logged.output))
         self.assertEqual(asyncio.run(runs.stop_stuck_runs(SimpleNamespace(DB=Stuck(None)), {})), 2)  # no setting: the fallback
-        # The age that reaches the database: the setting, or 60 minutes for none and for one under the floor of 20.
-        for setting, age in ((None, "-60 minutes"), ("30", "-30 minutes"), ("5", "-60 minutes"), ("0", "-60 minutes"), ("abc", "-60 minutes")):
+        # The age that reaches the database: the setting, or 30 minutes for none and for one under the floor of 20.
+        for setting, age in ((None, "-30 minutes"), ("45", "-45 minutes"), ("5", "-30 minutes"), ("0", "-30 minutes"), ("abc", "-30 minutes")):
             asked = Stuck(None)
             with self.assertLogs("carmen"):
                 asyncio.run(runs.stop_stuck_runs(SimpleNamespace(DB=asked), {} if setting is None else {"ai.run.stuck_minutes": setting}))
