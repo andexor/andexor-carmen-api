@@ -1612,6 +1612,12 @@ class Patterns(Harness):
         self.call(api.update_agreement, "u1", agreement_id="a1", body={"terminated_at": "2026-12-01"})
         self.assertEqual(self.get("SELECT terminated_at FROM agreement WHERE id = 'a1'"), [None])
 
+        # The database refuses it too, from a writer that skips the handlers.
+        for sql in ("UPDATE agreement SET terminated_at = '2026-12-01' WHERE id = 'a1'",
+                    "INSERT INTO agreement (id, company_id, type, status, terminated_at, owner_id) VALUES ('a9', 'c1', 'SOW', 'SENT', '2026-12-01', 'u1')"):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "not terminated"):
+                self.put(sql)
+
     def test_agreements_never_form_a_circle(self):
         for row in ("a1", "a2", "a3"):
             self.put("INSERT INTO agreement (id, company_id, type, owner_id) VALUES (?, 'c1', 'SOW', 'u1')", row)
