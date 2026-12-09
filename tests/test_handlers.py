@@ -2242,6 +2242,8 @@ class ServiceScores(Harness):
     def setUp(self) -> None:
         super().setUp()
         self.put("UPDATE rubric_criterion SET active = 0")  # the questions of this test alone
+        self.put("DELETE FROM rubric_criterion_offering")  # and its offerings, not the seeded ones
+        self.put("DELETE FROM service_offering")
         self.marketing = self.make("Is there a marketing budget?", section="FIT", service_ids=["growth-marketing", "lead-generation"])
         self.technology = self.make("Is there a technology budget?", section="FIT", service_ids=["technical-seo"])
         self.fast = self.make("Is the site fast?", service_ids=["technical-seo"])

@@ -318,7 +318,7 @@ answer() { echo "{\"answers\":[{\"criterion_id\":\"${CRITERION}\",\"value\":$1}]
 expect 200 '"offered":1' "${BASE}/services"
 OFFERED=$(jq -c '[.items[] | select(.offered == 1 and .active == 1) | .id]' "${BODY}")
 expect 200 '"scored":1' "${BASE}/rubric"
-SERVICE_QUESTION=$(jq -r --argjson offered "${OFFERED}" '[.items[] | select(.active == 1 and .scored == 1 and .section == "NEED" and .answer_type == "YES_NO" and ((.service_ids - $offered | length) < (.service_ids | length)))][0].id' "${BODY}")
+SERVICE_QUESTION=$(jq -r --argjson offered "${OFFERED}" '[.items[] | select(.active == 1 and .scored == 1 and .section == "NEED" and .answer_type == "YES_NO" and (.offering_ids | length) > 0 and ((.service_ids - $offered | length) < (.service_ids | length)))][0].id' "${BODY}")
 expect 200 '"lead_service":{"id":"' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${SERVICE_QUESTION}\",\"value\":\"NO\"}]}" "${BASE}/companies/${ID}/answers"
 LEAD=$(jq -r '.lead_service.id' "${BODY}")
 expect 200 '"fit_score":[0-9]' -X PUT "${JSON[@]}" -d "$(answer '"YES"')" "${BASE}/companies/${ID}/answers"
@@ -328,8 +328,10 @@ expect 200 '"kind":"SCORE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=SCOR
 expect 200 '"lead":true' "${BASE}/companies/${ID}/services"
 jq -e --arg lead "${LEAD}" '.total == (.items | length) and ([.items[] | select(.lead) | .service_id] == [$lead])' "${BODY}" > /dev/null \
     || { echo "FAILED: the services of a company have a wrong total, or not the one lead ${LEAD}" >&2; exit 1; }
-# Each service lists its offerings that have a Need, and counts the others (specs/114-offerings/spec.md). The preview
-# may hold no offering yet: they come from the service pages, as a seed. So the shape is checked, not a number.
+# Each service lists its offerings that have a Need, and counts the others (specs/114-offerings/spec.md). The question
+# answered above is about an offering, so at least one has a Need (specs/119-seed-offerings/spec.md).
+jq -e 'any(.items[]; (.offerings | length) > 0)' "${BODY}" > /dev/null \
+    || { echo "FAILED: no offering of company ${ID} has a Need" >&2; exit 1; }
 jq -e 'all(.items[]; (.offerings | type) == "array" and (.other_offerings | type) == "number" and all(.offerings[]; .need_score != null))' "${BODY}" > /dev/null \
     || { echo "FAILED: a service of company ${ID} does not list its offerings and count the others" >&2; exit 1; }
 expect 200 '"total":' "${BASE}/services/${LEAD}/offerings"
