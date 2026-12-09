@@ -103,6 +103,8 @@ check("the service of a question is gone from its row", "service_id" not in [r[1
 check("every seeded NEED question has a service", c.execute("SELECT COUNT(*) FROM rubric_criterion q WHERE section='NEED' AND NOT EXISTS (SELECT 1 FROM rubric_criterion_service WHERE criterion_id=q.id)").fetchone()[0] == 0)
 # The review of the seeded questions (migration 0063, specs/113-question-review/spec.md).
 check("the FIT questions about a budget or a provider name their services, and the others are general", c.execute("SELECT COUNT(DISTINCT q.id), COUNT(*) FROM rubric_criterion_service l JOIN rubric_criterion q ON q.id=l.criterion_id WHERE q.section='FIT' AND q.active=1").fetchone() == (5, 13))
+check("the seeded offerings are 27, under every service", c.execute("SELECT COUNT(*), COUNT(DISTINCT service_id) FROM service_offering").fetchone() == (27, 8))
+check("every link of a question to an offering counts: the question is about its service", c.execute("SELECT COUNT(*) FROM rubric_criterion_offering l JOIN service_offering o ON o.id=l.offering_id WHERE NOT EXISTS (SELECT 1 FROM rubric_criterion_service s WHERE s.criterion_id=l.criterion_id AND s.service_id=o.service_id)").fetchone()[0] == 0)
 check("a question is in the score unless it says otherwise", [r[4] for r in c.execute("PRAGMA table_info(rubric_criterion)") if r[1] == "scored"] == ["1"])
 check("the review keeps five questions out of the score and retires two", c.execute("SELECT SUM(scored = 0), SUM(active = 0) FROM rubric_criterion").fetchone() == (5, 2))
 check("no active question rests on a retired fact key", c.execute("SELECT COUNT(*) FROM rubric_criterion q JOIN enrichment_key k ON k.key=q.enrichment_key WHERE q.active=1 AND k.active=0").fetchone()[0] == 0)
