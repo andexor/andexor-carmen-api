@@ -101,7 +101,7 @@ case "${1:-}" in
             sleep 5
         done
 
-        USED='{status, error, model_id_used, duration_ms, model_ms, input_tokens, output_tokens, search_count}'
+        USED='{status, error, model_id_used, duration_ms, model_ms, input_tokens, output_tokens, search_count, cost_usd}'
         echo
         echo "== Research =="
         RUN=$(call "${BASE}/runs/${RESEARCH}")

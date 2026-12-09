@@ -2733,6 +2733,45 @@ class FirstScores(Harness):
         self.later("INSERT INTO ai_run (id, company_id, kind, ai_model_id, by_first_score, created_at) SELECT 'other', 'c1', 'RESEARCH', id, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM ai_model LIMIT 1")
         self.assertEqual((self.start(), self.sent, self.runs("c2"), self.entries("c2")), (0, [], [], []))
 
+    def spent(self, run: str, **columns: object) -> None:
+        """A first score of another company of today, as its research run."""
+        self.put("INSERT OR IGNORE INTO company (id, name) VALUES (?, ?)", f"o{run}", f"Other {run}")
+        names = "".join(f", {name}" for name in columns)
+        self.put(
+            f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, model_id_used, by_first_score, created_at{names})"
+            f" SELECT ?, ?, 'RESEARCH', id, model_id, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'){', ?' * len(columns)} FROM ai_model WHERE provider = 'CLAUDE' ORDER BY sort_order LIMIT 1",
+            run, f"o{run}", *columns.values(),
+        )
+
+    def test_a_run_says_what_it_cost_from_its_tokens_searches_and_the_price_of_its_model(self):
+        self.spent("r1", input_tokens=100_000, output_tokens=3_000, search_count=5, status="SUCCEEDED")
+        status, row = self.call(runs.get_run, run_id="r1")
+        self.assertEqual((status, row["cost_usd"]), (200, 0.28))  # 0.2 in, 0.03 out, 0.05 for the searches
+        self.put("UPDATE ai_model SET search_usd_per_thousand = NULL WHERE provider = 'CLAUDE'")
+        self.assertIsNone(self.call(runs.get_run, run_id="r1")[1]["cost_usd"])  # unknown is never taken as free
+        self.spent("r2")
+        self.assertIsNone(self.call(runs.get_run, run_id="r2")[1]["cost_usd"])
+
+    def test_the_budget_of_a_day_holds_by_what_the_runs_cost(self):
+        self.put("UPDATE setting SET value = '0.50' WHERE key = 'first_score.daily_budget_usd'")
+        self.spent("r1", input_tokens=200_000, output_tokens=10_000, search_count=0, started_at="2026-01-01", finished_at="2026-01-01")  # $0.50
+        self.assertEqual(self.start(), 0)
+        self.put("UPDATE ai_run SET input_tokens = 100000 WHERE id = 'r1'")  # $0.30: one more may start
+        self.assertEqual(self.start(), 1)
+
+    def test_a_run_under_way_counts_as_an_estimate_and_one_that_never_began_as_nothing(self):
+        self.put("UPDATE setting SET value = '0.30' WHERE key = 'first_score.daily_budget_usd'")
+        self.spent("r1", finished_at="2026-01-01")
+        self.spent("r2")
+        self.assertEqual(self.start(), 0)  # r2 is under way and counts as 0.35
+        self.put("DELETE FROM ai_run WHERE id = 'r2'")
+        self.assertEqual(self.start(), 1)  # r1 never began
+
+    def test_the_budget_is_decided_in_the_write_so_two_starts_at_once_stay_under_it(self):
+        self.put("UPDATE setting SET value = '0.30' WHERE key = 'first_score.daily_budget_usd'")
+        self.later("INSERT INTO ai_run (id, company_id, kind, ai_model_id, by_first_score, created_at) SELECT 'other', 'c2', 'RESEARCH', id, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM ai_model LIMIT 1")
+        self.assertEqual((self.start(only="c1"), self.get("SELECT COUNT(*) FROM ai_run WHERE company_id = 'c1'")), (0, [0]))
+
     def test_nothing_is_started_while_the_switch_is_off_or_the_cap_is_0(self):
         self.put("UPDATE setting SET value = 'OFF' WHERE key = 'first_score.auto'")
         self.assertEqual(self.start(), 0)
