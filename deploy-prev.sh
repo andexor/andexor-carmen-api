@@ -305,7 +305,7 @@ expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"service_ids":["no
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"service_ids":[]}' "${BASE}/rubric/${NEED_QUESTION}"
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"prompt":"Smoke","section":"NEED"}' "${BASE}/rubric"
 expect 200 '"scored":1' "${BASE}/rubric"
-if [[ "$(jq -c --arg id "${NEED_QUESTION}" '.items[] | select(.id == $id) | {service_ids}' "${BODY}")" != "${SAME_SERVICES}" ]]; then
+if [[ "$(jq -c --arg id "${NEED_QUESTION}" '.items[] | select(.id == $id) | {service_ids, offering_ids}' "${BODY}")" != "${SAME_SERVICES}" ]]; then
     echo "FAILED: a refused edit changed the services of the question ${NEED_QUESTION}, which were ${SAME_SERVICES}" >&2
     exit 1
 fi
