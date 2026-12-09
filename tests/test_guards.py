@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import app as api  # noqa: E402
 import check_locks  # noqa: E402
 import core  # noqa: E402
+import scoring  # noqa: E402
 import gen_models  # noqa: E402
 import migrate  # noqa: E402
 from fastapi import Request  # noqa: E402
@@ -328,6 +329,23 @@ class AgreementMadeAgain(unittest.TestCase):
         database.executescript("BEGIN;" + again.read_text() + "COMMIT;")
         self.assertEqual([database.execute(sql).fetchall() for sql in held], before)
         self.assertEqual(database.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+
+class ResearchedQuestions(unittest.TestCase):
+    """Questions that research feeds with a fact, from the real schema (specs/120-research-form/spec.md)."""
+
+    def test_the_form_question_is_answered_from_its_fact(self) -> None:
+        database = sqlite3.connect(":memory:")
+        self.addCleanup(database.close)
+        database.row_factory = sqlite3.Row
+        for file in sorted(f for f in (ROOT / "db" / "carmen").glob("[0-9]*.sql") if not f.name.endswith(".base.sql")):
+            database.executescript(file.read_text())
+        question = dict(database.execute("SELECT * FROM rubric_criterion WHERE enrichment_key = 'contact_form_on_site'").fetchone())
+        kind = database.execute("SELECT value_type FROM enrichment_key WHERE key = 'contact_form_on_site' AND active = 1").fetchone()[0]
+        self.assertEqual(question["section"], "NEED")
+        answer = scoring.fact_answer(question, {"contact_form_on_site": "YES"}, {"contact_form_on_site": kind})
+        self.assertEqual(answer and answer["value"], "YES")
+        self.assertIsNone(scoring.fact_answer(question, {}, {"contact_form_on_site": kind}))  # nothing found: no answer
 
 
 if __name__ == "__main__":
