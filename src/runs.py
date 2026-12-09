@@ -86,8 +86,19 @@ RUN_COUNTS = (
 RUN_COUNT_COLUMNS = "".join(f" (SELECT COUNT(*) FROM {table} n WHERE n.ai_run_id = r.id AND n.{column} = '{code}') AS {name}," for name, table, column, code in RUN_COUNTS)
 
 
+# What a run cost in US dollars, from its stored tokens and searches and the list price of its model. This is
+# the one place a cost is computed; r is ai_run and m is ai_model. Empty when it cannot be known: no tokens are
+# stored, a price is missing, or the model's row has since become another model.
+# shortcut: one price for each model, so a prompt over a model's long-context limit is priced as a short one;
+# add the higher price as data when such a model does the research.
+RUN_COST = (
+    "(CASE WHEN r.model_id_used IS m.model_id THEN round((r.input_tokens * m.input_usd_per_mtok + r.output_tokens * m.output_usd_per_mtok) / 1000000.0"
+    " + CASE WHEN COALESCE(r.search_count, 0) = 0 THEN 0 ELSE r.search_count * m.search_usd_per_thousand / 1000.0 END, 6) END)"
+)
+
+
 RUN_SELECT = (
-    f"SELECT{RUN_COUNT_COLUMNS} r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
+    f"SELECT{RUN_COUNT_COLUMNS} {RUN_COST} AS cost_usd, r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
     " r.input_run_id, r.status, r.fit_score, r.need_score, r.confidence, r.recommendation, r.lead_service_id,"
     # The service whose scores are the run's, by the name it has now (specs/110-service-scores/spec.md).
     " (SELECT name FROM service WHERE id = r.lead_service_id) AS lead_service_name, r.input_tokens,"

@@ -90,6 +90,7 @@ class AiModel(Row):
     notes: str | None
     input_usd_per_mtok: float | None
     output_usd_per_mtok: float | None
+    search_usd_per_thousand: float | None
 
 
 class AiRun(Row):
@@ -726,6 +727,7 @@ class ModelBody(BaseModel):
     sort_order: int | None = None
     input_usd_per_mtok: float | None = None
     output_usd_per_mtok: float | None = None
+    search_usd_per_thousand: float | None = None
 
 
 class NoteBody(BaseModel):

@@ -22,6 +22,7 @@ entity ai_model {
     notes : TEXT
     input_usd_per_mtok : REAL
     output_usd_per_mtok : REAL
+    search_usd_per_thousand : REAL
 }
 
 entity ai_run {

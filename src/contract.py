@@ -319,6 +319,9 @@ class ModelStats(Row):
 
 class RunOut(models.AiRun):
     model_label: str
+    cost_usd: float | None = Field(
+        description="What the run cost in US dollars at the model's list price. Null while it is under way, and when its tokens or the model's price are not known"
+    )
     lead_service_name: str | None = Field(description="The name of the service whose scores are the run's (lead_service_id). Null for a research run, and when no offered service was scored")
     provider: str
     answers_strong: int = Field(description="Questions answered on strong evidence")

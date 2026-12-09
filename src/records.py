@@ -125,10 +125,10 @@ MODEL_FIELDS: dict[str, type] = {
     **dict.fromkeys(("provider", "model_id", "label", "notes"), str),
     **dict.fromkeys(("can_research", "can_score", "web_search", "active"), bool),
     "sort_order": int,
-    **dict.fromkeys(("input_usd_per_mtok", "output_usd_per_mtok"), float),
+    **dict.fromkeys(("input_usd_per_mtok", "output_usd_per_mtok", "search_usd_per_thousand"), float),
 }
-MODEL_PRICES = ("input_usd_per_mtok", "output_usd_per_mtok")
-MOST_PRICE = 1_000  # US dollars for one million tokens: more is a typing mistake
+MODEL_PRICES = ("input_usd_per_mtok", "output_usd_per_mtok", "search_usd_per_thousand")
+MOST_PRICE = 1_000  # US dollars for one million tokens, or for a thousand searches: more is a typing mistake
 RUN_FIELDS: dict[str, type] = {"user_rating": int, "user_note": str}
 
 # Fact sources that only Carmen's own importer and uptime checker write. Undo of an import does not
@@ -557,6 +557,16 @@ def whole_setting(value: object, fallback: int, least: int = 0) -> int:
     return int(text) if _whole(text, least) else fallback
 
 
+def _dollars(text: str) -> bool:
+    return re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,2})?", text) is not None and float(text) <= 1000
+
+
+def dollar_setting(value: object, fallback: float) -> float:
+    """A setting that is an amount of US dollars: the stored value, or the fallback when it is missing or is none."""
+    text = str(value) if value is not None else ""
+    return float(text) if _dollars(text) else fallback
+
+
 def _whole(text: str, low: int, high: int | None = None) -> bool:
     # ASCII only: isdigit alone is true for a superscript two, which int cannot read, and for digits
     # of other scripts, which would be stored as typed. A screen in another language sends 0 to 9.
@@ -639,6 +649,8 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = text in ("ON", "OFF"), "ON or OFF"
     elif key == "first_score.daily_cap":
         ok, wanted = _whole(text, 0, 1000), "a whole number from 0 to 1000"  # each one is a paid research run and a paid scoring run
+    elif key == "first_score.daily_budget_usd":
+        ok, wanted = _dollars(text), "US dollars from 0 to 1000, such as 10 or 2.50"
     elif key == "first_score.per_run":
         ok, wanted = _whole(text, 1, 25), "a whole number from 1 to 25"  # each start is three statements of one batch
     elif key == "proposal.reuse_minutes":
