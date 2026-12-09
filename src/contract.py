@@ -219,6 +219,15 @@ class Criterion(models.RubricCriterion):
 
 class CriterionBody(models.CriterionBody):
     service_ids: list[str] | None = Field(None, description="The services the question is about, replacing the ones it had. A NEED question needs at least one")
+    offering_ids: list[str] | None = Field(
+        None, description="The offerings the question is about, replacing the ones it had. Each is an offering of a service the question is about"
+    )
+
+
+class RubricQuestion(Criterion):
+    offering_ids: list[str] = Field(
+        description="The offerings the question is about. A link to an offering of a service the question is no longer about is kept and counts for nothing"
+    )
 
 
 class Answer(Criterion):

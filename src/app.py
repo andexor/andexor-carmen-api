@@ -70,6 +70,7 @@ from core import (
     pipeline_mark,
     NOW,
     RUBRIC_FROM,
+    RUBRIC_OFFERINGS,
     RUBRIC_SERVICES,
     RUBRIC_ORDER,
     StepFailed,
@@ -119,6 +120,7 @@ from records import (
     CONTACT_FIELDS,
     CRITERION_CODES,
     CRITERION_FIELDS,
+    OFFERING_FIELDS,
     DEAL_CODES,
     DEAL_FIELDS,
     FACT_FIELDS,
@@ -1285,6 +1287,73 @@ async def list_offerings(request: Request, service_id: str) -> JSONResponse:
     return JSONResponse({"items": found["results"], "total": len(found["results"])})
 
 
+@app.post("/api/v1/services/{service_id}/offerings", response_model=models.ServiceOffering, status_code=201)
+@action(MANAGE)
+@takes(models.OfferingBody)
+async def create_offering(request: Request, service_id: str, body: dict[str, Any]) -> JSONResponse:
+    """A new offering of a service. Its name is its own among all offerings."""
+    try:
+        values = clean(body, OFFERING_FIELDS)
+        if not values.get("name"):
+            raise BadBody("name is required")
+    except BadBody as e:
+        return failed(request, "read_offering", e)
+
+    database = db(request)
+    try:
+        service = await database.prepare("SELECT id FROM service WHERE id = ?").bind(service_id).first()
+    except Exception as e:
+        return failed(request, "load_service", e)
+    if not service:
+        return error(request, 404)
+
+    try:
+        # No question is about a new offering, so no score changes.
+        row = await insert(database, "service_offering", {**values, "id": str(uuid.uuid4()), "service_id": service_id}).first()
+    except Exception as e:
+        return failed(request, "insert_offering", e)
+    return JSONResponse(row, status_code=201)
+
+
+@app.patch("/api/v1/offerings/{offering_id}", response_model=models.ServiceOffering)
+@action(MANAGE)
+@takes(models.OfferingBody)
+@reread
+async def update_offering(request: Request, offering_id: str, body: dict[str, Any]) -> JSONResponse:
+    """An offering is retired with active 0, never deleted, and stays under its service."""
+    try:
+        values = clean(body, OFFERING_FIELDS)
+    except BadBody as e:
+        return failed(request, "read_offering", e)
+
+    database = db(request)
+    try:
+        current = await database.prepare("SELECT * FROM service_offering WHERE id = ?").bind(offering_id).first()
+    except Exception as e:
+        return failed(request, "load_offering", e)
+    if not current:
+        return error(request, 404)
+    changed = {column: value for column, value in values.items() if value != current[column]}
+    if not changed:
+        return JSONResponse(current)
+
+    rescore = "active" in changed  # the one field of an offering that its Need rests on
+    try:
+        await audit(request, f"the offering {current['name']}", None, current, changed)  # no company: the Worker log only
+        statements = [edit_guard(database, "service_offering", offering_id, current, changed), update(database, "service_offering", changed, offering_id, stamp=False)]
+        results = await database.batch(statements + ([rescore_mark(database)] if rescore else []))
+        row = results[1]["results"][0]
+    except Exception as e:
+        return failed(request, "update_offering", e)
+
+    if rescore:
+        try:
+            await rescore_after(request)
+        except Exception as e:
+            return failed(request, "rescore_after_offering", e)
+    return JSONResponse(row)
+
+
 @app.post("/api/v1/services", response_model=models.Service, status_code=201)
 @action(MANAGE)
 @takes(models.ServiceBody)
@@ -1364,7 +1433,8 @@ async def update_service(request: Request, service_id: str, body: dict[str, Any]
 # A change to one of these changes scores.
 SCORING_COLUMNS = {"section", "answer_type", "weight", "config_json", "active", "scored"}
 MAX_SERVICES = 20  # of one question; the catalog holds fewer
-CRITERION = f"SELECT c.*, {RUBRIC_SERVICES} FROM rubric_criterion c WHERE c.id = ?"
+MAX_OFFERINGS = 40  # of one question: the names of the old and the new are read with one bound value each, and D1 takes 100
+CRITERION = f"SELECT c.*, {RUBRIC_SERVICES}, {RUBRIC_OFFERINGS} FROM rubric_criterion c WHERE c.id = ?"
 
 
 def criterion_links(database: Any, criterion_id: str, service_ids: list[str]) -> tuple[Any, Any]:
@@ -1377,6 +1447,28 @@ def criterion_links(database: Any, criterion_id: str, service_ids: list[str]) ->
     return database.prepare(add).bind(criterion_id, listed), database.prepare(remove).bind(criterion_id, listed)
 
 
+def offering_links(database: Any, criterion_id: str, offering_ids: list[str]) -> list[Any]:
+    """The statements that make these the offerings of a question. Run them after its services are as they will
+    be: the database takes a new link only for an offering of a service the question is about. A link the
+    question has already is left alone, also one that waits for its service to come back."""
+    listed = json.dumps(offering_ids)
+    # The rows that are there are left out by the SELECT: OR IGNORE would run the trigger for them all the same.
+    add = (
+        "INSERT INTO rubric_criterion_offering (criterion_id, offering_id) SELECT ?1, value FROM json_each(?2)"
+        " WHERE value NOT IN (SELECT offering_id FROM rubric_criterion_offering WHERE criterion_id = ?1)"
+    )
+    remove = "DELETE FROM rubric_criterion_offering WHERE criterion_id = ?1 AND offering_id NOT IN (SELECT value FROM json_each(?2))"
+    return [database.prepare(add).bind(criterion_id, listed), database.prepare(remove).bind(criterion_id, listed)]
+
+
+def question_offerings(body: dict[str, Any]) -> list[str] | None:
+    """The offerings a body names for a question, or None when it names none. Raises BadBody for too many."""
+    offerings = id_list(body, "offering_ids")
+    if offerings is not None and len(offerings) > MAX_OFFERINGS:
+        raise BadBody(f"offering_ids holds at most {MAX_OFFERINGS} offerings")
+    return offerings
+
+
 def question_services(body: dict[str, Any]) -> list[str] | None:
     """The services a body names for a question, or None when it names none. Raises BadBody for too many."""
     services = id_list(body, "service_ids")
@@ -1385,11 +1477,11 @@ def question_services(body: dict[str, Any]) -> list[str] | None:
     return services
 
 
-@app.get("/api/v1/rubric", response_model=Items[contract.Criterion])
+@app.get("/api/v1/rubric", response_model=Items[contract.RubricQuestion])
 @action(READ)
 async def list_rubric(request: Request) -> JSONResponse:
     try:
-        result = await db(request).prepare(f"SELECT c.*, {RUBRIC_SERVICES} {RUBRIC_FROM} {RUBRIC_ORDER}").all()
+        result = await db(request).prepare(f"SELECT c.*, {RUBRIC_SERVICES}, {RUBRIC_OFFERINGS} {RUBRIC_FROM} {RUBRIC_ORDER}").all()
         items = with_links(result["results"])
     except Exception as e:
         return failed(request, "list_rubric", e)
@@ -1414,13 +1506,14 @@ async def recompute_scores(request: Request) -> JSONResponse:
     return JSONResponse({"companies": count}, status_code=202)
 
 
-@app.post("/api/v1/rubric", response_model=contract.Criterion, status_code=201)
+@app.post("/api/v1/rubric", response_model=contract.RubricQuestion, status_code=201)
 @action(MANAGE)
 @takes(contract.CriterionBody)
 async def create_criterion(request: Request, body: dict[str, Any]) -> JSONResponse:
     try:
         values = clean(body, CRITERION_FIELDS)
         services = question_services(body) or []
+        offerings = question_offerings(body) or []
         # A question about services is a Need question unless it says FIT; any other is a Fit question.
         values["section"] = values.get("section") or ("NEED" if services else "FIT")
         if values["section"] == "NEED" and not services:
@@ -1444,8 +1537,9 @@ async def create_criterion(request: Request, body: dict[str, Any]) -> JSONRespon
     try:
         # The question and its services are one batch. An unknown service fails it (service_unknown): 400, nothing stored.
         add, _ = criterion_links(database, values["id"], services)
-        results = await database.batch([insert(database, "rubric_criterion", values), add, rescore_mark(database), database.prepare(CRITERION).bind(values["id"])])
-        row = with_links(results[3]["results"])[0]
+        links = offering_links(database, values["id"], offerings)
+        results = await database.batch([insert(database, "rubric_criterion", values), add, *links, rescore_mark(database), database.prepare(CRITERION).bind(values["id"])])
+        row = with_links(results[-1]["results"])[0]
     except Exception as e:
         return failed(request, "insert_criterion", e)
 
@@ -1457,7 +1551,7 @@ async def create_criterion(request: Request, body: dict[str, Any]) -> JSONRespon
     return JSONResponse(row, status_code=201)
 
 
-@app.patch("/api/v1/rubric/{criterion_id}", response_model=contract.Criterion)
+@app.patch("/api/v1/rubric/{criterion_id}", response_model=contract.RubricQuestion)
 @action(MANAGE)
 @takes(contract.CriterionBody)
 @reread
@@ -1465,6 +1559,7 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
     try:
         values = clean(body, CRITERION_FIELDS)
         services = question_services(body)
+        offerings = question_offerings(body)
     except BadBody as e:
         return failed(request, "read_criterion", e)
 
@@ -1481,6 +1576,8 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
     changed = {column: value for column, value in values.items() if value != current[column]}
     if services == current["service_ids"]:
         services = None
+    if offerings == current["offering_ids"]:
+        offerings = None
     merged = {**current, **values}
     try:
         column = await unknown_code(database, changed, CRITERION_CODES)
@@ -1491,11 +1588,11 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
     if merged["section"] == "NEED" and not (current["service_ids"] if services is None else services):
         return failed(request, "read_criterion", BadBody("need_requires_service: a NEED question names at least one service in service_ids"))
 
-    if not changed and services is None:
+    if not changed and services is None and offerings is None:
         return JSONResponse(current)
-    rescore = bool(SCORING_COLUMNS & set(changed)) or services is not None
+    rescore = bool(SCORING_COLUMNS & set(changed)) or services is not None or offerings is not None
     try:
-        edits = {**changed, **({"service_ids": services} if services is not None else {})}
+        edits = {**changed, **{key: ids for key, ids in (("service_ids", services), ("offering_ids", offerings)) if ids is not None}}
         await audit(request, f"the rubric question {current['prompt']}", None, current, edits)  # no company: the Worker log only
         statements: list[Any] = []
         if {"answer_type", "config_json"} & set(changed):
@@ -1509,6 +1606,7 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
         statements += [add] if add else []
         statements += [update(database, "rubric_criterion", changed, criterion_id, stamp=False)] if changed else []
         statements += [remove] if remove else []
+        statements += offering_links(database, criterion_id, offerings) if offerings is not None else []
         statements += [rescore_mark(database)] if rescore else []
         statements.append(database.prepare(CRITERION).bind(criterion_id))
         results = await database.batch(statements)

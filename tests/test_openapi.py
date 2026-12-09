@@ -99,7 +99,7 @@ class NeverCalledTest(unittest.TestCase):
             method, path = name.split(" ")
             self.assertIn(method.lower(), spec["paths"][path], name)
             self.assertTrue(reason)
-        self.assertEqual(len(contract_check.NOT_CALLED), 3)  # a new entry is a decision: change this number with it
+        self.assertEqual(len(contract_check.NOT_CALLED), 4)  # a new entry is a decision: change this number with it
 
 
 class Specification(unittest.TestCase):

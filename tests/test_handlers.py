@@ -9,10 +9,12 @@ the write: Database.between runs just before the next batch, as another request 
 
 import asyncio
 import json
+import logging
 import pathlib
 import sqlite3
 import sys
 import unittest
+from unittest.mock import patch
 import uuid
 from datetime import date
 import unittest.mock
@@ -2412,6 +2414,54 @@ class ServiceScores(Harness):
 
     def needs(self) -> list[tuple[Any, ...]]:
         return self.database.link.execute("SELECT offering_id, need_score, confidence FROM company_offering WHERE company_id = 'c1' ORDER BY offering_id").fetchall()
+
+    def asked_about(self) -> list[Any]:
+        return self.get("SELECT group_concat(offering_id) FROM (SELECT offering_id FROM rubric_criterion_offering WHERE criterion_id = ? ORDER BY offering_id)", self.fast)
+
+    def test_an_offering_is_made_and_edited_and_never_moves(self):
+        status, made = self.call(api.create_offering, service_id="technical-seo", body={"name": "Site Audit", "service_id": "web-hosting"})
+        self.assertEqual((status, made["service_id"], made["active"]), (201, "technical-seo", 1))
+        self.assertEqual(self.call(api.create_offering, service_id="technical-seo", body={"name": "Site Audit"})[0], 409)
+        self.assertEqual(self.call(api.create_offering, service_id="technical-seo", body={})[0], 400)
+        self.assertEqual(self.call(api.create_offering, service_id="nothing", body={"name": "X"})[0], 404)
+        mark = "SELECT value FROM setting WHERE key = 'rescore.requested'"
+        before = self.get(mark)
+        status, row = self.call(api.update_offering, offering_id=made["id"], body={"name": "Audit", "sort_order": 3, "service_id": "web-hosting"})
+        self.assertEqual((status, row["name"], row["service_id"]), (200, "Audit", "technical-seo"))
+        self.assertEqual(self.get(mark), before)  # a name and an order change no score
+        self.assertEqual(self.call(api.update_offering, offering_id=made["id"], body={"active": False})[0], 200)
+        self.assertNotEqual(self.get(mark), before)
+        self.assertEqual(self.call(api.update_offering, offering_id=made["id"], body={"name": " "})[0], 400)
+        self.assertEqual(self.call(api.update_offering, offering_id="nothing", body={"name": "Y"})[0], 404)
+
+    def test_an_offering_that_changed_between_the_read_and_the_write_is_read_again(self):
+        self.offerings()
+        self.later("UPDATE service_offering SET name = 'Speed Fixes' WHERE id = 'speed'")
+        # Something that the test run imports turns the logger off, so it is turned on for this check.
+        with patch.object(logging.getLogger("carmen"), "disabled", False), self.assertLogs("carmen") as logged:
+            self.assertEqual(self.call(api.update_offering, offering_id="speed", body={"name": "Speed"})[0], 200)
+        self.assertIn("Speed Fixes", "".join(logged.output))  # the entry names the value it really replaced
+        self.assertEqual(self.get("SELECT name FROM service_offering WHERE id = 'speed'"), ["Speed"])
+
+    def test_the_offerings_of_a_question_are_of_services_it_is_about(self):
+        self.offerings()
+        self.put("INSERT INTO service_offering (id, service_id, name) VALUES ('backup', 'cost-reduction', 'Backups')")
+        self.assertEqual(self.asked_about(), ["audit,speed"])
+        for wrong in (["backup"], ["nothing"], "audit"):
+            self.assertEqual(self.call(api.update_criterion, criterion_id=self.fast, body={"offering_ids": wrong})[0], 400, wrong)
+        self.assertEqual(self.asked_about(), ["audit,speed"])
+        status, row = self.call(api.update_criterion, criterion_id=self.fast, body={"offering_ids": ["schema", "audit"]})
+        self.assertEqual((status, row["offering_ids"], self.asked_about()), (200, ["audit", "schema"], ["audit,schema"]))
+        # The new services of the same edit count: one that is added takes its offering, one that goes does not.
+        body = {"service_ids": ["cost-reduction"], "offering_ids": ["audit", "schema", "backup"]}
+        self.assertEqual(self.call(api.update_criterion, criterion_id=self.fast, body=body)[0], 200)
+        self.assertEqual(self.asked_about(), ["audit,backup,schema"])  # the two that wait are kept, as sent
+        self.assertEqual(self.call(api.update_criterion, criterion_id=self.fast, body={"offering_ids": ["backup", "speed"]})[0], 400)
+        self.assertEqual(self.asked_about(), ["audit,backup,schema"])
+        status, made = self.call(api.create_criterion, body={"prompt": "Are backups tested?", "service_ids": ["cost-reduction"], "offering_ids": ["backup"]})
+        self.assertEqual((status, made["offering_ids"]), (201, ["backup"]))
+        self.assertEqual(self.call(api.create_criterion, body={"prompt": "Q", "service_ids": ["cost-reduction"], "offering_ids": ["audit"]})[0], 400)
+        self.assertEqual(self.get("SELECT count(*) FROM rubric_criterion WHERE prompt = 'Q'"), [0])
 
     def test_an_offering_has_a_need_of_its_own_and_the_services_of_a_company_list_it(self):
         self.offerings()

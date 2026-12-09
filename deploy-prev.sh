@@ -299,7 +299,7 @@ expect 200 '"section":"FIT"' -X PATCH -H 'Content-Type: application/json' -d "${
 # edits here change nothing: the same services again, and two bodies that are refused whole.
 expect 200 '"scored":1' "${BASE}/rubric"
 NEED_QUESTION=$(jq -r '[.items[] | select(.section == "NEED")][0].id' "${BODY}")
-SAME_SERVICES=$(jq -c --arg id "${NEED_QUESTION}" '.items[] | select(.id == $id) | {service_ids}' "${BODY}")
+SAME_SERVICES=$(jq -c --arg id "${NEED_QUESTION}" '.items[] | select(.id == $id) | {service_ids, offering_ids}' "${BODY}")
 expect 200 '"service_ids":\["' -X PATCH "${JSON[@]}" -d "${SAME_SERVICES}" "${BASE}/rubric/${NEED_QUESTION}"
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"service_ids":["no-such-service"]}' "${BASE}/rubric/${NEED_QUESTION}"
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"service_ids":[]}' "${BASE}/rubric/${NEED_QUESTION}"
@@ -335,6 +335,20 @@ jq -e 'all(.items[]; (.offerings | type) == "array" and (.other_offerings | type
 expect 200 '"total":' "${BASE}/services/${LEAD}/offerings"
 jq -e '.total == (.items | length)' "${BODY}" > /dev/null || { echo "FAILED: the offerings of the service ${LEAD} have a wrong total" >&2; exit 1; }
 expect 404 '"error":"NOT_FOUND"' "${BASE}/services/no-such-service/offerings"
+# Offerings are made and edited here (specs/117-offering-routes/spec.md). One retired offering is made once and
+# used again by every run: it is in no score, and nothing is deleted on the preview.
+expect 200 '"offered":' "${BASE}/services"
+FIRST_SERVICE=$(jq -r '.items[0].id' "${BODY}")
+expect 200 '"total":' "${BASE}/services/${FIRST_SERVICE}/offerings"
+OFFERING=$(jq -r '[.items[] | select(.name == "Smoke test offering")][0].id // empty' "${BODY}")
+if [[ -z "${OFFERING}" ]]; then
+    expect 201 '"active":0' -X POST "${JSON[@]}" -d '{"name":"Smoke test offering","active":false}' "${BASE}/services/${FIRST_SERVICE}/offerings"
+    OFFERING=$(jq -r '.id' "${BODY}")
+fi
+expect 409 '"error":"CONFLICT"' -X POST "${JSON[@]}" -d '{"name":"Smoke test offering"}' "${BASE}/services/${FIRST_SERVICE}/offerings"
+expect 200 '"description":"Smoke ' -X PATCH "${JSON[@]}" -d "{\"description\":\"Smoke ${RUN}\"}" "${BASE}/offerings/${OFFERING}"
+expect 404 '"error":"NOT_FOUND"' -X PATCH "${JSON[@]}" -d '{"name":"Nothing"}' "${BASE}/offerings/no-such-offering"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"offering_ids":["no-such-offering"]}' "${BASE}/rubric/${NEED_QUESTION}"
 expect 200 '"effect":' "${BASE}/companies/${ID}/services/${LEAD}/reasons"
 jq -e --arg id "${SERVICE_QUESTION}" '.total == (.items | length) and any(.items[]; .value == null) and any(.items[]; .id == $id and .effect > 0)' "${BODY}" > /dev/null \
     || { echo "FAILED: the reasons of the service ${LEAD} do not hold its questions, answered and not" >&2; exit 1; }

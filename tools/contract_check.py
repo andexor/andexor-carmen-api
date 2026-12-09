@@ -78,6 +78,7 @@ NOT_CALLED: dict[str, str] = {
     # rubric question or service would change every score of every later run.
     "POST /api/v1/rubric": "would add a rubric question to the preview on every run",
     "POST /api/v1/services": "would add a service to the preview on every run",
+    "POST /api/v1/services/{service_id}/offerings": "the smoke test makes one retired offering once and uses it again",
     "POST /api/v1/ai/models": "would add an AI model to the preview on every run",
 }
 

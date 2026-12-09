@@ -735,6 +735,16 @@ class NoteBody(BaseModel):
     version: int | None = None
 
 
+class OfferingBody(BaseModel):
+    """The fields a body may set: records.OFFERING_FIELDS. Which ones a route needs is checked by the code."""
+
+    name: str | None = None
+    description: str | None = None
+    offered: bool | None = None
+    active: bool | None = None
+    sort_order: int | None = None
+
+
 class QuestionBody(BaseModel):
     """The fields a body may set: records.QUESTION_FIELDS. Which ones a route needs is checked by the code."""
 

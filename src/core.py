@@ -495,7 +495,7 @@ def db_status(e: Exception) -> int:
         return 400
     if "UNIQUE constraint failed" in text:
         return 409
-    if "constraint failed" in text or "SRT violation" in text or "task link outside" in text or "service of a question" in text or "keeps one service" in text:
+    if "constraint failed" in text or "SRT violation" in text or "task link outside" in text or "service of a question" in text or "keeps one service" in text or "about an offering only" in text:
         return 400
     return 500
 

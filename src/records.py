@@ -64,6 +64,12 @@ SERVICE_FIELDS: dict[str, type] = {
     **dict.fromkeys(("offered", "active"), bool),
     "sort_order": int,
 }
+# An offering never moves to another service, so service_id is no field of it: the route of a create names it.
+OFFERING_FIELDS: dict[str, type] = {
+    **dict.fromkeys(("name", "description"), str),
+    **dict.fromkeys(("offered", "active"), bool),
+    "sort_order": int,
+}
 CRITERION_FIELDS: dict[str, type] = {
     **dict.fromkeys(("section", "prompt", "help", "answer_type", "config_json", "enrichment_key"), str),
     **dict.fromkeys(("weight", "sort_order"), int),
@@ -384,6 +390,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "parent_agreement_id": ("agreement", "COALESCE(title, type)"),
     "service_id": ("service", "name"),
     "service_ids": ("service", "name"),
+    "offering_ids": ("service_offering", "name"),
     "ai_run_id": ("ai_run", "'the report of ' || substr(created_at, 1, 10)"),  # the report a question is about
 }
 SWITCHES = frozenset({"by_proposals", "by_first_score", "pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search", "scored"})
@@ -391,8 +398,8 @@ SWITCHES = frozenset({"by_proposals", "by_first_score", "pipeline_test", "is_pri
 
 def field_label(column: str) -> str:
     """A column's name in words: monthly_value_cents is "monthly value", owner_id is "owner"."""
-    if column == "service_ids":
-        return "services"
+    if column in ("service_ids", "offering_ids"):
+        return column.removesuffix("_ids") + "s"
     for ending in ("_id", "_cents", "_json"):
         column = column.removesuffix(ending)
     return column.replace("_", " ")
