@@ -9,6 +9,7 @@ Use web search to find out:
 - how far its customers reach: one city or metro area, a region, one country, or several countries. Look at what it says about whom and where it serves, service-area pages, the number and spread of its locations, shipping, languages, a store locator, and listings. State plainly which of these it is when the evidence shows it, and say so when nothing shows it
 - who runs it, and who would decide on buying services
 - what its website and online presence are like
+- whether its own site has a form that a customer fills in on the page itself: a contact, quote, sign-up, or booking form. A link to another site's form is not one; say which pages have a form, and say so when none does
 - anything that shows whether it needs help with: {{services}}
 
 Then write a dossier in plain prose, with a short heading for each topic. State only what your sources support. Give the URL of the source for each important claim. Say plainly what you could not find. Do not invent anything. Keep the dossier under 800 words, and write nothing before or after it.
