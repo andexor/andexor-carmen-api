@@ -14,7 +14,7 @@ Author: Ed Jenkins
 
 ## Requirements
 
-- **FR-001**: Migration `0070` adds the 27 offerings below, 13 `NEED` questions (219 to 231), and their links, and asks for a rescoring. Migration `0071` sets the weight of those 13 to 5 (Ed, 2026-12-09), until he has reviewed them. No endpoint changes.
+- **FR-001**: Migration `0070` adds the 27 offerings below, 13 `NEED` questions (219 to 231), and their links, and asks for a rescoring. Migrations `0071` and `0072` set the weight of those 13, and then of every question of the rubric, to 5 (Ed, 2026-12-09), until he has reviewed them. No endpoint changes.
 - **FR-002**: An offering with no question has no Need: what it fixes cannot be seen from outside. It is in the catalog.
 - **FR-003**: The smoke test expects an offering with a Need for its company.
 
