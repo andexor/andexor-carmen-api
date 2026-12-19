@@ -2699,6 +2699,8 @@ class FirstScores(Harness):
         super().setUp()
         self.put("UPDATE setting SET value = 'ON' WHERE key = 'first_score.auto'")
         self.put("UPDATE company SET created_at = '2020-01-01T10:00:00Z' WHERE id = 'c1'")  # c2 is the newer one
+        self.put("UPDATE company SET website = 'https://acme.com', domain = 'acme.com' WHERE id = 'c1'")
+        self.put("UPDATE company SET website = 'https://beta.com', domain = 'beta.com' WHERE id = 'c2'")
 
     def start(self, **given: Any) -> int:
         return asyncio.run(first_scores.start(self.worker, **given))
@@ -2827,7 +2829,7 @@ class FirstScores(Harness):
         with self.assertRaisesRegex(RuntimeError, "queue is down"):
             self.start()
         self.assertEqual(self.get("SELECT DISTINCT status || ': ' || error FROM ai_run"), ["FAILED: The run could not be queued"])
-        asyncio.run(first_scores.after_create(self.worker, "c1"))  # never raises
+        asyncio.run(first_scores.after_write(self.worker, "c1"))  # never raises
         self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run"), [4])
 
     def test_a_run_that_reached_the_queue_is_left_alone_when_a_later_one_does_not(self):
@@ -2851,12 +2853,83 @@ class FirstScores(Harness):
         self.assertEqual(self.get("SELECT status FROM ai_run WHERE id = ? OR input_run_id = ?", sent, sent), ["QUEUED", "QUEUED"])
         self.assertEqual(self.get("SELECT DISTINCT status FROM ai_run WHERE id <> ? AND input_run_id IS NOT ?", sent, sent), ["FAILED"])
 
-    def test_a_company_with_no_website_waits_while_the_research_model_cannot_search(self):
-        self.put("UPDATE company SET website = 'https://beta.example' WHERE id = 'c2'")
-        self.put("UPDATE ai_model SET web_search = 0")
+    def test_a_company_with_no_website_and_no_domain_waits_also_when_the_model_searches(self):
+        """specs/124-first-score-on-website/spec.md: no start by a name alone."""
+        self.put("UPDATE company SET website = NULL, domain = NULL WHERE id = 'c1'")
+        self.assertGreater(self.get("SELECT COUNT(*) FROM ai_model WHERE web_search = 1 AND active = 1")[0], 0)
         self.assertEqual((self.start(), self.runs("c1"), len(self.runs("c2"))), (1, [], 2))
-        self.put("UPDATE ai_model SET web_search = 1")
-        self.assertEqual((self.start(), len(self.runs("c1"))), (1, 2))
+        status, company = self.call(api.create_company, body={"name": "Gamma"})
+        lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Delta"}))
+        self.assertEqual((status, self.runs(company["id"]), self.runs(lead["company_id"]), self.start()), (201, [], [], 0))
+
+    def test_a_company_is_started_the_moment_an_edit_gives_it_a_website(self):
+        status, company = self.call(api.create_company, body={"name": "Gamma"})
+        self.assertEqual((status, self.runs(company["id"]), self.sent), (201, [], []))
+        # A blocked name does not start it, and the real one that corrects it does.
+        status, row = self.call(api.update_company, company_id=company["id"], body={"website": "gamma.test"})
+        self.assertEqual((status, row["domain"], self.runs(company["id"]), self.sent), (200, "gamma.test", [], []))
+        status, row = self.call(api.update_company, company_id=company["id"], body={"website": "https://www.gamma.com"})
+        self.assertEqual((status, row["domain"], len(self.runs(company["id"])), len(self.sent)), (200, "gamma.com", 2, 1))
+        self.assertEqual(self.runs("c1"), [])  # only the company that was edited: the others wait for the scheduler
+        # Once in its life: a new website, a cleared one, and a value set again start nothing more.
+        for website in ("https://gamma.net", None, "https://gamma.org"):
+            self.assertEqual(self.call(api.update_company, company_id=company["id"], body={"website": website})[0], 200)
+        self.assertEqual((len(self.runs(company["id"])), len(self.sent)), (2, 1))
+        # An edit of something else, or of a company of a test, starts nothing.
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"city": "Austin"})[0], 200)
+        self.put("UPDATE company SET pipeline_test = 1, website = NULL, domain = NULL WHERE id = 'c2'")
+        self.assertEqual(self.call(api.update_company, company_id="c2", body={"website": "https://beta.net"})[0], 200)
+        self.assertEqual((self.runs("c1"), self.runs("c2"), len(self.sent)), ([], [], 1))
+        # The edit is stored also when the start fails.
+        setattr(self.worker.RUNS, "send", None)
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"website": "https://acme.net"})[0], 200)
+        self.assertEqual(self.get("SELECT website FROM company WHERE id = 'c1'"), ["https://acme.net"])
+
+    def test_two_edits_that_give_a_website_at_once_start_one_run(self):
+        self.put("UPDATE company SET website = NULL, domain = NULL WHERE id = 'c1'")
+        self.later("INSERT INTO ai_run (id, company_id, kind, ai_model_id, by_first_score, created_at) SELECT 'other', 'c1', 'RESEARCH', id, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM ai_model WHERE provider = 'CLAUDE' LIMIT 1")
+        self.assertEqual(self.call(api.update_company, company_id="c1", body={"website": "https://acme.com"})[0], 200)
+        self.assertEqual(self.get("SELECT id FROM ai_run WHERE company_id = 'c1'"), ["other"])
+
+    def test_the_blocked_names_are_a_setting_with_the_code_as_its_fallback(self):
+        self.assertEqual(self.get("SELECT value FROM setting WHERE key = ?", first_scores.BLOCKED_KEY), [first_scores.BLOCKED_NAMES])
+        self.put("UPDATE setting SET value = 'example,acme.com, Beta.COM ' WHERE key = ?", first_scores.BLOCKED_KEY)
+        self.put("UPDATE company SET website = 'https://shop.acme.com', domain = 'shop.acme.com' WHERE id = 'c1'")
+        self.assertEqual((self.start(), self.runs("c1"), self.runs("c2")), (0, [], []))
+        # A name that only ends like one of them is a real site, and a name left out of the setting is no longer blocked.
+        self.put("UPDATE company SET website = 'https://notacme.com', domain = 'notacme.com' WHERE id = 'c1'")
+        status, company = self.call(api.create_company, body={"name": "Gamma", "website": "https://gamma.test"})
+        self.assertEqual((self.start(), len(self.runs("c1")), len(self.runs(company["id"]))), (1, 2, 2))
+        # Missing, the code's list holds; an address in numbers is never started.
+        self.put("DELETE FROM setting WHERE key = ?", first_scores.BLOCKED_KEY)
+        for website in ("https://delta.test", "http://10.0.0.7"):
+            status, company = self.call(api.create_company, body={"name": website, "website": website})
+            self.assertEqual((status, self.runs(company["id"])), (201, []), website)
+        self.assertEqual(first_scores.blocked_names(" , "), first_scores.BLOCKED_NAMES.split(","))
+        self.assertIsNone(records.setting_problem(first_scores.BLOCKED_KEY, "example,test,example.com,my-test.org"))
+        for wrong in ("example,,test", "*.example", "example com", "acme.com/"):
+            self.assertIsNotNone(records.setting_problem(first_scores.BLOCKED_KEY, wrong), wrong)
+
+    def test_an_import_starts_the_companies_it_made_at_once(self):
+        self.put("UPDATE company SET fit_score = 50")  # c1 and c2 are scored: only the import's companies wait
+        self.put("UPDATE setting SET value = '2' WHERE key = 'first_score.per_run'")
+        csv = "Name,Website\nZed,zed.com\nYan,yan.com\nXu,xu.com\nWho,\n"
+        mapping = {"Name": "company.name", "Website": "company.website"}
+
+        async def stored(_: Any, key: str) -> Any:
+            return {"csv": csv, "mapping": mapping}
+
+        self.put("INSERT INTO import_batch (id, source, pipeline_test) VALUES ('i1', 'CSV', 0), ('i2', 'CSV', 1)")
+        setattr(self.worker, "DOCS", None)
+        with unittest.mock.patch.object(csv_import, "get_json", stored), unittest.mock.patch.object(csv_import, "put_json", unittest.mock.AsyncMock()):
+            asyncio.run(csv_import.process_import(self.worker, "i2"))  # a test's import starts nothing
+            self.assertEqual(self.sent, [])
+            self.put("DELETE FROM company WHERE import_batch_id = 'i2'")
+            asyncio.run(csv_import.process_import(self.worker, "i1"))
+        # As many as one run of the scheduler starts; the rest wait for it, and Who, with no website, waits for one.
+        self.assertEqual((len(self.sent), self.get("SELECT COUNT(DISTINCT company_id) FROM ai_run")), (2, [2]))
+        self.assertEqual((self.start(), self.start()), (1, 0))
+        self.assertEqual(self.get("SELECT c.name FROM company c WHERE c.import_batch_id = 'i1' AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.company_id = c.id)"), ["Who"])
 
     def test_a_company_at_a_name_that_belongs_to_nobody_is_never_started(self):
         for website in ("https://www.test-12345.example.com/about", "shop.example", "acme.invalid", "acme.test", "example.org", "http://10.0.0.7", "printer.local"):
@@ -2903,7 +2976,8 @@ class FirstScores(Harness):
         for batch, name in (("i1", "Zed"), ("i2", "Yan")):
             row = self.database.link.execute("SELECT * FROM import_batch WHERE id = ?", (batch,)).fetchone()
             names = [column[1] for column in self.database.link.execute("PRAGMA table_info(import_batch)")]
-            asyncio.run(csv_import.import_rows(self.database, dict(zip(names, row)), {"csv": f"Name\n{name}\n", "mapping": {"Name": "company.name"}}, {"duplicates": [], "errors": []}))
+            given = {"csv": f"Name,Website\n{name},{name.lower()}.com\n", "mapping": {"Name": "company.name", "Website": "company.website"}}
+            asyncio.run(csv_import.import_rows(self.database, dict(zip(names, row)), given, {"duplicates": [], "errors": []}))
         self.assertEqual(self.get("SELECT pipeline_test FROM company WHERE name IN ('Zed', 'Yan') ORDER BY name"), [0, 1])
         # Nothing was started for a marked company, when it was made or by the scheduler; the company of the other import waits for the scheduler.
         self.put("UPDATE company SET pipeline_test = 1 WHERE id IN ('c1', 'c2')")

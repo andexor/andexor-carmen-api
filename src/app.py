@@ -553,7 +553,7 @@ async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse
     # A new company has no score: Carmen researches and scores it by itself (specs/112-first-scores/spec.md).
     # The company is stored whatever happens here; the scheduler starts what this could not.
     if try_first or not test:
-        await first_scores.after_create(env, values["id"], pipeline=test)
+        await first_scores.after_write(env, values["id"], pipeline=test)
     return JSONResponse(row, status_code=201)
 
 
@@ -659,6 +659,10 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
         if db_status(e) == 409:
             return await duplicate(request, "domain = ?", values.get("domain"))
         return failed(request, "update_company", e)
+    # A company that waited for a website is started the moment it gets one (specs/124-first-score-on-website/spec.md).
+    # start decides in its own statement whether it still may: a company with a score or a run is left alone.
+    if changed.get("website"):
+        await first_scores.after_write(request.scope["env"], company_id)  # never raises: the edit is stored
     return JSONResponse(row)
 
 
@@ -3240,7 +3244,7 @@ async def create_lead(env: Any, body: Row) -> Row:
             if statements:
                 await database.batch(statements)  # all of it or none: one transaction
             if not company and not test:
-                await first_scores.after_create(env, company_id)  # never raises: the lead is stored
+                await first_scores.after_write(env, company_id)  # never raises: the lead is stored
             return {"company_id": company_id, "created": not company}
         except Exception as e:
             if attempt == 1 and (db_status(e) == 409 or MOVED in str(e)):
