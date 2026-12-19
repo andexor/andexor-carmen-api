@@ -24,6 +24,7 @@ import app as api  # noqa: E402
 import core  # noqa: E402
 import outbox  # noqa: E402
 import proposals  # noqa: E402
+import budget  # noqa: E402
 import runs  # noqa: E402
 import scores  # noqa: E402
 import uptime  # noqa: E402
@@ -138,13 +139,14 @@ class RunHandlerTest(unittest.TestCase):
             """The run is read as QUEUED, and the claim finds it taken: another delivery was first."""
 
             async def first(self) -> dict[str, Any] | None:
-                return None if "RETURNING id" in self.last else self.run_row
+                return None if "RETURNING id" in self.last or "FROM setting" in self.last else self.run_row
 
         database = Taken({**RUN, "provider": "STUB"})
         with self.assertLogs("carmen") as logged:
             self.assertTrue(asyncio.run(runs.process_run(SimpleNamespace(DB=database), "r1")))
         self.assertIn("another delivery has the run", "".join(logged.output))
-        self.assertIn("AND status = 'QUEUED' RETURNING id", database.last)  # the claim was the last statement: no model was called
+        # The claim, then the hold that finds the run no longer QUEUED, were the last statements: no model was called.
+        self.assertEqual(database.last, budget.HOLD)
 
     def test_a_run_is_failed_only_while_it_is_still_open(self):
         # Run on SQLite itself: a run that succeeded, or was failed a moment ago, gets no entry and loses no waiting run.

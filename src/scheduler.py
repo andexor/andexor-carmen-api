@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
+import budget
 import contract
 import models
 import notify
@@ -201,6 +202,13 @@ async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_
     return made
 
 
+# The runs that wait for the daily AI budget, held last first (specs/123-daily-ai-budget/spec.md).
+RUNS_HELD = (
+    "SELECT r.kind, r.held_at, m.label AS model_label, c.name AS company_name FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
+    " JOIN company c ON c.id = r.company_id WHERE r.status = 'HELD' ORDER BY r.held_at DESC, r.id"
+)
+
+
 async def daily_digest(
     env: Any, provider: notify.Provider, settings: dict[str, str], date: str, notice_days: int, recipient: str, now: bool
 ) -> str:
@@ -222,6 +230,7 @@ async def daily_digest(
         "agreements_renewing": (TODAY_RENEWING, [notice_days, notice_days, date], DIGEST_ROWS),
         "leads_unscored": (TODAY_UNSCORED, [], DIGEST_ROWS),
         "unsent": (UNSENT, [], UNSENT_ROWS),
+        "runs_held": (RUNS_HELD, [], DIGEST_ROWS),
     }
     found = dict(zip(queries, await read_lists(database, list(queries.values())), strict=True))
     # Every section is in every digest, also an empty one, each with its count (specs/096-list-totals/spec.md).
@@ -245,7 +254,7 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     Cron Trigger sets neither.
     """
     provider = notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "first_scores": 0, "digest": None, "failed": []}
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "runs_released": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "first_scores": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
         f" OR key LIKE 'uptime.%' OR key LIKE 'logo.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
@@ -271,6 +280,12 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     except Exception as e:
         scheduler_log("failed", f"stop_stuck_runs: {type(e).__name__}: {e}")
         summary["failed"].append("stop_stuck_runs")
+    try:
+        # Runs that waited for the daily AI budget, while a day has room (specs/123-daily-ai-budget/spec.md).
+        summary["runs_released"] = await budget.release_held(env)
+    except Exception as e:
+        scheduler_log("failed", f"release_held: {type(e).__name__}: {e}")
+        summary["failed"].append("release_held")
     try:
         summary["applied"] = await apply_pending(env)  # pays no model and sends nothing
     except Exception as e:

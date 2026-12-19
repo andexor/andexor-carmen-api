@@ -128,6 +128,7 @@ class AiRun(Row):
     proposals_start: str | None
     lead_service_id: str | None
     by_first_score: int = Field(description="0 or 1")
+    held_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
 class AiRunAnswer(Row):

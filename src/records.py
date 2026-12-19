@@ -649,7 +649,7 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = text in ("ON", "OFF"), "ON or OFF"
     elif key == "first_score.daily_cap":
         ok, wanted = _whole(text, 0, 1000), "a whole number from 0 to 1000"  # each one is a paid research run and a paid scoring run
-    elif key == "first_score.daily_budget_usd":
+    elif key == "ai.daily_budget_usd":
         ok, wanted = _dollars(text), "US dollars from 0 to 1000, such as 10 or 2.50"
     elif key == "first_score.per_run":
         ok, wanted = _whole(text, 1, 25), "a whole number from 1 to 25"  # each start is three statements of one batch

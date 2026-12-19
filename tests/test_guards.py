@@ -160,13 +160,15 @@ class AuditSix(unittest.TestCase):
             "import_id": ("csv_import.py", "async def process_import(", "started_at"),
             "proposal_agreement_id": ("proposals.py", "async def process_proposals(", "claim_job("),
             "rescore": ("scores.py", "async def rescore_job(", "claim_job("),
-            "run_id": ("runs.py", "async def process_run(", "status = 'QUEUED' RETURNING id"),
+            "run_id": ("runs.py", "async def process_run(", "prepare(CLAIM)"),
         }
         kinds = set(re.findall(r'field\(message\.body, "(\w+)"\)', SOURCES["worker.py"])) - {"chosen_run_id", "test", "by", "at", "fresh", "force"}
         self.assertEqual(kinds, set(claims))  # a new kind of message says here how it is claimed
         for kind, (module, function, claim) in claims.items():
             body = SOURCES[module].split(function)[1].split("\nasync def ")[0]
             self.assertIn(claim, body, kind)
+            if claim == "prepare(CLAIM)":  # one statement claims the run and checks the daily AI budget
+                self.assertRegex(SOURCES[module], r"CLAIM = \(\n    \"UPDATE ai_run AS x SET status = 'RUNNING', started_at = \? WHERE x.id = \? AND x.status = 'QUEUED'\"")
             if claim == "claim_job(":  # and a repeated delivery takes over its own claim
                 self.assertIn("redelivered=redelivered", body.split(claim)[1].split("\n")[0], kind)
 
