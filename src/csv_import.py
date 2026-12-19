@@ -14,6 +14,7 @@ from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 import contract
+import first_scores
 import imports
 import logos
 import models
@@ -180,8 +181,8 @@ async def create_import(request: Request, body: dict[str, Any]) -> JSONResponse:
     return JSONResponse({"id": import_id}, status_code=202)
 
 
-async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> None:
-    """Create the companies of one import, and put its duplicates and errors in result."""
+async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int:
+    """Create the companies of one import, put its duplicates and errors in result, and answer how many it made."""
     import_id: str = batch["id"]
     headers, rows = imports.parse(given["csv"])
     mapping: dict[str, str] = given["mapping"]
@@ -245,6 +246,7 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> Non
     duplicates.sort(key=lambda entry: entry["row"])
     errors.sort(key=lambda entry: entry["row"])
     import_log(import_id, "finished", f"created {created}, duplicates {len(duplicates)}, errors {len(errors)}")
+    return created
 
 
 async def process_import(env: Any, import_id: str) -> None:
@@ -255,6 +257,7 @@ async def process_import(env: Any, import_id: str) -> None:
     """
     database, store = env.DB, env.DOCS
     result: Row = {"status": "DONE", "message": None, "duplicates": [], "errors": []}
+    created = 0
     try:
         claim = f"UPDATE import_batch SET started_at = {NOW} WHERE id = ? AND started_at IS NULL RETURNING *"
         batch = await database.prepare(claim).bind(import_id).first()
@@ -264,7 +267,7 @@ async def process_import(env: Any, import_id: str) -> None:
     if not batch:
         return import_log(import_id, "skipped", "no such import, or another delivery has or had it")
     try:
-        await import_rows(database, batch, await get_json(store, import_key(import_id, "input")), result)
+        created = await import_rows(database, batch, await get_json(store, import_key(import_id, "input")), result)
     except Exception as e:
         import_log(import_id, "failed", f"{type(e).__name__}: {e}")
         result.update(status="FAILED", message="The import failed before it finished")
@@ -276,6 +279,14 @@ async def process_import(env: Any, import_id: str) -> None:
         await database.prepare(IMPORT_FINISHED).bind(result["status"], import_id).run()
     except Exception as e:  # the scheduler finds the result and sets the mark
         import_log(import_id, "finish_not_marked", f"{type(e).__name__}: {e}")
+    if batch["pipeline_test"] or not created:
+        return None  # a test's companies are never started by themselves, and an import that made none starts nothing
+    # The companies it made are started at once, the newest first, as many as one run of the scheduler starts
+    # (specs/124-first-score-on-website/spec.md). The cap and the budget hold the rest for the scheduler.
+    try:
+        await first_scores.start(env)
+    except Exception as e:
+        import_log(import_id, "first_scores_failed", f"{type(e).__name__}: {e}")
 
 
 IMPORT_FINISHED = f"UPDATE import_batch SET finished_at = {NOW}, status = ? WHERE id = ? AND finished_at IS NULL"

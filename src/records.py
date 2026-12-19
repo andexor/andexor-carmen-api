@@ -622,6 +622,10 @@ def _hosts(text: str) -> bool:
     return all(re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name.strip().lower()) for name in text.split(","))
 
 
+def _names(text: str) -> bool:
+    return all(re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*", name.strip().lower()) for name in text.split(","))
+
+
 def setting_problem(key: str, value: object) -> str | None:
     """Why the setting may not hold the value, or None. The value is text, or a whole number."""
     if isinstance(value, bool) or not isinstance(value, (str, int)):
@@ -641,6 +645,8 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _mailbox(text), "one email address, with or without a name: First Last <address>"
     elif key == "company.shared_hosts":
         ok, wanted = _hosts(text), "host names separated by commas, such as facebook.com,instagram.com"
+    elif key == "first_score.blocked_names":
+        ok, wanted = _names(text), "names separated by commas, such as example,test,example.com"
     elif key == "rescore.failures":
         ok, wanted = _whole(text, 0), "a whole number of failures"
     elif key == "rescore.max_attempts":

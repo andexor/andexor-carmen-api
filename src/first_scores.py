@@ -4,7 +4,7 @@
 
 """The first score of a company (specs/112-first-scores/spec.md): a company with no score is
 researched and scored by Carmen itself, once, so that it is on the Fit and Need grid soon after it
-was made. Real models cost money, so a setting caps the starts of a day, the daily AI budget holds them
+was made or given a website (specs/124-first-score-on-website/spec.md). Real models cost money, so a setting caps the starts of a day, the daily AI budget holds them
 (specs/123-daily-ai-budget/spec.md), and another setting switches them off. A company that a test made is left alone, and the pipeline's own start uses the stub."""
 
 import json
@@ -22,23 +22,24 @@ NO_CAP = 10**9  # the stub costs nothing
 
 # A company that Carmen scores by itself: it has no score, nobody put it aside, and no run was ever made
 # for it, by a person or by Carmen. So a company is started once, and a failed run is not started again.
+# It needs a website or a domain (specs/124-first-score-on-website/spec.md): with neither there is nothing to research,
+# so the company waits until one of them gets a value, and is started then.
 # Names that belong to nobody (RFC 2606 and RFC 6761): a test or a form filled with nonsense uses them, and
 # research of one finds nothing. A company at such a name is never started by itself, with or without the
-# pipeline mark (Ed, 2026-12-08). Constants of this file, never text from a caller.
-RESERVED_ENDINGS = (".example", ".invalid", ".test", ".localhost", ".local")
-RESERVED_SITES = ("example.com", "example.net", "example.org")
-RESERVED = " OR ".join(
-    [f"c.domain LIKE '%{ending}'" for ending in RESERVED_ENDINGS]
-    + [f"c.domain = '{site}' OR c.domain LIKE '%.{site}'" for site in RESERVED_SITES]
-    + ["c.domain NOT GLOB '*[^0-9.]*'"]  # an address in numbers is no site that research can read about
+# pipeline mark (Ed, 2026-12-08). The names are the setting first_score.blocked_names; these are its fallback.
+BLOCKED_KEY = "first_score.blocked_names"
+BLOCKED_NAMES = "example,invalid,test,localhost,local,example.com,example.net,example.org"
+# A domain is blocked when it is one of the names or lies under one, and always when it is an address in numbers,
+# which is no site that research can read about. The names are bound as one JSON list, never as a pattern.
+BLOCKED = (
+    "c.domain NOT GLOB '*[^0-9.]*'"
+    " OR EXISTS (SELECT 1 FROM json_each(?) b WHERE c.domain = b.value OR substr(c.domain, -length(b.value) - 1) = '.' || b.value)"
 )
-# A company with no website waits while the research model cannot search the web: its run would find nothing
-# and spend the company's one start. The pipeline's own start uses the stub, which reads no site, so any name will do.
-# Binds: 1 for the companies of the pipeline and 0 for all others, then 1 when the research model searches the web.
+# Binds: 1 for the companies of the pipeline and 0 for all others, then the blocked names.
 ELIGIBLE = (
     "c.archived_at IS NULL AND c.stage <> 'DISQUALIFIED' AND c.fit_score IS NULL AND c.need_score IS NULL"
-    " AND c.pipeline_test = ? AND (c.website IS NOT NULL OR ? = 1)"
-    f" AND (c.pipeline_test = 1 OR c.domain IS NULL OR NOT ({RESERVED}))"
+    " AND c.pipeline_test = ? AND (c.website IS NOT NULL OR c.domain IS NOT NULL)"
+    f" AND (c.pipeline_test = 1 OR c.domain IS NULL OR NOT ({BLOCKED}))"
     " AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.company_id = c.id)"
 )
 # The starts of today (from 00:00 UTC) are under the cap. Binds: the pipeline mark, the start of the day, the cap.
@@ -74,6 +75,13 @@ def first_score_log(step: str, detail: str) -> None:
     logger.info(json.dumps({"event": "carmen_first_score", "step": step, "detail": detail}))
 
 
+def blocked_names(value: str | None) -> list[str]:
+    """The blocked names of the setting, lowercase, or the fallback when the setting is missing or holds none."""
+    names = [name.strip().lower().strip(".") for name in (value or "").split(",")]
+    found: list[str] = [name for name in names if name]
+    return found or [str(name) for name in BLOCKED_NAMES.split(",")]
+
+
 async def start(env: Any, pipeline: bool = False, only: str | None = None) -> int:
     """Start research and scoring for companies with no score, and answer how many were started.
 
@@ -84,7 +92,7 @@ async def start(env: Any, pipeline: bool = False, only: str | None = None) -> in
     and is not counted. Raises when the database fails; a caller logs it and goes on.
     """
     database = env.DB
-    sql = f"SELECT key, value FROM setting WHERE key IN ('{AUTO}', '{CAP}', '{PER_RUN}', 'ai.default_research_model')"
+    sql = f"SELECT key, value FROM setting WHERE key IN ('{AUTO}', '{CAP}', '{PER_RUN}', '{BLOCKED_KEY}', 'ai.default_research_model')"
     found = await database.prepare(sql).all()
     settings: dict[str, str] = {row["key"]: row["value"] for row in found["results"]}
     if not pipeline and settings.get(AUTO) == "OFF":
@@ -105,8 +113,8 @@ async def start(env: Any, pipeline: bool = False, only: str | None = None) -> in
         first_score_log("no_model", "no enabled model can research, or none can score, so nothing was started")
         return 0
 
-    mark, searches = (1 if pipeline else 0), (1 if researcher["web_search"] or researcher["provider"] == "STUB" else 0)
-    chosen = await database.prepare(CANDIDATES.format(only=" AND c.id = ?" if only else "")).bind(mark, searches, *([only] if only else []), most).all()
+    mark, blocked = (1 if pipeline else 0), json.dumps(blocked_names(settings.get(BLOCKED_KEY)))
+    chosen = await database.prepare(CANDIDATES.format(only=" AND c.id = ?" if only else "")).bind(mark, blocked, *([only] if only else []), most).all()
     companies: list[str] = [row["id"] for row in chosen["results"]]
     if not companies:
         return 0
@@ -122,7 +130,7 @@ async def start(env: Any, pipeline: bool = False, only: str | None = None) -> in
         research_id = str(uuid.uuid4())
         research_ids.append(research_id)
         statements += [
-            database.prepare(START_RESEARCH).bind(research_id, researcher["id"], researcher["model_id"], moment, company_id, mark, searches, mark, today, cap, mark, today, cost, amount),
+            database.prepare(START_RESEARCH).bind(research_id, researcher["id"], researcher["model_id"], moment, company_id, mark, blocked, mark, today, cap, mark, today, cost, amount),
             database.prepare(START_SCORING).bind(str(uuid.uuid4()), scorer["id"], scorer["model_id"], moment, research_id),
             database.prepare(ENTRY).bind(str(uuid.uuid4()), note, research_id),
         ]
@@ -151,9 +159,9 @@ async def start(env: Any, pipeline: bool = False, only: str | None = None) -> in
     return len(started)
 
 
-async def after_create(env: Any, company_id: str, pipeline: bool = False) -> None:
-    """Start the first score of a company that was just made. Never raises: the company is stored, and
-    the scheduler starts what this call could not."""
+async def after_write(env: Any, company_id: str, pipeline: bool = False) -> None:
+    """Start the first score of a company that was just made, or that was just given a website. Never raises:
+    the company is stored, and the scheduler starts what this call could not."""
     try:
         await start(env, pipeline, company_id)
     except Exception as e:
