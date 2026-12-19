@@ -101,6 +101,13 @@ Decided on 2026-11-30 (`specs/070-merge-main-repo/spec.md`): this repo now holds
 - [X] Remove the local clone of `andexor-carmen-main`, or keep it only for reading: no script here uses it any more.
 - [X] When `andexor-carmen-ui` is started, copy `.specify/memory/constitution.md` from this repo into it, unchanged.
 
+## A clean start for run rules and properties (Part 0 of specs 125 and 126)
+
+Decided by Ed on 2026-12-19: before the run rules and properties are built, both databases are built again from the migrations alone, with no test data, as on 2026-12-07 (`specs/103-us-jurisdiction/spec.md`). This is the one exception to `specs/030-keep-preview-data/spec.md`.
+
+- [X] (2026-12-19) Delete the databases `andexor-carmen-api-prev` and `andexor-carmen-api-prod` and create them again, empty, in the `us` jurisdiction (`cf d1 delete <id>`, `cf d1 create --name <name> --jurisdiction us`). Their new ids are in `wrangler.jsonc`; the pull request that put them there migrated the preview database in its check and production when it merged.
+- [X] (2026-12-19) Empty the four buckets in place, so they stay in the `us` jurisdiction: `cf r2 buckets jobs create <bucket> --cf-r2-jurisdiction us --body '{"jobType":"prefixDelete","prefix":""}'`.
+
 ## Launch Plan
 
 - [ ] Build the UI and do initial testing.

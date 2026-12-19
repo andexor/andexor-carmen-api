@@ -44,7 +44,7 @@
         {
             "binding": "DB",
             "database_name": "andexor-carmen-api-prod",
-            "database_id": "653c7724-aecf-42d1-ba28-1513a552847a"
+            "database_id": "b7b8606a-6dca-4995-abd4-a5e672d8ee85"
         }
     ],
     "env": {
@@ -70,7 +70,7 @@
                 {
                     "binding": "DB",
                     "database_name": "andexor-carmen-api-prev",
-                    "database_id": "0c11bc7d-2560-4fd9-be82-8387e8d43506"
+                    "database_id": "f20031e8-5529-4422-9052-e151fab0ccc1"
                 }
             ],
             "r2_buckets": [
