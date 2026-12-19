@@ -94,7 +94,7 @@ RUN_SELECT = (
     # The service whose scores are the run's, by the name it has now (specs/110-service-scores/spec.md).
     " (SELECT name FROM service WHERE id = r.lead_service_id) AS lead_service_name, r.input_tokens,"
     " r.output_tokens, r.search_count, r.duration_ms, r.model_ms, r.user_rating, r.user_note, r.applied_at,"
-    " r.requested_by, r.by_proposals, r.by_first_score, r.proposals_start, r.auto_apply, r.applied_manually, r.applied_by, r.apply_skipped, r.error, r.created_at, r.started_at, r.finished_at, r.held_at"
+    " r.requested_by, r.by_proposals, r.by_first_score, r.run_trigger, r.property_id, r.proposals_start, r.auto_apply, r.applied_manually, r.applied_by, r.apply_skipped, r.error, r.created_at, r.started_at, r.finished_at, r.held_at"
     " FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
 )
 

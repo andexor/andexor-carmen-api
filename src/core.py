@@ -759,7 +759,7 @@ def with_links(rows: list[Row]) -> list[Row]:
 RUBRIC_ORDER = "ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"
 
 
-FACT_COLUMNS = "id, company_id, key, value, source, source_detail, notes, ai_run_id, observed_at, created_at"
+FACT_COLUMNS = "id, company_id, key, value, source, source_detail, notes, ai_run_id, observed_at, created_at, property_id"
 
 
 NEWEST_FACT = "julianday(observed_at) DESC, julianday(created_at) DESC, id"  # as moments: some are stored with milliseconds

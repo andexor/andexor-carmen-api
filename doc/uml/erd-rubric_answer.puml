@@ -20,6 +20,10 @@ entity company {
   * id : TEXT <<PK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+}
+
 entity rubric_answer {
   * company_id : TEXT <<PK>> <<FK>>
   * criterion_id : TEXT <<PK>> <<FK>>
@@ -30,12 +34,14 @@ entity rubric_answer {
     ai_run_id : TEXT <<FK>>
     answered_by : TEXT <<FK>>
   * answered_at : TEXT
+    property_id : TEXT <<FK>>
 }
 
 entity rubric_criterion {
   * id : TEXT <<PK>>
 }
 
+rubric_answer }o--o| property : property_id
 rubric_answer }o--o| app_user : answered_by
 rubric_answer }o--o| ai_run : ai_run_id
 rubric_answer }o--|| rubric_criterion : criterion_id

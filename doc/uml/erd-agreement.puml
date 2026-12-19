@@ -42,6 +42,7 @@ entity agreement {
     proposals_chosen : TEXT
     proposals_chosen_at : TEXT
     proposals_due_at : TEXT
+    property_id : TEXT <<FK>>
 }
 
 entity agreement_service {
@@ -73,12 +74,17 @@ entity notification {
     agreement_id : TEXT <<FK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+}
+
 entity task {
   * id : TEXT <<PK>>
   --
     agreement_id : TEXT <<FK>>
 }
 
+agreement }o--o| property : property_id
 agreement }o--o| app_user : owner_id
 agreement }o--o| agreement : parent_agreement_id
 agreement }o--o| deal : deal_id

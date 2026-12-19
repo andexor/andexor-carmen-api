@@ -49,7 +49,7 @@ src/imports.py       the rules of a CSV import: reading the file, the column map
 src/access.py        Cloudflare Access token verification
 src/models.py        GENERATED: the fields of every stored record and record body, for the OpenAPI specification
 src/contract.py      the answers and bodies that are more than one record
-tools/               the schema: new_migration.sh, build_schema.sh, check_schemas.py, migrate.py, gen_erd.py;
+tools/               the schema: new_migration.sh, build_schema.sh, check_schemas.py, migrate.py, gen_erd.py, public_suffix.py;
                      the contract: gen_models.py writes src/models.py from the schema, contract_check.py checks answers
 src/notify.py        notifications: when the digest is due, what a message says, the email providers
 src/templates/email/ the text of each email: the first line is the subject
@@ -109,6 +109,7 @@ A schema change is a numbered migration in `db/carmen/`, in the same pull reques
 ./tools/new_migration.sh short_name     # creates db/carmen/NNNN_short_name.base.sql; write the changes there
 ./tools/build_schema.sh                 # builds the .sql files and the diagrams
 python3 tools/check_schemas.py          # runs every migration on SQLite and tries the rules
+./tools/public_suffix.py <commit> <list file> >> db/carmen/NNNN_name.base.sql   # loads the Public Suffix List at a commit (specs/126-properties/spec.md)
 ```
 
 Both need SQLite 3.47 or later. When the SQLite in your `python3` is older, they re-run themselves on a Python that `uv` manages, so install `uv`.

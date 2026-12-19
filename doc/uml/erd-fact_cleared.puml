@@ -22,8 +22,14 @@ entity fact_cleared {
   --
     cleared_by : TEXT <<FK>>
   * cleared_at : TEXT
+    property_id : TEXT <<FK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+}
+
+fact_cleared }o--o| property : property_id
 fact_cleared }o--o| app_user : cleared_by
 fact_cleared }o--|| company : company_id
 @enduml

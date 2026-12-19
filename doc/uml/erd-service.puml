@@ -46,6 +46,23 @@ entity deal_service {
   * service_id : TEXT <<PK>> <<FK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+  --
+    lead_service_id : TEXT <<FK>>
+}
+
+entity property_service {
+  * property_id : TEXT <<PK>> <<FK>>
+  * service_id : TEXT <<PK>> <<FK>>
+}
+
+entity property_stage_history {
+  * id : TEXT <<PK>>
+  --
+    lead_service_id : TEXT <<FK>>
+}
+
 entity rubric_criterion_service {
   * criterion_id : TEXT <<PK>> <<FK>>
   * service_id : TEXT <<PK>> <<FK>>
@@ -74,6 +91,9 @@ company }o--o| service : lead_service_id
 company_service }o--|| service : service_id
 company_stage_history }o--o| service : lead_service_id
 deal_service }o--|| service : service_id
+property }o--o| service : lead_service_id
+property_service }o--|| service : service_id
+property_stage_history }o--o| service : lead_service_id
 rubric_criterion_service }o--|| service : service_id
 service_offering }o--|| service : service_id
 @enduml

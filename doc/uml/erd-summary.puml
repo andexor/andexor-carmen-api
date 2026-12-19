@@ -34,6 +34,12 @@ entity fact_cleared
 entity import_batch
 entity job_claim
 entity notification
+entity property
+entity property_offering
+entity property_removed
+entity property_service
+entity property_stage_history
+entity public_suffix
 entity qna
 entity qna_answer
 entity rubric_answer
@@ -42,6 +48,7 @@ entity rubric_criterion
 entity rubric_criterion_offering
 entity rubric_criterion_service
 entity schema_migration
+entity screen_rule
 entity service
 entity service_offering
 entity setting
@@ -54,12 +61,14 @@ activity }o--o| app_user
 activity }o--o| contact
 activity }o--o| deal
 activity }o--|| company
+agreement }o--o| property
 agreement }o--o| app_user
 agreement }o--o| agreement
 agreement }o--o| deal
 agreement }o--|| company
 agreement_service }o--|| service
 agreement_service }o--|| agreement
+ai_run }o--o| property
 ai_run }o--o| service
 ai_run }o--o| app_user
 ai_run }o--o| app_user
@@ -88,6 +97,7 @@ company_stage_history }o--o| app_user
 company_stage_history }o--|| company
 contact }o--o| import_batch
 contact }o--|| company
+deal }o--o| property
 deal }o--o| app_user
 deal }o--o| contact
 deal }o--|| company
@@ -96,12 +106,27 @@ deal_service }o--|| deal
 document }o--o| app_user
 document }o--o| agreement
 document }o--|| company
+enrichment_fact }o--o| property
 enrichment_fact }o--o| ai_run
 enrichment_fact }o--|| company
+fact_cleared }o--o| property
 fact_cleared }o--o| app_user
 fact_cleared }o--|| company
 import_batch }o--o| app_user
 notification }o--o| agreement
+property }o--o| app_user
+property }o--o| app_user
+property }o--o| service
+property }o--|| company
+property_offering }o--|| service_offering
+property_offering }o--|| property
+property_removed }o--o| app_user
+property_removed }o--|| company
+property_service }o--|| service
+property_service }o--|| property
+property_stage_history }o--o| service
+property_stage_history }o--o| app_user
+property_stage_history }o--|| property
 qna }o--|| ai_run
 qna }o--o| ai_run
 qna }o--|| ai_run
@@ -110,10 +135,12 @@ qna }o--o| app_user
 qna }o--|| company
 qna_answer }o--o| app_user
 qna_answer }o--|| qna
+rubric_answer }o--o| property
 rubric_answer }o--o| app_user
 rubric_answer }o--o| ai_run
 rubric_answer }o--|| rubric_criterion
 rubric_answer }o--|| company
+rubric_cleared }o--o| property
 rubric_cleared }o--o| app_user
 rubric_cleared }o--|| rubric_criterion
 rubric_cleared }o--|| company
@@ -121,11 +148,13 @@ rubric_criterion_offering }o--|| service_offering
 rubric_criterion_offering }o--|| rubric_criterion
 rubric_criterion_service }o--|| service
 rubric_criterion_service }o--|| rubric_criterion
+screen_rule }o--o| app_user
 service_offering }o--|| service
 task }o--o| app_user
 task }o--o| agreement
 task }o--o| deal
 task }o--o| company
+uptime_check }o--o| property
 uptime_check }o--|| company
 user_preference }o--o| app_user
 @enduml

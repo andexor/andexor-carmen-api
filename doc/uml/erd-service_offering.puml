@@ -13,6 +13,11 @@ entity company_offering {
   * offering_id : TEXT <<PK>> <<FK>>
 }
 
+entity property_offering {
+  * property_id : TEXT <<PK>> <<FK>>
+  * offering_id : TEXT <<PK>> <<FK>>
+}
+
 entity rubric_criterion_offering {
   * criterion_id : TEXT <<PK>> <<FK>>
   * offering_id : TEXT <<PK>> <<FK>>
@@ -34,6 +39,7 @@ entity service_offering {
 }
 
 company_offering }o--|| service_offering : offering_id
+property_offering }o--|| service_offering : offering_id
 rubric_criterion_offering }o--|| service_offering : offering_id
 service_offering }o--|| service : service_id
 @enduml
