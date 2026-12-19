@@ -93,7 +93,7 @@ Nothing is served from `workers.dev`.
 | `tools/vendor.sh` | Makes the deploy's lock file from `uv.lock`, vendors the packages, and fails when a deployed version is not the tested one. Every deploy runs it |
 | `deploy-prev.sh` | Runs `test-unit.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
 | `test-digest.sh` | Runs the scheduler on the preview now and sends today's digest at once, without waiting for its hour. The preview sends email by itself, as production does. Not part of the pipeline |
-| `test-ai.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or a scoring-only model such as Jev with `--research`). `run` costs money. Not part of the pipeline |
+| `test-ai.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or a scoring-only model such as Jev with `--research`); `score` scores a stored research run again with a model, to compare versions on one dossier. `run` and `score` cost money. Not part of the pipeline |
 | `preview-delete.sh` | Disabled: it does nothing and is kept for reference. It removed the preview Worker and its data |
 | `test-email.sh` | Sends one real test message straight through Cloudflare Email Sending, without Carmen. Needs the `EMAIL_TEST_*` values in `.env` |
 | `test-carmen.sh` | Prints the HTTP status that production answers to the Access service token in `.env`, which is allowed on the preview only |

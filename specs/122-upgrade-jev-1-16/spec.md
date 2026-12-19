@@ -34,4 +34,9 @@ Read on 2026-12-19 from the changelog (`https://docs.typesafe.ai/changelog`), th
 ## Before production
 
 - **SC-001**: `./test-unit.sh` passes.
-- **SC-002**: A real scoring run with `jev-1.16.0` on the preview, on research that 1.14 has answered (`./test-ai.sh run <Jev id> --research <model id>` on a company with an earlier Jev run), and the two compared: answers that changed, unknowns, and cost. The result is written here before the pull request is merged.
+- **SC-002**: A real scoring run with `jev-1.16.0` on the preview, on a dossier that 1.14 has scored, compared with that run: answers that changed, unknowns, and cost. `./test-ai.sh score <Jev id> <research run id>` scores a stored research run again, so no research is paid for and both versions read the same dossier. The result is written here before the pull request is merged.
+
+## Real runs on the preview
+
+- **2026-12-19, cloudflare.com** (Ed, `./test-ai.sh run`): research by Claude Sonnet 5.5 ($0.300238, 5 searches), scored by `jev-1.16.0` in 1,275 ms: 4,027 input tokens, $0.000186 at the stored U.S. price. 39 answers, Fit 30, Need 0, confidence 55, `SKIP`. The U.S. endpoint answered and the reply was read as before. No 1.14 run exists on this company, so this run proves the endpoint and the version, not the calibration.
+- **To compare**: the preview's last 1.14 scoring run is `1cab544b-436a-439b-a36b-319792b04f11` (mozilla.org, 2026-12-09) on research run `acb67f34-d7f7-4b9f-955b-cd8714634a05`. The rubric has changed since, so the comparison is made question by question, for the questions both runs asked, not by the totals.
