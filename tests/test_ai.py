@@ -692,7 +692,7 @@ class WorkersAIAdapter(unittest.TestCase):
 def judged(**answers: Any) -> tuple[int, Row]:
     """A canned TypeSafe reply. A number is a noul; anything else is the answer as given."""
     shaped = {name.replace("_answerable", ".answerable"): {"type": "noul", "noul": value} if isinstance(value, float) else value for name, value in answers.items()}
-    return 200, {"model": "jev-1.14.0", "answers": shaped, "usage": {"input_tokens": 900, "output_tokens": 12}}
+    return 200, {"model": "jev-1.16.0", "answers": shaped, "usage": {"input_tokens": 900, "output_tokens": 12}}
 
 
 def levels(top: int, chance: float = 0.6) -> Row:
@@ -703,7 +703,7 @@ def levels(top: int, chance: float = 0.6) -> Row:
 class TypeSafeAdapter(unittest.TestCase):
     ASKED = [CRITERIA[0], CRITERIA[1], {**CRITERIA[2], "enrichment_key": "employee_count"}, CRITERIA[3]]
     MATERIAL = ai.material({"name": "Acme", "website": "https://acme.com"}, [{"key": "employee_count", "value": "12"}], "They fix pipes.\n\nFACTS are few.")
-    JEV = {"model_id": "jev-1.14.0"}
+    JEV = {"model_id": "jev-1.16.0"}
 
     def test_the_material_is_sent_as_named_parts(self):
         parts = ai.material_parts(self.MATERIAL)
@@ -794,10 +794,10 @@ class TypeSafeAdapter(unittest.TestCase):
         fake = FakeClaude(judged(c1=0.9))
         result = asyncio.run(ai.TypeSafe(fake).score(None, self.JEV, self.ASKED, self.MATERIAL))
         body = fake.bodies[0]
-        self.assertEqual((body["model"], body["state"]), ("jev-1.14.0", ai.material_parts(self.MATERIAL)))
+        self.assertEqual((body["model"], body["state"]), ("jev-1.16.0", ai.material_parts(self.MATERIAL)))
         self.assertEqual(body["questions"], ai.typesafe_questions(self.ASKED))
         self.assertEqual({answer["criterion_id"] for answer in result["answers"]}, {"c1"})
-        self.assertEqual((result["input_tokens"], result["output_tokens"], result["model_id_used"]), (900, 12, "jev-1.14.0"))
+        self.assertEqual((result["input_tokens"], result["output_tokens"], result["model_id_used"]), (900, 12, "jev-1.16.0"))
 
     def test_only_number_criteria_need_no_request(self):
         fake = FakeClaude()

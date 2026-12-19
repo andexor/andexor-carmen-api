@@ -119,7 +119,7 @@ class ModelCatalog(unittest.TestCase):
         llama, haiku, deepseek = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
         for capability, expected in (
             ("can_research", [sonnet, gpt, glm, llama, haiku, deepseek]),
-            ("can_score", ["jev-1.14.0", sonnet, gpt, glm, haiku, deepseek]),  # Jev before the default, which also researches
+            ("can_score", ["jev-1.16.0", sonnet, gpt, glm, haiku, deepseek]),  # Jev before the default, which also researches
         ):
             found = asyncio.run(runs.scoring_order(database, model_uuid("01"), capability))
             self.assertEqual([model["model_id"] for model in found], expected, capability)
@@ -133,7 +133,7 @@ class ModelCatalog(unittest.TestCase):
         rows = self.rows(Database(), "SELECT * FROM ai_model ORDER BY sort_order")
         self.assertEqual(
             [row["model_id"] for row in rows],
-            ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.14.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
+            ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.16.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
         )
         for row in rows:
             self.assertIsNone(api.ai.model_problem(row), row["model_id"])
