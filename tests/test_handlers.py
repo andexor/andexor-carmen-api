@@ -148,7 +148,7 @@ class ModelCatalog(unittest.TestCase):
         self.assertEqual(
             prices,
             {"Claude": (2, 10), "gpt-oss-120b": (0.35, 0.75), "GLM-5.3": (1.4, 4.4), "Llama 3.3 70B": (0.293, 2.253),
-             "Jev": (0.042, 0), "Claude Haiku 5.5": (0.1, 0.5), "DeepSeek V4.1 Flash": (0.3, 1.2)},
+             "Jev": (0.0462, 0), "Claude Haiku 5.5": (0.1, 0.5), "DeepSeek V4.1 Flash": (0.3, 1.2)},
         )
 
     def test_a_retired_model_with_a_run_is_kept_disabled_and_its_run_is_kept(self):

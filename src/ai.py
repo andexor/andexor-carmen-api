@@ -620,7 +620,10 @@ class WorkersAI:
 # scores only. One request carries the material as state and one question per criterion. The model
 # gives judgments; what counts as an answer is decided here, in code.
 
-TYPESAFE_URL = "https://api.typesafe.ai/v1/systemone"
+# The U.S. endpoint, never the generic one: api.typesafe.ai picks a region by location and load, and
+# api.us.typesafe.ai keeps every request in the United States, at 1.1 times the model's list price
+# (specs/121-jev-us-endpoint/spec.md; constitution, principle XII). The price on Jev's row includes it.
+TYPESAFE_URL = "https://api.us.typesafe.ai/v1/systemone"
 
 # The wording and the thresholds, in one place. A probability near 0.5 means the material does not
 # settle the question, and such a criterion is left unknown, never guessed.

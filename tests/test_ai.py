@@ -784,6 +784,12 @@ class TypeSafeAdapter(unittest.TestCase):
         self.assertEqual([answered("RATING", "NUMBER", "4"), answered("YES_NO", "NUMBER", "YES"), answered("RATING", "RATING", "9"), answered("NUMBER", "NUMBER", "about 10")], [None] * 4)
         self.assertIsNone(answered("YES_NO", "YES_NO", "YES", '{"measured": true}'))
 
+    def test_jev_is_called_at_the_us_endpoint_only(self):
+        # specs/121-jev-us-endpoint/spec.md: the generic endpoint may process a request in any region.
+        self.assertEqual(ai.TYPESAFE_URL, "https://api.us.typesafe.ai/v1/systemone")
+        source = pathlib.Path(ai.__file__).read_text()
+        self.assertNotIn("//api.typesafe.ai", source)
+
     def test_scoring_is_one_request_with_the_material_and_every_question(self):
         fake = FakeClaude(judged(c1=0.9))
         result = asyncio.run(ai.TypeSafe(fake).score(None, self.JEV, self.ASKED, self.MATERIAL))
