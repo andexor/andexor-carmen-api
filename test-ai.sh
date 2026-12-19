@@ -24,6 +24,12 @@
 #                                       (specs/030-keep-preview-data/spec.md). The default website is
 #                                       https://www.cloudflare.com. For a model that only scores,
 #                                       such as Jev, name the model that researches with --research.
+#   ./test-ai.sh score <model id> <research run id>
+#                                       Score a research run that is already stored with the model,
+#                                       and print the scores and the answers. No research is paid for,
+#                                       so two versions of a model can be compared on the same dossier
+#                                       (specs/122-upgrade-jev-1-16/spec.md). Ids are row ids, from
+#                                       "models", not model names.
 #
 # Requires: curl, jq, and the Cloudflare Access service token in .env (see .env.example).
 
@@ -55,6 +61,31 @@ call() {
     fi
     cat "${body}"
     rm -f "${body}"
+}
+
+USED='{status, error, model_id_used, duration_ms, model_ms, input_tokens, output_tokens, search_count, cost_usd}'
+
+# wait_for <run id>: waits up to 10 minutes for the run to end, and prints its status.
+wait_for() {
+    local status=""
+    for _ in $(seq 1 120); do
+        status=$(call "${BASE}/runs/$1" | jq -r '.status')
+        [[ "${status}" == "SUCCEEDED" || "${status}" == "FAILED" ]] && break
+        sleep 5
+    done
+    echo "${status}"
+}
+
+# print_scoring <run id> <status>: prints a scoring run's scores and answers; fails unless it succeeded.
+print_scoring() {
+    local run
+    echo
+    echo "== Scoring =="
+    run=$(call "${BASE}/runs/$1")
+    jq -c "${USED} + {fit_score, need_score, confidence, recommendation, answers: (.answers | length)}" <<< "${run}"
+    jq -r '.answers[] | "\(.value)\t\(.probability // "-")\t\(.prompt)\n\t\t  \(.rationale // "")"' <<< "${run}"
+    echo
+    [[ "$2" == "SUCCEEDED" ]] || { echo "The runs did not succeed: $2"; exit 1; }
 }
 
 case "${1:-}" in
@@ -95,13 +126,8 @@ case "${1:-}" in
         RESEARCH=$(jq -r '.run_ids[0]' <<< "${IDS}")
         SCORING=$(jq -r '.run_ids[1]' <<< "${IDS}")
         echo "Research run ${RESEARCH}, then scoring run ${SCORING}. Waiting (up to 10 minutes)..."
-        for _ in $(seq 1 120); do
-            STATUS=$(call "${BASE}/runs/${SCORING}" | jq -r '.status')
-            [[ "${STATUS}" == "SUCCEEDED" || "${STATUS}" == "FAILED" ]] && break
-            sleep 5
-        done
+        STATUS=$(wait_for "${SCORING}")
 
-        USED='{status, error, model_id_used, duration_ms, model_ms, input_tokens, output_tokens, search_count, cost_usd}'
         echo
         echo "== Research =="
         RUN=$(call "${BASE}/runs/${RESEARCH}")
@@ -110,13 +136,19 @@ case "${1:-}" in
         jq -r '.dossier // "(none)"' <<< "${RUN}"
         echo "-- Proposed facts --"
         jq -r '.facts[] | "\(.key) = \(.value)   \(.source_url // "")"' <<< "${RUN}"
-        echo
-        echo "== Scoring =="
-        RUN=$(call "${BASE}/runs/${SCORING}")
-        jq -c "${USED} + {fit_score, need_score, confidence, recommendation, answers: (.answers | length)}" <<< "${RUN}"
-        jq -r '.answers[] | "\(.value)\t\(.probability // "-")\t\(.prompt)\n\t\t  \(.rationale // "")"' <<< "${RUN}"
-        echo
-        [[ "${STATUS}" == "SUCCEEDED" ]] || { echo "The runs did not succeed: ${STATUS}"; exit 1; }
+        print_scoring "${SCORING}" "${STATUS}"
+        ;;
+    score)
+        MODEL=${2:-}
+        INPUT=${3:-}
+        [[ -n "${MODEL}" && -n "${INPUT}" ]] || { echo "usage: $0 score <model id> <research run id>" >&2; exit 1; }
+        echo "This calls a real model on the preview and costs money."
+        COMPANY=$(call "${BASE}/runs/${INPUT}" | jq -r '.company_id')
+        IDS=$(call -X POST -d "{\"kind\":\"SCORING\",\"ai_model_ids\":[\"${MODEL}\"],\"input_run_id\":\"${INPUT}\",\"apply\":false}" "${BASE}/companies/${COMPANY}/runs")
+        SCORING=$(jq -r '.run_ids[0]' <<< "${IDS}")
+        echo "Scoring run ${SCORING} of research run ${INPUT}, company ${COMPANY}. Waiting (up to 10 minutes)..."
+        STATUS=$(wait_for "${SCORING}")
+        print_scoring "${SCORING}" "${STATUS}"
         ;;
     *)
         sed -n '/^# Usage/,/^# Requires/p' "$0" | sed 's/^# \{0,1\}//'

@@ -119,7 +119,7 @@ class ModelCatalog(unittest.TestCase):
         llama, haiku, deepseek = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
         for capability, expected in (
             ("can_research", [sonnet, gpt, glm, llama, haiku, deepseek]),
-            ("can_score", ["jev-1.14.0", sonnet, gpt, glm, haiku, deepseek]),  # Jev before the default, which also researches
+            ("can_score", ["jev-1.16.0", sonnet, gpt, glm, haiku, deepseek]),  # Jev before the default, which also researches
         ):
             found = asyncio.run(runs.scoring_order(database, model_uuid("01"), capability))
             self.assertEqual([model["model_id"] for model in found], expected, capability)
@@ -133,7 +133,7 @@ class ModelCatalog(unittest.TestCase):
         rows = self.rows(Database(), "SELECT * FROM ai_model ORDER BY sort_order")
         self.assertEqual(
             [row["model_id"] for row in rows],
-            ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.14.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
+            ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.16.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
         )
         for row in rows:
             self.assertIsNone(api.ai.model_problem(row), row["model_id"])
@@ -148,7 +148,7 @@ class ModelCatalog(unittest.TestCase):
         self.assertEqual(
             prices,
             {"Claude": (2, 10), "gpt-oss-120b": (0.35, 0.75), "GLM-5.3": (1.4, 4.4), "Llama 3.3 70B": (0.293, 2.253),
-             "Jev": (0.042, 0), "Claude Haiku 5.5": (0.1, 0.5), "DeepSeek V4.1 Flash": (0.3, 1.2)},
+             "Jev": (0.0462, 0), "Claude Haiku 5.5": (0.1, 0.5), "DeepSeek V4.1 Flash": (0.3, 1.2)},
         )
 
     def test_a_retired_model_with_a_run_is_kept_disabled_and_its_run_is_kept(self):
