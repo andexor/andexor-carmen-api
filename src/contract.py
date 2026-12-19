@@ -365,6 +365,11 @@ class RunDetail(RunOut):
 
 class RunIds(Row):
     run_ids: list[str]
+    held_run_ids: list[str] = Field(
+        default_factory=list,
+        description="The runs that wait for the daily AI budget (status HELD) and start when a day has room. Always empty for a run a person starts",
+    )
+    resume_at: str | None = Field(None, description="When the next day of the budget begins (00:00 UTC), when a run is held; otherwise null")
 
 
 class CompareAnswer(Row):
@@ -435,6 +440,18 @@ class Proposals(Row):
 
 class Queued(Row):
     queued: bool
+
+
+class Budget(Row):
+    """Today's AI budget (specs/123-daily-ai-budget/spec.md). A day begins at 00:00 UTC."""
+
+    date: str = Field(description="Today, in UTC")
+    budget_usd: float = Field(description="The setting ai.daily_budget_usd")
+    spent_usd: float = Field(description="What the runs that began today cost, with an estimate for a run whose cost is not known yet")
+    reached: bool = Field(description="True when what was spent is at the budget or past it: only a run a person starts runs then")
+    held_runs: int = Field(description="The runs that wait for a day with room (status HELD)")
+    waiting_proposals: int = Field(description="The proposals jobs that wait for their next try, for room in the budget or after a failure")
+    resume_at: str = Field(description="When the next day of the budget begins")
 
 
 # ---- Reports on the models -----------------------------------------------------------------------
@@ -604,6 +621,7 @@ class SchedulerRun(Row):
     logos: int  # companies whose website was looked at for an icon, with or without one found
     rescored: int  # 1 when the rescore job was put on the queue, else 0: the scheduler itself rescores nothing
     runs_stopped: int
+    runs_released: int  # runs that waited for the daily AI budget and that this run put back on the queue
     imports_stopped: int
     alerts: int
     applied: int  # scoring results that a cut-off delivery had left unapplied, and this run applied

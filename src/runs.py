@@ -18,6 +18,7 @@ from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 import ai
+import budget
 import contract
 import models
 from contract import Items, Page, takes
@@ -50,6 +51,7 @@ from core import (
     update,
     with_links,
 )
+from budget import RUN_COST
 from records import BadBody, RUN_FIELDS, clean, id_list, whole_setting
 from roles import READ, WRITE, action
 from scores import SCORED_COMPANY, SCORE_TRIES, load_rubric, read_for_scoring, score_writes, scores_body, scores_moved
@@ -86,24 +88,13 @@ RUN_COUNTS = (
 RUN_COUNT_COLUMNS = "".join(f" (SELECT COUNT(*) FROM {table} n WHERE n.ai_run_id = r.id AND n.{column} = '{code}') AS {name}," for name, table, column, code in RUN_COUNTS)
 
 
-# What a run cost in US dollars, from its stored tokens and searches and the list price of its model. This is
-# the one place a cost is computed; r is ai_run and m is ai_model. Empty when it cannot be known: no tokens are
-# stored, a price is missing, or the model's row has since become another model.
-# shortcut: one price for each model, so a prompt over a model's long-context limit is priced as a short one;
-# add the higher price as data when such a model does the research.
-RUN_COST = (
-    "(CASE WHEN r.model_id_used IS m.model_id THEN round((r.input_tokens * m.input_usd_per_mtok + r.output_tokens * m.output_usd_per_mtok) / 1000000.0"
-    " + CASE WHEN COALESCE(r.search_count, 0) = 0 THEN 0 ELSE r.search_count * m.search_usd_per_thousand / 1000.0 END, 6) END)"
-)
-
-
 RUN_SELECT = (
     f"SELECT{RUN_COUNT_COLUMNS} {RUN_COST} AS cost_usd, r.id, r.company_id, r.kind, r.ai_model_id, m.label AS model_label, m.provider, r.model_id_used,"
     " r.input_run_id, r.status, r.fit_score, r.need_score, r.confidence, r.recommendation, r.lead_service_id,"
     # The service whose scores are the run's, by the name it has now (specs/110-service-scores/spec.md).
     " (SELECT name FROM service WHERE id = r.lead_service_id) AS lead_service_name, r.input_tokens,"
     " r.output_tokens, r.search_count, r.duration_ms, r.model_ms, r.user_rating, r.user_note, r.applied_at,"
-    " r.requested_by, r.by_proposals, r.by_first_score, r.proposals_start, r.auto_apply, r.applied_manually, r.applied_by, r.apply_skipped, r.error, r.created_at, r.started_at, r.finished_at"
+    " r.requested_by, r.by_proposals, r.by_first_score, r.proposals_start, r.auto_apply, r.applied_manually, r.applied_by, r.apply_skipped, r.error, r.created_at, r.started_at, r.finished_at, r.held_at"
     " FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
 )
 
@@ -190,26 +181,36 @@ async def fail_unqueued(database: Any, run_ids: list[str]) -> None:
 
 
 async def store_and_queue(request: Request, runs: list[Row], queue_now: list[Row], notes: list[Row] | None = None) -> JSONResponse:
-    """Store the runs as QUEUED, put queue_now on the queue, and answer 202 with every run id."""
+    """Store the runs as QUEUED, put queue_now on the queue, and answer 202 with every run id. A run that a person did
+    not start and that does not fit in today's AI budget waits as HELD instead of being queued (specs/123-daily-ai-budget/spec.md)."""
     database = db(request)
     try:
         await database.batch([insert(database, "ai_run", run) for run in runs] + [insert(database, "activity", note) for note in notes or []])
     except Exception as e:
         return failed(request, "insert_runs", e)
-    sent = 0
+    held: list[str] = []
     try:
         for run in queue_now:
+            if run["requested_by"] is None and await budget.hold_if_over(request.scope["env"], run["id"]):
+                held.append(run["id"])
+    except Exception as e:
+        log_error(request, "hold_runs", e)  # the claim of each run checks the budget again
+    sent = 0
+    to_send = [run for run in queue_now if run["id"] not in held]
+    try:
+        for run in to_send:
             await request.scope["env"].RUNS.send({"run_id": run["id"]})
             sent += 1
     except Exception as e:
         log_error(request, "queue_runs", e)
         try:
             # Only the runs the queue did not take, and the runs that wait for those (specs/112-first-scores/spec.md).
-            await fail_unqueued(database, [run["id"] for run in queue_now[sent:]])
+            await fail_unqueued(database, [run["id"] for run in to_send[sent:]])
         except Exception as inner:
             log_error(request, "fail_unqueued_runs", inner)
         return error(request, 500)
-    return JSONResponse({"run_ids": [run["id"] for run in runs]}, status_code=202)
+    answer: Row = {"run_ids": [run["id"] for run in runs], "held_run_ids": held, "resume_at": budget.resume_at() if held else None}
+    return JSONResponse(answer, status_code=202)
 
 
 @app.post("/api/v1/companies/{company_id}/runs", response_model=contract.RunIds, status_code=202)
@@ -613,7 +614,7 @@ STUCK_RUN = "The run did not finish and was stopped"
 STUCK_RUNS = (
     "SELECT r.*, m.label, m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
     " WHERE (r.status = 'QUEUED' AND r.created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)"
-    " AND NOT EXISTS (SELECT 1 FROM ai_run i WHERE i.id = r.input_run_id AND (i.status IN ('QUEUED', 'RUNNING')"
+    " AND NOT EXISTS (SELECT 1 FROM ai_run i WHERE i.id = r.input_run_id AND (i.status IN ('QUEUED', 'RUNNING', 'HELD')"
     " OR i.finished_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))))"
     " OR (r.status = 'RUNNING' AND r.started_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
     " ORDER BY r.created_at LIMIT 25"
@@ -694,6 +695,12 @@ async def run_seconds(database: Any, run_id: str) -> int:
     return min(600, whole_setting(found["value"] if found else None, RUN_SECONDS, 30))
 
 
+CLAIM = (
+    "UPDATE ai_run AS x SET status = 'RUNNING', started_at = ? WHERE x.id = ? AND x.status = 'QUEUED'"
+    f" AND ({budget.EXEMPT} OR {budget.FITS}) RETURNING id"
+)
+
+
 async def process_run(env: Any, run_id: str, most_seconds: int | None = None, redelivered: bool = False) -> bool:
     """Carry out one queued run. Never raises: a failure is recorded on the run. False when the failure
     could not be recorded, so that the queue delivers the message again and the run is then marked
@@ -727,10 +734,13 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None, re
             return True
 
         started = now_ms()
-        # The claim: only one delivery of a message gets the run, so a paid model is not called twice.
-        claim = "UPDATE ai_run SET status = 'RUNNING', started_at = ? WHERE id = ? AND status = 'QUEUED' RETURNING id"
-        if not await database.prepare(claim).bind(started, run_id).first():
-            run_log(run_id, "skipped", "another delivery has the run")
+        # The claim: only one delivery of a message gets the run, so a paid model is not called twice. The same statement
+        # decides that the run fits in today's AI budget, or never waits for it (specs/123-daily-ai-budget/spec.md).
+        if not await database.prepare(CLAIM).bind(started, run_id, budget.day_start(), await budget.amount(database)).first():
+            if await budget.hold_if_over(env, run_id):
+                run_log(run_id, "held", "it does not fit in today's AI budget, so it waits for a day with room")
+            else:
+                run_log(run_id, "skipped", "another delivery has the run")
             return True
         model = await database.prepare("SELECT * FROM ai_model WHERE id = ?").bind(run["ai_model_id"]).first()
         if problem := ai.model_problem(model):

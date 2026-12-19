@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 import app as api  # noqa: E402
+import budget  # noqa: E402
 import core  # noqa: E402
 import csv_import  # noqa: E402
 import first_scores  # noqa: E402
@@ -197,7 +198,7 @@ class Harness(unittest.TestCase):
     async def send(self, message: Any) -> None:
         self.sent.append(message)
 
-    def call(self, handler: Callable[..., Any], user: str = "u1", **given: Any) -> tuple[int, Any]:
+    def call(self, handler: Callable[..., Any], user: str | None = "u1", **given: Any) -> tuple[int, Any]:
         identity = {"id": user, "role": "ADMIN" if user == "u1" else "MEMBER", "machine": False}
         scope = {"type": "http", "env": self.worker, "state": {"identity": identity, "request_id": "test"}}
         answer = asyncio.run(handler(request=api.Request(scope), **given))
@@ -2755,23 +2756,30 @@ class FirstScores(Harness):
         self.assertIsNone(self.call(runs.get_run, run_id="r2")[1]["cost_usd"])
 
     def test_the_budget_of_a_day_holds_by_what_the_runs_cost(self):
-        self.put("UPDATE setting SET value = '0.50' WHERE key = 'first_score.daily_budget_usd'")
-        self.spent("r1", input_tokens=200_000, output_tokens=10_000, search_count=0, started_at="2026-01-01", finished_at="2026-01-01")  # $0.50
-        self.assertEqual(self.start(), 0)
-        self.put("UPDATE ai_run SET input_tokens = 100000 WHERE id = 'r1'")  # $0.30: one more may start
+        # specs/123-daily-ai-budget/spec.md: the budget of every run of a day, from 00:00 UTC.
+        self.put("UPDATE setting SET value = '0.70' WHERE key = 'ai.daily_budget_usd'")
+        now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+        self.spent("r1", input_tokens=200_000, output_tokens=10_000, search_count=0, status="SUCCEEDED")  # $0.50
+        self.put(f"UPDATE ai_run SET started_at = {now}, finished_at = {now} WHERE id = 'r1'")
+        self.assertEqual(self.start(), 0)  # 0.50 spent, and research estimated at 0.50 by r1 with its scoring at 0.02
+        self.put("UPDATE ai_run SET input_tokens = 100000 WHERE id = 'r1'")  # $0.30, and research now estimated at 0.30
+        self.assertEqual(self.start(), 1)  # 0.30 + 0.32 fits; a second start, queued after it, would not
+        # A run that began yesterday is not today's.
+        self.put("UPDATE ai_run SET started_at = '2020-01-01T00:00:00.000Z' WHERE id = 'r1'")
         self.assertEqual(self.start(), 1)
 
     def test_a_run_under_way_counts_as_an_estimate_and_one_that_never_began_as_nothing(self):
-        self.put("UPDATE setting SET value = '0.30' WHERE key = 'first_score.daily_budget_usd'")
-        self.spent("r1", finished_at="2026-01-01")
-        self.spent("r2")
+        self.put("UPDATE setting SET value = '0.40' WHERE key = 'ai.daily_budget_usd'")
+        self.spent("r1", status="FAILED", finished_at="2026-01-01")
+        self.spent("r2", status="RUNNING")
+        self.put("UPDATE ai_run SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'r2'")
         self.assertEqual(self.start(), 0)  # r2 is under way and counts as 0.35
         self.put("DELETE FROM ai_run WHERE id = 'r2'")
-        self.assertEqual(self.start(), 1)  # r1 never began
+        self.assertEqual(self.start(), 1)  # r1 never began; 0.35 and 0.02 fit, twice would not
 
     def test_the_budget_is_decided_in_the_write_so_two_starts_at_once_stay_under_it(self):
-        self.put("UPDATE setting SET value = '0.30' WHERE key = 'first_score.daily_budget_usd'")
-        self.later("INSERT INTO ai_run (id, company_id, kind, ai_model_id, by_first_score, created_at) SELECT 'other', 'c2', 'RESEARCH', id, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM ai_model LIMIT 1")
+        self.put("UPDATE setting SET value = '0.40' WHERE key = 'ai.daily_budget_usd'")
+        self.later("INSERT INTO ai_run (id, company_id, kind, ai_model_id, by_first_score, created_at) SELECT 'other', 'c2', 'RESEARCH', id, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM ai_model WHERE provider = 'CLAUDE' LIMIT 1")
         self.assertEqual((self.start(only="c1"), self.get("SELECT COUNT(*) FROM ai_run WHERE company_id = 'c1'")), (0, [0]))
 
     def test_nothing_is_started_while_the_switch_is_off_or_the_cap_is_0(self):
@@ -2922,6 +2930,125 @@ class FirstScores(Harness):
             self.assertEqual(asyncio.run(scheduler.run_scheduler(env, pipeline=True))["first_scores"], 0)
             answer = asyncio.run(scheduler.run_scheduler(env))
         self.assertEqual((answer["first_scores"], "first_scores" in answer["failed"], len([message for message in self.sent if "run_id" in message])), (2, False, 2))
+
+
+class DailyBudget(Harness):
+    """specs/123-daily-ai-budget/spec.md: one budget for every paid run of a day, from 00:00 UTC. A person's run always runs;
+    every other run waits as HELD for a day with room, and is started again, oldest first."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.claude = self.get("SELECT id FROM ai_model WHERE provider = 'CLAUDE' AND active = 1 AND can_research = 1 ORDER BY sort_order LIMIT 1")[0]
+        self.scorer = self.get("SELECT id FROM ai_model WHERE active = 1 AND can_score = 1 AND provider <> 'STUB' ORDER BY can_research, sort_order LIMIT 1")[0]
+        self.put("UPDATE setting SET value = 'Ann <ann@test.example>' WHERE key = 'digest.recipient'")
+
+    def budget(self, dollars: str) -> None:
+        self.put("UPDATE setting SET value = ? WHERE key = 'ai.daily_budget_usd'", dollars)
+
+    def queued(self, run: str, company: str = "c1", kind: str = "RESEARCH", model: str | None = None, at: str = "2026-12-19T10:00:00.000Z", **columns: object) -> None:
+        names = "".join(f", {name}" for name in columns)
+        marks = ", ?" * len(columns)
+        self.put(
+            f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, model_id_used, created_at{names}) SELECT ?, ?, ?, id, model_id, ?{marks} FROM ai_model WHERE id = ?",
+            run, company, kind, at, *columns.values(), model or self.claude,
+        )
+
+    def claim(self, run: str) -> str:
+        asyncio.run(runs.process_run(self.worker, run))  # the model is never reached here: the Worker has no key
+        return self.get("SELECT status FROM ai_run WHERE id = ?", run)[0]
+
+    def emails(self) -> list[Any]:
+        return self.get("SELECT subject FROM notification WHERE kind = 'BUDGET_REACHED'")
+
+    def test_a_run_that_does_not_fit_is_held_with_its_scoring_and_one_email_says_so(self):
+        self.budget("0.30")
+        self.queued("r1")
+        self.queued("s1", kind="SCORING", model=self.scorer, input_run_id="r1", at="2026-12-19T10:00:00.001Z")
+        self.assertEqual(self.claim("r1"), "HELD")  # 0.35 and 0.02 are more than 0.30
+        self.assertEqual(self.get("SELECT status FROM ai_run WHERE id = 's1'"), ["QUEUED"])  # it waits for its research
+        self.assertEqual(self.get("SELECT held_at IS NOT NULL FROM ai_run WHERE id = 'r1'"), [1])
+        # The scheduler does not take a held run, or the scoring that waits for it, for stuck.
+        self.assertEqual(asyncio.run(runs.stop_stuck_runs(self.worker, {"ai.run.stuck_minutes": "20"})), 0)
+        # One email a day, with what waits.
+        self.queued("r2", company="c2")
+        self.assertEqual(self.claim("r2"), "HELD")
+        self.assertEqual(len(self.emails()), 1)
+        self.assertRegex(self.emails()[0], r"^Daily AI budget reached on \d{4}-\d{2}-\d{2}$")
+        body = self.get("SELECT body FROM notification WHERE kind = 'BUDGET_REACHED'")[0]
+        self.assertIn("AI runs held for a day with room: 1", body)  # the first hold of the day sends it
+        self.assertIn("$0.00 of $0.30", body)
+
+    def test_held_runs_start_again_oldest_first_while_a_day_has_room(self):
+        self.budget("0")
+        for run, company, at in (("r1", "c1", "2026-12-19T10:00:00.000Z"), ("r2", "c2", "2026-12-19T09:00:00.000Z")):
+            self.queued(run, company=company, at=at)
+            self.assertEqual(self.claim(run), "HELD")
+        self.assertEqual(asyncio.run(budget.release_held(self.worker)), 0)  # no room yet
+        self.budget("0.40")  # room for one: the older first, and the step stops at the next
+        self.assertEqual(asyncio.run(budget.release_held(self.worker)), 1)
+        self.assertEqual((self.get("SELECT id FROM ai_run WHERE status = 'QUEUED'"), self.sent), (["r2"], [{"run_id": "r2"}]))
+        self.assertEqual(asyncio.run(budget.release_held(self.worker)), 0)  # r2 is queued, so r1 does not fit after it
+        self.budget("1")
+        self.assertEqual(asyncio.run(budget.release_held(self.worker)), 1)
+        self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run WHERE status = 'HELD'"), [0])
+
+    def test_a_run_counts_what_began_today_and_the_queued_runs_before_it(self):
+        self.budget("0.50")
+        self.queued("r1", at="2026-12-19T09:00:00.000Z")
+        self.queued("r2", company="c2", at="2026-12-19T10:00:00.000Z")
+        self.assertEqual(self.claim("r2"), "HELD")  # r1 is queued before it: 0.35 and 0.35 are more than 0.50
+        self.assertNotEqual(self.claim("r1"), "HELD")  # r1 has room
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, model_id_used, status, created_at) SELECT 'r3', 'c2', 'RESEARCH', id, model_id, 'QUEUED', '2026-12-19T11:00:00.000Z' FROM ai_model WHERE id = ?", self.claude)
+        self.assertEqual(self.claim("r3"), "HELD")  # r1 began today and counts
+
+    def test_a_person_s_run_the_stub_and_a_scoring_run_that_waited_for_its_research_never_wait(self):
+        self.budget("0")
+        status, answer = self.call(runs.start_runs, company_id="c1", body={"kind": "RESEARCH", "ai_model_ids": [self.claude]})
+        self.assertEqual((status, answer["held_run_ids"], answer["resume_at"]), (202, [], None))
+        self.assertNotEqual(self.claim(self.sent[0]["run_id"]), "HELD")
+        stub = self.get("SELECT id FROM ai_model WHERE provider = 'STUB' AND can_research = 1 LIMIT 1")[0]
+        self.put("UPDATE ai_model SET active = 1 WHERE provider = 'STUB'")
+        self.queued("t1", model=stub)
+        self.assertNotEqual(self.claim("t1"), "HELD")
+        # Research that began after its scoring run was made: the scoring always finishes.
+        self.queued("s1", kind="SCORING", model=self.scorer, at="2026-12-19T10:00:00.000Z", input_run_id="t1")
+        self.put("UPDATE ai_run SET status = 'SUCCEEDED', started_at = '2026-12-19T10:00:01.000Z' WHERE id = 't1'")
+        self.assertNotEqual(self.claim("s1"), "HELD")
+        # A scoring run made after its research began, by anyone but a person, is checked.
+        self.queued("s2", kind="SCORING", model=self.scorer, at="2026-12-19T10:00:02.000Z", input_run_id="t1")
+        self.assertEqual(self.claim("s2"), "HELD")
+        self.assertEqual(len(self.emails()), 1)  # one a day
+
+    def test_a_request_that_is_not_a_person_s_is_held_at_once_and_says_when_runs_resume(self):
+        self.budget("0")
+        status, answer = self.call(runs.start_runs, user=None, company_id="c1", body={"kind": "RESEARCH", "ai_model_ids": [self.claude]})
+        self.assertEqual((status, len(answer["held_run_ids"]), self.sent), (202, 1, []))
+        self.assertRegex(answer["resume_at"], r"^\d{4}-\d{2}-\d{2}T00:00:00Z$")
+        self.assertEqual(self.get("SELECT status FROM ai_run WHERE id = ?", answer["held_run_ids"][0]), ["HELD"])
+        self.assertEqual(len(self.emails()), 1)
+
+    def test_today_s_figures_come_from_the_same_sum_that_decides(self):
+        self.budget("2")
+        self.queued("r1", status="SUCCEEDED", input_tokens=100_000, output_tokens=3_000, search_count=5)
+        self.put("UPDATE ai_run SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'r1'")
+        self.queued("r2", company="c2", status="HELD")
+        status, figures = self.call(budget.get_budget)
+        self.assertEqual((status, figures["spent_usd"], figures["budget_usd"], figures["held_runs"], figures["reached"]), (200, 0.28, 2.0, 1, False))
+        self.assertEqual(figures["date"], budget.day_start()[:10])
+        self.assertEqual(figures["resume_at"], budget.resume_at())
+
+    def test_a_proposals_run_makes_no_run_when_the_day_has_no_room(self):
+        self.budget("0")
+        row = dict(zip([c[1] for c in self.database.link.execute("PRAGMA table_info(ai_model)")], self.database.link.execute("SELECT * FROM ai_model WHERE id = ?", (self.claude,)).fetchone()))
+        with self.assertRaises(proposals.BudgetWait):
+            asyncio.run(proposals.proposal_run(self.worker, "c1", "RESEARCH", row, None, 60, None, 0.02))
+        self.assertEqual((self.get("SELECT COUNT(*) FROM ai_run"), len(self.emails())), ([0], 1))
+
+    def test_the_setting_is_dollars_and_the_old_one_is_gone(self):
+        self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'ai.daily_budget_usd'"), ["2"])
+        self.assertEqual(self.get("SELECT COUNT(*) FROM setting WHERE key = 'first_score.daily_budget_usd'"), [0])
+        self.assertIsNone(records.setting_problem("ai.daily_budget_usd", "2.50"))
+        self.assertIsNotNone(records.setting_problem("ai.daily_budget_usd", "two"))
 
 
 if __name__ == "__main__":

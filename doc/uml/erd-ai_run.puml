@@ -47,6 +47,7 @@ entity ai_run {
     proposals_start : TEXT
     lead_service_id : TEXT <<FK>>
   * by_first_score : INTEGER
+    held_at : TEXT
 }
 
 entity ai_run_answer {

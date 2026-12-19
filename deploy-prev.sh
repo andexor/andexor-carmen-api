@@ -542,6 +542,11 @@ expect 202 '"run_ids"' -X POST "${JSON[@]}" \
     -d "{\"research_model_id\":\"${STUB}\",\"scoring_model_ids\":[\"${STUB}\"]}" "${BASE}/companies/${ID}/runs/research-and-score"
 RESEARCH=$(jq -r '.run_ids[0]' "${BODY}")
 SCORING=$(jq -r '.run_ids[1]' "${BODY}")
+# The stub costs nothing, so the daily AI budget never holds its runs (specs/123-daily-ai-budget/spec.md).
+if [[ "$(jq -r '.held_run_ids | length' "${BODY}")" != "0" ]]; then
+    echo "FAILED: a run of the stub was held by the daily AI budget: $(cat "${BODY}")"
+    exit 1
+fi
 # The work is done from the queue, after the response. The scoring run waits for the research run.
 for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"kind":"SCORING"' "${BASE}/runs/${SCORING}" > /dev/null
@@ -630,6 +635,12 @@ fi
 expect 200 '"disagreement":false' "${BASE}/companies/${ID}/runs/compare?run_ids=${SCORING}"
 expect 200 '"user_rating":5' -X PATCH "${JSON[@]}" -d '{"user_rating":5}' "${BASE}/runs/${SCORING}"
 expect 200 '"agreement_rate":' "${BASE}/ai/models/stats"
+# Today's AI budget (specs/123-daily-ai-budget/spec.md). The stub's runs above cost nothing and are never held.
+expect 200 '"spent_usd":' "${BASE}/ai/budget"
+if [[ "$(jq -r '[.held_runs >= 0, (.resume_at | endswith("T00:00:00Z"))] | @csv' "${BODY}")" != 'true,true' ]]; then
+    echo "FAILED: the budget should count what waits and say when the next day begins: $(cat "${BODY}")"
+    exit 1
+fi
 # Reports on the models name no company (specs/094-model-report-counts/spec.md).
 expect 200 '"findings":' "${BASE}/reports/models?ai_model_id=${STUB}"
 expect 400 '"error":' "${BASE}/reports/models?since=yesterday"

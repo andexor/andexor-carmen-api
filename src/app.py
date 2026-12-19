@@ -2237,7 +2237,7 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200), cursor: 
         "runs_in_progress": (
             "SELECT r.id, r.company_id, c.name AS company_name, r.kind, r.ai_model_id, r.status, r.created_at,"
             " r.started_at FROM ai_run r JOIN company c ON c.id = r.company_id"
-            " WHERE r.status IN ('QUEUED', 'RUNNING') ORDER BY r.created_at DESC, r.id",
+            " WHERE r.status IN ('QUEUED', 'RUNNING', 'HELD') ORDER BY r.created_at DESC, r.id",
             [],
         ),
     }

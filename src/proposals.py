@@ -14,6 +14,7 @@ from typing import Any, cast
 from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
+import budget
 import contract
 import notify
 from core import LATEST_FACTS, OWN_FACTS, StepFailed, app, claim_job, db, error, failed, finish_job, insert, job_request, log_error, logger, move_score_mark
@@ -318,8 +319,21 @@ NOW_MS = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"  # two starts in the same secon
 PROPOSALS_MINUTES = 16  # longer than a queue delivery may run
 
 
-async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_run_id: str | None, most_seconds: int, start: str | None) -> Row:
-    """Carry out one run inside the job, and return it as it was stored."""
+class BudgetWait(Exception):
+    """Today's AI budget has no room for the job's next run: the job waits for a day with room (specs/123-daily-ai-budget/spec.md)."""
+
+
+BUDGET_FAILURE = "Not run: daily budget reached"
+
+
+async def proposal_run(
+    env: Any, company_id: str, kind: str, model: Row, input_run_id: str | None, most_seconds: int, start: str | None, also: float = 0.0
+) -> Row:
+    """Carry out one run inside the job, and return it as it was stored. also is what the run commits after it: the
+    scoring of research. Raises BudgetWait, and makes no run, when today's AI budget has no room for both."""
+    if model["provider"] != "STUB" and not await budget.has_room(env.DB, await budget.estimate_of(env.DB, model["id"], kind) + also):
+        await budget.reached(env)  # never raises
+        raise BudgetWait(kind)
     run: Row = {
         "id": str(uuid.uuid4()),
         "company_id": company_id,
@@ -333,6 +347,11 @@ async def proposal_run(env: Any, company_id: str, kind: str, model: Row, input_r
     }
     await insert(env.DB, "ai_run", run).run()
     await process_run(env, run["id"], most_seconds)  # never raises: a failure is on the run
+    # Another start took the room between the check above and the claim, and the run was held. The job waits as a
+    # whole, so the run is ended: started again by itself, it would pay for research that no job uses.
+    ended = "UPDATE ai_run SET status = 'FAILED', error = ?, finished_at = ? WHERE id = ? AND status = 'HELD' RETURNING id"
+    if await env.DB.prepare(ended).bind(BUDGET_FAILURE, now_ms(), run["id"]).first():
+        raise BudgetWait(kind)
     return await env.DB.prepare(f"{RUN_SELECT} WHERE r.id = ?").bind(run["id"]).first()
 
 
@@ -344,7 +363,16 @@ SHORTEST_TRY = 60  # with less time than this left, no further model is tried
 
 
 async def first_success(
-    env: Any, agreement_id: str, company_id: str, kind: str, models: list[Row], runs: list[Row], ends: float, input_run_id: str | None = None, start: str | None = None
+    env: Any,
+    agreement_id: str,
+    company_id: str,
+    kind: str,
+    models: list[Row],
+    runs: list[Row],
+    ends: float,
+    input_run_id: str | None = None,
+    start: str | None = None,
+    also: float = 0.0,
 ) -> Row | None:
     """Try the models in order until a run succeeds. Each try is a run of its own, with its own model,
     so runs stay comparable per model. Every run is logged and added to runs. ends is the moment, on
@@ -354,7 +382,7 @@ async def first_success(
         if left < SHORTEST_TRY:
             proposal_log(agreement_id, "out_of_time", f"{kind}: {left} seconds left, so {model['label']} and any after it were not tried")
             return None
-        run = await proposal_run(env, company_id, kind, model, input_run_id, left, start)
+        run = await proposal_run(env, company_id, kind, model, input_run_id, left, start, also)
         runs.append(run)
         proposal_log(agreement_id, "run", f"{kind} with {run['model_label']}: {run['status']} {run['error'] or ''}")
         if run["status"] == "SUCCEEDED":
@@ -415,7 +443,9 @@ async def fresh_scores(
         if run:
             runs.append(run)
             proposal_log(agreement_id, "reused", f"{run['kind']} with {run['model_label']}, finished {run['finished_at']}")
-    research = research or await first_success(env, agreement_id, company_id, "RESEARCH", researchers, runs, ends - SCORING_SECONDS, start=start)
+    # Research commits its scoring too, which then always finishes (specs/123-daily-ai-budget/spec.md).
+    scoring_cost = await budget.estimate_of(database, scorers[0]["id"], "SCORING") if scorers and not scoring else 0.0
+    research = research or await first_success(env, agreement_id, company_id, "RESEARCH", researchers, runs, ends - SCORING_SECONDS, start=start, also=scoring_cost)
     if not research:
         return "No model could do the research", runs, False
     scoring = scoring or await first_success(env, agreement_id, company_id, "SCORING", scorers, runs, ends, research["id"], start)
@@ -565,6 +595,10 @@ async def process_proposals(
         # stored scores. Keeping the mark instead would pay for research again every hour.
         try:
             problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh, started)
+        except BudgetWait as e:
+            # The job waits for a day with room: the scheduler queues it again (queue_due_proposals), and no email is sent now.
+            await database.prepare(f"UPDATE agreement SET proposals_due_at = {NOW_MS} WHERE id = ?").bind(agreement_id).run()
+            return proposal_log(agreement_id, "waits", f"today's AI budget has no room for its {str(e).lower()} run")
         except Exception as e:
             proposal_log(agreement_id, "fresh_scores", f"company {agreement['company_id']}: {type(e).__name__}: {e}"[:300])
             problem, runs, kept_newer = "The research and scoring could not be finished", list[Row](), False
