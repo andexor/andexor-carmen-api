@@ -859,7 +859,9 @@ expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":
 # first. A step therefore checks what is stored, never what its own run counted (a count of 0 is the one
 # exception, because another run cannot add to it). A unit test holds it (specs/076-smoke-scheduler-race/spec.md).
 STAG="sched${RANDOM}${RANDOM}"
-expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Scheduler ${STAG}\"}" "${BASE}/companies"
+# The company has a website, so its agreements are of its property and the proposals job has a property to research
+# (specs/126-properties/spec.md).
+expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Scheduler ${STAG}\",\"website\":\"https://sched-${STAG}.example\"}" "${BASE}/companies"
 SCO=$(jq -r '.id' "${BODY}")
 expect 201 '"status":"ACTIVE"' "${JSON[@]}" \
     -d "{\"company_id\":\"${SCO}\",\"type\":\"MSA\",\"title\":\"Renewing ${STAG}\",\"pipeline_test\":true,\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '+10 days' +%F)\",\"renewal_notice_days\":30,\"renewal_policy\":\"APPROVAL\",\"end_basis\":\"SIGNED_CONTRACT\",\"term_months\":6}" "${BASE}/agreements"
@@ -895,7 +897,9 @@ if [[ "$(jq -c '[.percent == 0, .up, .measuring, .items[0].up, (.items[0].detail
 fi
 expect 200 '"source":"UPTIME_CHECK"' "${BASE}/companies/${UPCO}/facts?key=uptime_percent"
 # A company with no website cannot be measured, and an unknown company is not found.
-expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${SCO}/uptime"
+expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"No site ${STAG}\"}" "${BASE}/companies"
+NOSITE=$(jq -r '.id' "${BODY}")
+expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${NOSITE}/uptime"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-00000000dead/uptime"
 # The logo (specs/102-company-logo/spec.md). A scheduler run looked for the icon of the new lead's site,
 # this one or the hourly one. A name under .example has none, so the result is recorded with no logo.
@@ -905,7 +909,7 @@ expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/${UPCO}/logo"
 # A person asks again, in every run, so that the call's answer is compared with the contract in every run
 # (the test company below is asked only until it has its logo). A name under .example still has no icon.
 expect 200 '"logo_at":null' -X POST "${BASE}/companies/${UPCO}/logo"
-expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${SCO}/logo"
+expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${NOSITE}/logo"
 # A logo that is served needs a real site with an icon. One company holds it and is used again by every
 # run, as in test-ai.sh, so the site is asked only until its icon is stored: by the run that finds none.
 expect 200 '"items"' "${BASE}/companies?q=mozilla.org"
