@@ -28,8 +28,14 @@ entity enrichment_fact {
     ai_run_id : TEXT <<FK>>
   * observed_at : TEXT
   * created_at : TEXT
+    property_id : TEXT <<FK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+}
+
+enrichment_fact }o--o| property : property_id
 enrichment_fact }o--o| ai_run : ai_run_id
 enrichment_fact }o--|| company : company_id
 @enduml

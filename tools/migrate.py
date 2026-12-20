@@ -11,6 +11,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -94,8 +95,19 @@ def cf(*args: str) -> list[dict[str, Any]]:
         raise SystemExit(f"cf {' '.join(args[:2])} gave an answer that could not be read; whether it ran is not known: {e}") from e
 
 
+# A command line argument holds at most 128 KiB on Linux, so a longer migration (the Public Suffix List of 0080) goes
+# to cf in a file, as a batch of one query object that holds every statement.
+LONGEST_ARGUMENT = 100_000
+
+
 def run(db_id: str, sql: str) -> list[dict[str, Any]]:
-    result = cf("d1", "query", db_id, f"--sql={sql}")
+    if len(sql.encode()) <= LONGEST_ARGUMENT:
+        result = cf("d1", "query", db_id, f"--sql={sql}")
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            batch = pathlib.Path(folder) / "batch.json"
+            batch.write_text(json.dumps([{"sql": sql}]))
+            result = cf("d1", "query", db_id, f"--batch=@{batch}")
     if not result or not all(item.get("success") for item in result):
         raise SystemExit("a statement failed; D1 rolled the batch back")
     return result[-1]["results"]

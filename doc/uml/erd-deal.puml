@@ -51,11 +51,16 @@ entity deal {
     owner_id : TEXT <<FK>>
   * created_at : TEXT
   * updated_at : TEXT
+    property_id : TEXT <<FK>>
 }
 
 entity deal_service {
   * deal_id : TEXT <<PK>> <<FK>>
   * service_id : TEXT <<PK>> <<FK>>
+}
+
+entity property {
+  * id : TEXT <<PK>>
 }
 
 entity task {
@@ -66,6 +71,7 @@ entity task {
 
 activity }o--o| deal : deal_id
 agreement }o--o| deal : deal_id
+deal }o--o| property : property_id
 deal }o--o| app_user : owner_id
 deal }o--o| contact : primary_contact_id
 deal }o--|| company : company_id

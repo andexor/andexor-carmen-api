@@ -81,6 +81,26 @@ entity import_batch {
     created_by : TEXT <<FK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+  --
+    stage_changed_by : TEXT <<FK>>
+    created_by : TEXT <<FK>>
+}
+
+entity property_removed {
+  * company_id : TEXT <<PK>> <<FK>>
+  * host : TEXT <<PK>>
+  --
+    removed_by : TEXT <<FK>>
+}
+
+entity property_stage_history {
+  * id : TEXT <<PK>>
+  --
+    changed_by : TEXT <<FK>>
+}
+
 entity qna {
   * id : TEXT <<PK>>
   --
@@ -107,6 +127,12 @@ entity rubric_cleared {
     cleared_by : TEXT <<FK>>
 }
 
+entity screen_rule {
+  * id : TEXT <<PK>>
+  --
+    created_by : TEXT <<FK>>
+}
+
 entity task {
   * id : TEXT <<PK>>
   --
@@ -129,10 +155,15 @@ deal }o--o| app_user : owner_id
 document }o--o| app_user : uploaded_by
 fact_cleared }o--o| app_user : cleared_by
 import_batch }o--o| app_user : created_by
+property }o--o| app_user : created_by
+property }o--o| app_user : stage_changed_by
+property_removed }o--o| app_user : removed_by
+property_stage_history }o--o| app_user : changed_by
 qna }o--o| app_user : created_by
 qna_answer }o--o| app_user : created_by
 rubric_answer }o--o| app_user : answered_by
 rubric_cleared }o--o| app_user : cleared_by
+screen_rule }o--o| app_user : created_by
 task }o--o| app_user : owner_id
 user_preference }o--o| app_user : user_id
 @enduml

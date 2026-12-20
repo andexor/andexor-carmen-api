@@ -66,6 +66,7 @@ class Agreement(Row):
     proposals_chosen: str | None
     proposals_chosen_at: str | None = Field(description="A time in UTC, ISO 8601")
     proposals_due_at: str | None = Field(description="A time in UTC, ISO 8601")
+    property_id: str | None
 
 
 class AgreementService(Row):
@@ -129,6 +130,8 @@ class AiRun(Row):
     lead_service_id: str | None
     by_first_score: int = Field(description="0 or 1")
     held_at: str | None = Field(description="A time in UTC, ISO 8601")
+    run_trigger: str | None = Field(description="A code of the SRT domain RUN_TRIGGER")
+    property_id: str | None
 
 
 class AiRunAnswer(Row):
@@ -330,6 +333,7 @@ class Deal(Row):
     owner_id: str | None
     created_at: str = Field(description="A time in UTC, ISO 8601")
     updated_at: str = Field(description="A time in UTC, ISO 8601")
+    property_id: str | None
 
 
 class DealService(Row):
@@ -366,6 +370,7 @@ class EnrichmentFact(Row):
     ai_run_id: str | None
     observed_at: str = Field(description="A time in UTC, ISO 8601")
     created_at: str = Field(description="A time in UTC, ISO 8601")
+    property_id: str | None
 
 
 class EnrichmentKey(Row):
@@ -385,6 +390,7 @@ class FactCleared(Row):
     key: str
     cleared_by: str | None
     cleared_at: str = Field(description="A time in UTC, ISO 8601")
+    property_id: str | None
 
 
 class ImportBatch(Row):
@@ -433,6 +439,88 @@ class Notification(Row):
     start_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
+class Property(Row):
+    """One row of the table property."""
+
+    id: str
+    company_id: str
+    website: str | None
+    domain: str | None
+    kind: str = Field(description="A code of the SRT domain PROPERTY_KIND")
+    stage: str = Field(description="A code of the SRT domain PROPERTY_STAGE")
+    disqualified_reason: str | None
+    is_primary: int = Field(description="0 or 1")
+    fit_score: int | None
+    need_score: int | None
+    confidence: int | None
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
+    lead_service_id: str | None
+    scored_at: str | None = Field(description="A time in UTC, ISO 8601")
+    score_token: str | None
+    logo_website: str | None
+    logo_at: str | None = Field(description="A time in UTC, ISO 8601")
+    logo_key: str | None
+    stage_change_source: str | None
+    stage_changed_by: str | None
+    stage_change_reason: str | None
+    created_by: str | None
+    created_at: str = Field(description="A time in UTC, ISO 8601")
+    updated_at: str = Field(description="A time in UTC, ISO 8601")
+
+
+class PropertyOffering(Row):
+    """One row of the table property_offering."""
+
+    property_id: str
+    offering_id: str
+    need_score: int
+    confidence: int
+
+
+class PropertyRemoved(Row):
+    """One row of the table property_removed."""
+
+    company_id: str
+    host: str
+    removed_by: str | None
+    removed_at: str = Field(description="A time in UTC, ISO 8601")
+
+
+class PropertyService(Row):
+    """One row of the table property_service."""
+
+    property_id: str
+    service_id: str
+    fit_score: int | None
+    need_score: int | None
+    confidence: int | None
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
+
+
+class PropertyStageHistory(Row):
+    """One row of the table property_stage_history."""
+
+    id: str
+    property_id: str
+    from_stage: str | None
+    to_stage: str
+    source: str
+    changed_by: str | None
+    reason: str | None
+    recommendation: str | None
+    fit_score: int | None
+    need_score: int | None
+    lead_service_id: str | None
+    changed_at: str = Field(description="A time in UTC, ISO 8601")
+
+
+class PublicSuffix(Row):
+    """One row of the table public_suffix."""
+
+    rule: str
+    private: int = Field(description="0 or 1")
+
+
 class Qna(Row):
     """One row of the table qna."""
 
@@ -471,6 +559,7 @@ class RubricAnswer(Row):
     ai_run_id: str | None
     answered_by: str | None
     answered_at: str = Field(description="A time in UTC, ISO 8601")
+    property_id: str | None
 
 
 class RubricCleared(Row):
@@ -480,6 +569,7 @@ class RubricCleared(Row):
     criterion_id: str
     cleared_by: str | None
     cleared_at: str = Field(description="A time in UTC, ISO 8601")
+    property_id: str | None
 
 
 class RubricCriterion(Row):
@@ -510,6 +600,23 @@ class RubricCriterionService(Row):
 
     criterion_id: str
     service_id: str
+
+
+class ScreenRule(Row):
+    """One row of the table screen_rule."""
+
+    id: str
+    purpose: str = Field(description="A code of the SRT domain SCREEN_PURPOSE")
+    subject: str = Field(description="A code of the SRT domain SCREEN_SUBJECT")
+    match_type: str = Field(description="A code of the SRT domain SCREEN_MATCH")
+    value: str
+    effect: str = Field(description="A code of the SRT domain SCREEN_EFFECT")
+    active: int = Field(description="0 or 1")
+    built_in: int = Field(description="0 or 1")
+    note: str | None
+    created_by: str | None
+    created_at: str = Field(description="A time in UTC, ISO 8601")
+    updated_at: str = Field(description="A time in UTC, ISO 8601")
 
 
 class Service(Row):
@@ -579,6 +686,7 @@ class UptimeCheck(Row):
     duration_ms: int | None
     detail: str | None
     checked_at: str = Field(description="A time in UTC, ISO 8601")
+    property_id: str | None
 
 
 class UserPreference(Row):

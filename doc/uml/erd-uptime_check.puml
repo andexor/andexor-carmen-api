@@ -12,6 +12,10 @@ entity company {
   * id : TEXT <<PK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+}
+
 entity uptime_check {
   * id : TEXT <<PK>>
   --
@@ -21,7 +25,9 @@ entity uptime_check {
     duration_ms : INTEGER
     detail : TEXT
   * checked_at : TEXT
+    property_id : TEXT <<FK>>
 }
 
+uptime_check }o--o| property : property_id
 uptime_check }o--|| company : company_id
 @enduml

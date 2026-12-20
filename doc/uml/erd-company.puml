@@ -130,6 +130,17 @@ entity import_batch {
   * id : TEXT <<PK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+  --
+  * company_id : TEXT <<FK>>
+}
+
+entity property_removed {
+  * company_id : TEXT <<PK>> <<FK>>
+  * host : TEXT <<PK>>
+}
+
 entity qna {
   * id : TEXT <<PK>>
   --
@@ -178,6 +189,8 @@ deal }o--|| company : company_id
 document }o--|| company : company_id
 enrichment_fact }o--|| company : company_id
 fact_cleared }o--|| company : company_id
+property }o--|| company : company_id
+property_removed }o--|| company : company_id
 qna }o--|| company : company_id
 rubric_answer }o--|| company : company_id
 rubric_cleared }o--|| company : company_id

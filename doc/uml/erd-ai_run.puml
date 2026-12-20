@@ -48,6 +48,8 @@ entity ai_run {
     lead_service_id : TEXT <<FK>>
   * by_first_score : INTEGER
     held_at : TEXT
+    run_trigger : TEXT <<SRT RUN_TRIGGER>>
+    property_id : TEXT <<FK>>
 }
 
 entity ai_run_answer {
@@ -85,6 +87,10 @@ entity enrichment_fact {
     ai_run_id : TEXT <<FK>>
 }
 
+entity property {
+  * id : TEXT <<PK>>
+}
+
 entity qna {
   * id : TEXT <<PK>>
   --
@@ -104,6 +110,7 @@ entity service {
   * id : TEXT <<PK>>
 }
 
+ai_run }o--o| property : property_id
 ai_run }o--o| service : lead_service_id
 ai_run }o--o| app_user : applied_by
 ai_run }o--o| app_user : requested_by
