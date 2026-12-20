@@ -87,14 +87,14 @@ entity property {
     stage_change_source : TEXT
     stage_changed_by : TEXT <<FK>>
     stage_change_reason : TEXT
-    created_by : TEXT <<FK>>
-  * created_at : TEXT
-  * updated_at : TEXT
   * ownership : TEXT <<SRT PROPERTY_OWNERSHIP>>
     ownership_held_at : TEXT
     ownership_change_source : TEXT
     ownership_changed_by : TEXT <<FK>>
     ownership_change_reason : TEXT
+    created_by : TEXT <<FK>>
+  * created_at : TEXT
+  * updated_at : TEXT
 }
 
 entity property_offering {
@@ -145,8 +145,8 @@ deal }o--o| property : property_id
 enrichment_fact }o--o| property : property_id
 fact_cleared }o--o| property : property_id
 ownership_conflict }o--|| property : property_id
-property }o--o| app_user : ownership_changed_by
 property }o--o| app_user : created_by
+property }o--o| app_user : ownership_changed_by
 property }o--o| app_user : stage_changed_by
 property }o--o| service : lead_service_id
 property }o--|| company : company_id

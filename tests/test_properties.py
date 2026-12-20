@@ -401,18 +401,18 @@ class Screening(unittest.TestCase):
     @example("acme.wordpress.com", True)
     def test_a_site_has_one_kind_and_a_subdomain_rests_under_its_registrable_domain(self, website: str, platform: bool) -> None:
         """properties.site_of reads a website from outside: it never raises, and its kind holds what FR-006 says."""
-        rules = [{"purpose": "PLATFORM_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": "wordpress.com", "effect": "BLOCK", "active": 1}] if platform else []
+        rules = [{"purpose": "PLATFORM_SITE_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": "wordpress.com", "effect": "BLOCK", "active": 1}] if platform else []
         suffixes = {"com": 0, "co.uk": 0, "uk": 0, "myshopify.com": 1}
         site = properties.site_of(website, rules, suffixes)
         self.assertEqual(site.domain, records.derive_domain(website))
-        if site.kind == "SHARED_PAGE":
+        if site.kind == "PLATFORM_PAGE":
             self.assertIsNone(site.domain)
-        elif site.kind == "HOSTED":
+        elif site.kind == "PLATFORM_SITE":
             self.assertIsNone(site.registrable)
-        elif site.kind == "DOMAIN":
+        elif site.kind == "OWN_DOMAIN":
             self.assertEqual(site.domain, site.registrable)
         else:
-            self.assertEqual(site.kind, "SUBDOMAIN")
+            self.assertEqual(site.kind, "OWN_SUBDOMAIN")
             self.assertTrue(str(site.domain).endswith("." + str(site.registrable)))
 
 

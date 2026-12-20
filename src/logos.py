@@ -62,7 +62,7 @@ def logo_setting(settings: dict[str, str], key: str) -> int:
 
 
 def may_have_logo(company: Row) -> bool:
-    """A page on a shared site (no domain) shows that site's icon, not the business's."""
+    """A platform page (no domain) shows that site's icon, not the business's."""
     return bool(company["domain"]) and pages.site_url(company["website"]) is not None
 
 

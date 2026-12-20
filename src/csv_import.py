@@ -20,7 +20,7 @@ import imports
 import logos
 import models
 from contract import Page, takes
-from core import Cursor, NOW, page, pipeline_mark, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_host_rules, read_page
+from core import Cursor, NOW, page, pipeline_mark, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, platform_page_rules, read_page
 from records import BadBody, COMPANY_FIELDS, RESERVED_SOURCES, describe_change, file_name_of, whole_setting
 from roles import READ, WRITE, action
 from runs import STUCK_RUN_FLOOR
@@ -193,7 +193,7 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int
     types: dict[str, str] = {row["key"]: row["value_type"] for row in known["results"]}
     duplicates: list[Row] = result["duplicates"]
     errors: list[Row] = result["errors"]
-    shared = await shared_host_rules(database)
+    shared = await platform_page_rules(database)
 
     read: list[tuple[int, Row, Row, list[tuple[str, str]]]] = []
     for number, cells in rows:
@@ -232,7 +232,7 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int
             fact = {"id": str(uuid.uuid4()), "company_id": company["id"], "key": key, "value": value}
             fact.update(source="CSV", source_detail=batch["file_name"])
             statements.append(insert(database, "enrichment_fact", fact))
-        statements += properties.primary_writes(database, company["id"], site, None, stage, reason)
+        statements += properties.primary_writes(database, company["id"], site, None, properties.imported_from(batch["file_name"]), stage, reason)
         if contact:
             contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1, import_batch_id=import_id)
             statements.append(insert(database, "contact", contact))

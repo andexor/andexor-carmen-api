@@ -58,7 +58,7 @@ UPTIME_COUNTS = (
 # company that was never checked comes first, the newest first.
 UPTIME_DUE = (
     f"{UPTIME_COUNTS} WHERE {PRIMARY_STAGE} IN ('LEAD', 'PROSPECT') AND c.archived_at IS NULL AND c.website IS NOT NULL"
-    " AND c.domain IS NOT NULL"  # a page on a shared site says nothing about the business, and is not ours to call
+    " AND c.domain IS NOT NULL"  # a platform page says nothing about the business, and is not ours to call
     # A site the SITE_CHECK rules block (a reserved name, an IP address) is not called. The pipeline's companies are, so
     # that the smoke test checks a name under .example, which never resolves and costs nothing.
     f" AND (c.pipeline_test = 1 OR NOT {screens.blocked('SITE_CHECK', {'DOMAIN': 'c.domain'})})"
@@ -156,7 +156,7 @@ def may_measure(company: Row) -> bool:
     return (
         company["stage"] in ("LEAD", "PROSPECT")
         and not company["archived_at"]
-        and bool(company.get("domain"))  # not a page on a shared site
+        and bool(company.get("domain"))  # not a platform page
         and pages.site_url(company["website"]) is not None
     )
 

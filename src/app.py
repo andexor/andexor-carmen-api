@@ -106,7 +106,7 @@ from core import (
     may_delete,
     page,
     reread,
-    shared_host_rules,
+    platform_page_rules,
     takes_over,
     unknown_code,
     update,
@@ -532,9 +532,9 @@ async def company_facets(
     return JSONResponse(answer)
 
 
-# The company that holds the site, archived or not: its own domain, or a property with the domain or, for a page of a
-# shared site, the page (specs/126-properties/spec.md, FR-007). Binds: the domain, or the page when it has none.
-HOLDS_SITE = "((archived_at IS NULL AND domain = ?1) OR id IN (SELECT company_id FROM property WHERE domain = ?1 OR (kind = 'SHARED_PAGE' AND website = ?1)))"
+# The company that holds the site, archived or not: its own domain, or a property with the domain or, for a
+# platform page, the page itself (specs/126-properties/spec.md, FR-007). Binds: the domain, or the page when it has none.
+HOLDS_SITE = "((archived_at IS NULL AND domain = ?1) OR id IN (SELECT company_id FROM property WHERE domain = ?1 OR (kind = 'PLATFORM_PAGE' AND website = ?1)))"
 
 
 @app.post("/api/v1/companies", response_model=models.Company, status_code=201)
@@ -579,7 +579,7 @@ async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse
 
     try:
         database = db(request)
-        made = properties.primary_writes(database, values["id"], found.site if found else None, request.state.identity["id"], stage, reason)
+        made = properties.primary_writes(database, values["id"], found.site if found else None, request.state.identity["id"], properties.entered_by(request.state.identity), stage, reason)
         results = await database.batch([insert(database, "company", values), *made, database.prepare(f"SELECT {COMPANY_ROW} FROM company WHERE id = ?").bind(values["id"])])
         row = results[-1]["results"][0]
     except Exception as e:
@@ -692,7 +692,7 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
         statements += properties.stage_statements(request, primary, moved["stage"], reason)
     if "website" in changed or "domain" in changed:
         # The website is the primary property's (specs/126-properties/spec.md), made with it when it is the first.
-        statements += properties.primary_writes(database, company_id, found.site if found else None, request.state.identity["id"])
+        statements += properties.primary_writes(database, company_id, found.site if found else None, request.state.identity["id"], properties.entered_by(request.state.identity))
     # Read in the same batch, after the triggers: a stage's hand-off columns are empty again by then.
     statements.append(database.prepare(f"SELECT {COMPANY_ROW} FROM company WHERE id = ?").bind(company_id))
     try:
@@ -3389,7 +3389,7 @@ async def fact_types(database: Any, source: str) -> tuple[dict[str, str], str]:
     return {row["key"]: row["value_type"] for row in known["results"]}, source if same and source not in MACHINE_REFUSED else "API"
 
 
-# The company whose property is the site: by its domain, or for a page of a shared site by the page (specs/126-properties/spec.md).
+# The company whose property is the site: by its domain, or for a platform page by the page (specs/126-properties/spec.md).
 # A site is one company's, archived or not, so a lead never makes a second company for it (decision 16). Binds: the domain, the website.
 async def find_lead(database: Any, website: str | None, source: str, source_ref: str | None) -> tuple[Row | None, properties.Site | None]:
     """The company a lead belongs to, and what its website is: the company whose property is the site (property_id) or
@@ -3456,7 +3456,7 @@ async def create_lead(env: Any, body: Row) -> Row:
             # The facts of a new company come before its property, which takes them as its own (properties.ADOPT).
             if body.get("facts"):
                 statements += fact_inserts(database, company_id, body["facts"], fact_source, types)
-            statements += properties.primary_writes(database, company_id, site, None)
+            statements += properties.primary_writes(database, company_id, site, None, properties.GIVEN_WITH_LEAD)
 
         # The same person is not added twice: matched on the email, or on the name when there is no email.
         who = "email" if contact.get("email") else "name"
@@ -3509,7 +3509,7 @@ async def add_facts(env: Any, body: Row) -> Row:
     try:
         if wanted.get("company_id"):
             company = await database.prepare(PROPERTY_OF).bind(wanted["company_id"], None).first()
-        elif domain := derive_domain(wanted.get("domain"), await shared_host_rules(database)):
+        elif domain := derive_domain(wanted.get("domain"), await platform_page_rules(database)):
             sql = "SELECT c.id, p.id AS property_id FROM property p JOIN company c ON c.id = p.company_id WHERE p.domain = ? AND c.archived_at IS NULL"
             company = await database.prepare(sql).bind(domain).first()
         else:

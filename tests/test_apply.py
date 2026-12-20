@@ -53,7 +53,7 @@ class Applying(unittest.TestCase):
         self.put("INSERT INTO app_user (id, email, display_name, role) VALUES ('u1', 'ann@test.example', 'Ann', 'ADMIN')")
         self.put("INSERT INTO company (id, name, stage) VALUES ('c1', 'Acme', 'LEAD')")
         # A run is the run of one property (specs/126-properties/spec.md).
-        self.put("INSERT INTO property (id, company_id, website, domain, kind, is_primary) VALUES ('p1', 'c1', 'https://acme.com', 'acme.com', 'DOMAIN', 1)")
+        self.put("INSERT INTO property (id, company_id, website, domain, kind, is_primary) VALUES ('p1', 'c1', 'https://acme.com', 'acme.com', 'OWN_DOMAIN', 1)")
         core.logger.disabled = True
         self.addCleanup(lambda: setattr(core.logger, "disabled", False))
         self.queue = Queue()
