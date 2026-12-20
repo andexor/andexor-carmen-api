@@ -25,7 +25,7 @@ INSERT INTO srt (domain, code, label, description, sort_order) VALUES
   ('PROPERTY_OWNERSHIP', 'UNCONFIRMED', 'Unconfirmed', 'Research found the property, and nothing checked so far shows that it is the company''s: it is in Ownership to review', 2),
   ('ACTIVITY_KIND', 'OWNERSHIP_CHANGE', 'Ownership change', 'A property was confirmed, unconfirmed, held for review, or moved to the company or from it', 8);
 
--- Who holds a property (decision 14). The hand-off columns work as those of a stage change: the code that changes the
+-- Who holds a property (decision 19). The hand-off columns work as those of a stage change: the code that changes the
 -- ownership, the company, or the hold fills them, and the triggers below write the history and empty them.
 -- ownership_held_at is set when a person holds an unconfirmed property for review with a note.
 ALTER TABLE property ADD COLUMN ownership TEXT NOT NULL DEFAULT 'UNCONFIRMED';  -- SRT domain: PROPERTY_OWNERSHIP
@@ -38,7 +38,7 @@ CREATE INDEX property_created_at_unconfirmed_idx ON property(created_at) WHERE o
 -- Every property made before ownership was tracked was entered by a person, an import, or a lead.
 UPDATE property SET ownership = 'CONFIRMED';
 
--- Every decision about who holds a property, by a person or by Carmen (decision 16). company_id is the property's
+-- Every decision about who holds a property, by a person or by Carmen (decision 23). company_id is the property's
 -- company after the change, and from_company_id the one before a move; neither is a foreign key, so the row of a
 -- move stays when the company it names is deleted later. held is 1 for a row that holds the property for review.
 CREATE TABLE property_ownership_history (
@@ -118,7 +118,7 @@ BEGIN
     SELECT RAISE(ABORT, 'property_ownership_history is append-only: a row goes only with its property');
 END;
 
--- A site that research found for a company and that another company's property holds (decision 15): it is not added,
+-- A site that research found for a company and that another company's property holds (decision 24): it is not added,
 -- and it is in Ownership to review, naming both companies, until a person decides. One row for a company and a
 -- property; resolved_at is set when a person moves the property, keeps it where it is, or deletes it.
 CREATE TABLE ownership_conflict (
@@ -138,7 +138,7 @@ CREATE INDEX ownership_conflict_ai_run_id_idx ON ownership_conflict(ai_run_id);
 CREATE INDEX ownership_conflict_found_at_open_idx ON ownership_conflict(found_at) WHERE resolved_at IS NULL;
 
 -- A host that a person decided is not related to a company: automation never adds it to that company again. It is
--- hidden, listed on demand, and a person may reconsider it, which deletes the row (decision 17). It replaces
+-- hidden, listed on demand, and a person may reconsider it, which deletes the row (decision 26). It replaces
 -- property_removed, whose rows are copied here; the migration of Part 2e copies the rows written until then.
 CREATE TABLE property_not_related (
     company_id  TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE,
@@ -152,7 +152,7 @@ CREATE INDEX property_not_related_decided_by_idx ON property_not_related(decided
 INSERT INTO property_not_related (company_id, host, decided_by, decided_at)
 SELECT company_id, host, removed_by, removed_at FROM property_removed;
 
--- The sites a company runs, one fact for each, and who runs a site whose ownership is not confirmed (decisions 1 and
+-- The sites a company runs, one fact for each, and who runs a site whose ownership is not confirmed (decisions 14 and
 -- 21). A fact's notes say what the site is for, and its source_url where it was found.
 INSERT INTO enrichment_key (key, label, value_type, description, sort_order) VALUES
   ('company_site', 'Company site', 'TEXT', 'The address of one site the company runs, other than the one researched: one fact for each site, with what the site is for in its notes', 21),
@@ -161,11 +161,11 @@ INSERT INTO enrichment_key (key, label, value_type, description, sort_order) VAL
   ('site_owner_phone', 'Site owner phone', 'TEXT', 'The phone number the site gives for the business or person who runs it', 24),
   ('site_owner_address', 'Site owner address', 'TEXT', 'The physical address the site gives for the business or person who runs it', 25);
 
--- When the sites that a research run found were checked (decision 2): set by the job on the RUNS queue, and the
+-- When the sites that a research run found were checked (decision 15): set by the job on the RUNS queue, and the
 -- scheduler finishes a run that has none.
 ALTER TABLE ai_run ADD COLUMN sites_checked_at TEXT;
 
--- The rules of hosting platforms that the migrations seeded are reworded so that they name no source (decision 4).
+-- The rules of hosting platforms that the migrations seeded are reworded so that they name no source (decision 18).
 UPDATE screen_rule SET note = 'A platform that hosts its customers'' sites under its own name: each site is a property of its own'
  WHERE purpose = 'PLATFORM_HOST' AND instr(note, 'Public Suffix List') > 0;
 
