@@ -55,9 +55,6 @@ entity enrichment_fact {
 }
 
 entity fact_cleared {
-  * company_id : TEXT <<PK>> <<FK>>
-  * key : TEXT <<PK>>
-  --
     property_id : TEXT <<FK>>
 }
 
@@ -106,16 +103,10 @@ entity property_stage_history {
 }
 
 entity rubric_answer {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
-  --
     property_id : TEXT <<FK>>
 }
 
 entity rubric_cleared {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
-  --
     property_id : TEXT <<FK>>
 }
 

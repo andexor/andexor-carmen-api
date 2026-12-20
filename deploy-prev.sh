@@ -343,17 +343,17 @@ expect 200 '"value":"YES"' "${BASE}/companies/${ID}/answers"
 expect 200 '"recommendation":"' "${BASE}/companies/${ID}"
 expect 200 '"kind":"SCORE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=SCORE_CHANGE"
 expect 200 '"lead":true' "${BASE}/companies/${ID}/services"
-# Answers, facts, and scores are a property's (specs/126-properties/spec.md). On the company with two properties, the
-# subdomain answers and the primary property does not, so the company's combined score of the service is the
-# subdomain's. (Two properties of one company answer the same question only after the primary key of rubric_answer
-# is the property's, in a migration-only pull request after this one.)
+# Answers, facts, and scores are a property's (specs/126-properties/spec.md). On the company with two properties: the
+# primary property answers YES and the subdomain NO, so the company's combined score of the service is the subdomain's,
+# the property with the highest Need.
+expect 200 '"lead_service":{"id":"' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${SERVICE_QUESTION}\",\"value\":\"YES\"}]}" "${BASE}/companies/${OWNER}/answers"
 expect 200 '"lead_service":{"id":"' -X PUT "${JSON[@]}" -d "{\"property_id\":\"${PROPERTY}\",\"answers\":[{\"criterion_id\":\"${SERVICE_QUESTION}\",\"value\":\"NO\"}]}" "${BASE}/companies/${OWNER}/answers"
 expect 200 "\"property_id\":\"${PROPERTY}\"" "${BASE}/companies/${OWNER}/answers?property_id=${PROPERTY}"
 jq -e --arg q "${SERVICE_QUESTION}" '[.items[] | select(.id == $q) | .value] == ["NO"]' "${BODY}" > /dev/null \
     || { echo "FAILED: the answers of property ${PROPERTY} are not its own" >&2; exit 1; }
 expect 200 '"lead":true' "${BASE}/companies/${OWNER}/services"
 jq -e --arg p "${PROPERTY}" '[.items[] | select(.scored) | .property_id] | length > 0 and all(. == $p)' "${BODY}" > /dev/null \
-    || { echo "FAILED: the combined scores of company ${OWNER} are not from property ${PROPERTY}, the only one with a score" >&2; exit 1; }
+    || { echo "FAILED: the combined scores of company ${OWNER} are not from property ${PROPERTY}, the one with the highest Need" >&2; exit 1; }
 expect 200 '"scored":true' "${BASE}/companies/${OWNER}/services?property_id=${PROPERTY}"
 expect 400 '"error":"BAD_REQUEST"' "${BASE}/companies/${OWNER}/answers?property_id=no-such-property"
 expect 201 "\"property_id\":\"${PROPERTY}\"" -X POST "${JSON[@]}" -d "{\"property_id\":\"${PROPERTY}\",\"key\":\"smoke_${RUN}\",\"value\":\"subdomain\"}" "${BASE}/companies/${OWNER}/facts"
@@ -361,7 +361,7 @@ expect 200 "\"key\":\"smoke_${RUN}\"" "${BASE}/companies/${OWNER}/facts?property
 expect 200 '"total":' "${BASE}/companies/${OWNER}/facts?latest=true"
 jq -e --arg k "smoke_${RUN}" '[.items[] | select(.key == $k)] == []' "${BODY}" > /dev/null \
     || { echo "FAILED: a fact of property ${PROPERTY} is among the facts of the primary property of company ${OWNER}" >&2; exit 1; }
-echo "ok: answers, facts, and scores are each property's, and the company's combined score is from the property that has one"
+echo "ok: answers, facts, and scores are each property's, and the company's combined score is from the one with the highest Need"
 expect 200 '"lead":true' "${BASE}/companies/${ID}/services"  # read again for the checks below
 jq -e --arg lead "${LEAD}" '.total == (.items | length) and ([.items[] | select(.lead) | .service_id] == [$lead])' "${BODY}" > /dev/null \
     || { echo "FAILED: the services of a company have a wrong total, or not the one lead ${LEAD}" >&2; exit 1; }

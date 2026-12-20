@@ -2375,6 +2375,23 @@ class ServiceScores(Harness):
         self.assertEqual(self.stored("growth-marketing"), [(100, None, 100, "MAYBE")])
         self.assertEqual((self.stored("technical-seo"), after["lead_service"]), ([(100, 100, 100, "REACH_OUT")], self.SEO))
 
+    def test_two_properties_answer_one_question_and_the_company_has_the_score_with_the_highest_need(self):
+        # specs/126-properties/spec.md, decision 6, with migration 0082: each property answers for itself.
+        self.put("INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES ('shop', 'c1', 'shop.c1.com', 'SUBDOMAIN', 'LEAD', 0)")
+        self.answer(technology="YES", fast="YES")  # the primary property: no Need
+        entries = [{"criterion_id": self.technology, "value": "YES"}, {"criterion_id": self.fast, "value": "NO"}]
+        status, _ = self.call(api.set_answers, company_id="c1", body={"property_id": "shop", "answers": entries})
+        self.assertEqual(status, 200)
+        values = self.database.link.execute("SELECT property_id, value FROM rubric_answer WHERE criterion_id = ? ORDER BY property_id", (self.fast,)).fetchall()
+        self.assertEqual([tuple(row) for row in values], [("p-c1", "YES"), ("shop", "NO")])
+        source = self.database.link.execute("SELECT property_id, need_score FROM company_service WHERE company_id = 'c1' AND service_id = 'technical-seo'").fetchall()
+        self.assertEqual([tuple(row) for row in source], [("shop", 100)])
+        mine = self.database.link.execute("SELECT need_score FROM property_service WHERE property_id = 'p-c1' AND service_id = 'technical-seo'").fetchall()
+        self.assertEqual([tuple(row) for row in mine], [(0,)])
+        # The primary property's answers are its own still.
+        status, listed = self.call(api.list_answers, company_id="c1")
+        self.assertEqual((status, [row["value"] for row in listed["items"] if row["id"] == self.fast]), (200, ["YES"]))
+
     def test_a_run_keeps_the_scores_of_each_service_and_its_lead_service(self):
         stub = "FROM ai_model WHERE provider = 'STUB' LIMIT 1"
         self.put(f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'RESEARCH', id, 'QUEUED' {stub}")

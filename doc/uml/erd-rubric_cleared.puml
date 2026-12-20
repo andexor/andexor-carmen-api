@@ -21,20 +21,19 @@ entity property {
 }
 
 entity rubric_cleared {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
-  --
+  * company_id : TEXT <<FK>>
+    property_id : TEXT <<FK>>
+  * criterion_id : TEXT <<FK>>
     cleared_by : TEXT <<FK>>
   * cleared_at : TEXT
-    property_id : TEXT <<FK>>
 }
 
 entity rubric_criterion {
   * id : TEXT <<PK>>
 }
 
-rubric_cleared }o--o| property : property_id
 rubric_cleared }o--o| app_user : cleared_by
 rubric_cleared }o--|| rubric_criterion : criterion_id
+rubric_cleared }o--o| property : property_id
 rubric_cleared }o--|| company : company_id
 @enduml
