@@ -132,6 +132,7 @@ class AiRun(Row):
     held_at: str | None = Field(description="A time in UTC, ISO 8601")
     run_trigger: str | None = Field(description="A code of the SRT domain RUN_TRIGGER")
     property_id: str | None
+    sites_checked_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
 class AiRunAnswer(Row):
@@ -441,6 +442,20 @@ class Notification(Row):
     start_at: str | None = Field(description="A time in UTC, ISO 8601")
 
 
+class OwnershipConflict(Row):
+    """One row of the table ownership_conflict."""
+
+    id: str
+    company_id: str
+    property_id: str
+    website: str
+    ai_run_id: str | None
+    found_at: str = Field(description="A time in UTC, ISO 8601")
+    resolved_by: str | None
+    resolved_at: str | None = Field(description="A time in UTC, ISO 8601")
+    note: str | None
+
+
 class Property(Row):
     """One row of the table property."""
 
@@ -468,6 +483,21 @@ class Property(Row):
     created_by: str | None
     created_at: str = Field(description="A time in UTC, ISO 8601")
     updated_at: str = Field(description="A time in UTC, ISO 8601")
+    ownership: str = Field(description="A code of the SRT domain PROPERTY_OWNERSHIP")
+    ownership_held_at: str | None = Field(description="A time in UTC, ISO 8601")
+    ownership_change_source: str | None
+    ownership_changed_by: str | None
+    ownership_change_reason: str | None
+
+
+class PropertyNotRelated(Row):
+    """One row of the table property_not_related."""
+
+    company_id: str
+    host: str
+    decided_by: str | None
+    decided_at: str = Field(description="A time in UTC, ISO 8601")
+    note: str | None
 
 
 class PropertyOffering(Row):
@@ -477,6 +507,22 @@ class PropertyOffering(Row):
     offering_id: str
     need_score: int
     confidence: int
+
+
+class PropertyOwnershipHistory(Row):
+    """One row of the table property_ownership_history."""
+
+    id: str
+    property_id: str
+    company_id: str
+    from_company_id: str | None
+    from_ownership: str | None
+    to_ownership: str
+    held: int = Field(description="0 or 1")
+    source: str
+    changed_by: str | None
+    reason: str | None
+    changed_at: str = Field(description="A time in UTC, ISO 8601")
 
 
 class PropertyRemoved(Row):

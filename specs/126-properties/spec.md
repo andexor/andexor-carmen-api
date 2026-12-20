@@ -8,7 +8,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-19
 
-**Status**: Part 1 (PR 349), Part 2a (PR 350), Part 2b (PR 351), and Part 2c (PR 352) merged: runs, facts, answers, and scores per property, and the combined scores of a company. Migration 0082 keys answers and cleared rows by property.
+**Status**: Part 1 (PR 349), Part 2a (PR 350), Part 2b (PR 351), and Part 2c (PR 352) merged: runs, facts, answers, and scores per property, and the combined scores of a company. Migration 0082 keys answers and cleared rows by property. Found sites and ownership: Part 1 is migration 0083.
 
 **Input**: Ed, 2026-12-19, in the design doc "Carmen run rules: properties, screening, and run triggers", with every question answered. It ships with `specs/125-run-rules/spec.md`, in the same four parts. It changes `specs/111-stage-history/spec.md` (a stage is a property's), `specs/110-service-scores/spec.md` (scores are a property's, the company's are combined), `specs/102-company-logo/spec.md` and `specs/026-uptime-checker/spec.md` (a property's site), and `specs/112-first-scores/spec.md` (a property is started).
 
@@ -94,6 +94,37 @@ Author: Ed Jenkins
 - The uptime fact (`uptime_percent`) is stored on the primary property, the one whose site is checked, until Part 2d checks each property.
 - Migration `0082` (a migration-only pull request after #352) makes `rubric_answer`, `rubric_cleared`, and `fact_cleared` again without their primary keys by company: the unique indexes by property hold one row for a property and a question or a key, so two properties of one company answer the same question, and clear the same fact, each for itself.
 - A site that research finds (FR-007, second sentence; decision 9) is its own pull request after this one.
+
+## Decisions on found sites and ownership (Ed, 2026-12-20)
+
+Decided one question at a time in the thread "Make every run follow one set of rules". Decisions 19 to 26 replace decision 9, and decision 25 amends decision 8.
+
+14. Research reports each site the company runs as a fact of its own, with the key `company_site`, and no limit on how many. The value is the site's address, the fact's notes say what the site is for, and its `source_url` says where it was found.
+15. The sites that a research run found are checked right after the research succeeds, on the `RUNS` queue (a message holds `found_sites`, the run's id), and `ai_run.sites_checked_at` marks the run as done. The scheduler only finishes a delivery that was cut off.
+16. Data that arrives later shows as pending in the UI, with a Rush button for each company: issue #354, specified after this work.
+17. The kinds of a property are `OWN_DOMAIN` (acme.com), `OWN_SUBDOMAIN` (shop.acme.com), `PLATFORM_SITE` (acme.myshopify.com), and `PLATFORM_PAGE` (facebook.com/acme). The screening purposes that tell them apart are `PLATFORM_PAGE_HOST` and `PLATFORM_SITE_HOST`. The names change everywhere: database, code, scripts, and documents.
+18. A person never sees that platforms come from two sources. The database and the services keep the private section of the Public Suffix List and the `PLATFORM_SITE_HOST` rules apart; the UI and the reports show one list of platforms. No rule or description names the list or a gap in it.
+19. Every property is `CONFIRMED` or `UNCONFIRMED` (SRT `PROPERTY_OWNERSHIP`). A site that a person enters, an import brings, or a lead gives starts `CONFIRMED`, with the reason "Entered by <person>", "Imported from <file>", or "Given with the lead", whatever its kind. A site that research finds starts `UNCONFIRMED`, except a name under the domain of a confirmed property of the same company. A platform page that research finds starts `UNCONFIRMED` and is never confirmed automatically.
+20. Carmen confirms a found property on evidence it checks itself: (1) the site is a name under the domain of a confirmed property of the same company; (2) the site's home page links to a confirmed property of the same company and shows the company's name; (3) a contact of the company has an email address at the site's domain and the home page shows the company's name. Weaker evidence leaves it `UNCONFIRMED`.
+21. Research of an `UNCONFIRMED` property also reports who runs the site, as the facts `site_owner_name`, `site_owner_email`, `site_owner_phone`, and `site_owner_address`, each with its source. They are shown in the review, and they can be evidence for decision 20.
+22. An `UNCONFIRMED` property is researched and scored automatically (`FIRST_SCORE`), so a person reads Carmen's summary instead of visiting the site. Its scores do not count in the company's combined score until it is confirmed, and confirming it rescores the company.
+23. Every change of ownership, by a person or by Carmen, takes an optional short reason. `property_ownership_history` keeps every decision, also a hold and a move between companies (confirmed for A, unconfirmed, confirmed for B). Triggers write it, as they write the stage history, and a row is never changed.
+24. "Ownership to review" is a list, a report, and a screen of the `UNCONFIRMED` properties and of the conflicts, newest first, with their count. A person can confirm a property, assign it to another company, delete it as a duplicate, or hold it with a note. A site that research found and that another company's property holds is a conflict that names both companies. Research and scoring do not wait for a confirmation.
+25. Decision 8 is amended: a person may move a property to another company from the review. It takes all of its data with it, the move is in the ownership history and in the timelines of both companies, it is refused while the property has a deal or an agreement, and both companies are rescored. Automation never moves a property, and companies are still never merged.
+26. `property_not_related` (company, host, who decided, when, a note) replaces `property_removed`: a host that a person decided is not related to a company, which automation never adds to it again. It is hidden by default; a link "Not related: N" lists them, and the action Reconsider deletes the row with a timeline entry.
+27. It ships in parts: Part 1, migration only, which Ed reviews and merges; Part 2e, the renames with their own migration, not related with Reconsider, ownership changes with a reason, moving a property, and the review list; Part 2f, found sites, the evidence checks, and the research prompt, after which Ed runs `./test-ai.sh`; Part 3 later, with the removals; the UI's screens after. Ed merges Part 1 and any pull request that touches `db/`; Claude merges the others when their checks pass.
+
+## How Part 1 reads what was not asked (2026-12-20)
+
+- Migration `0083` only adds, so the code on main keeps working. It adds the new codes of `PROPERTY_KIND` and `SCREEN_PURPOSE`; the rows move to them in the migration of Part 2e, with the code that reads them, because the code on main reads the old codes. Part 3 removes the old codes.
+- The check of `property` that a page has no domain names the kind `SHARED_PAGE`, and SQLite changes a check only by making the table again. So the migration of Part 2e makes `property` again, and how it keeps the rows of the thirteen tables that refer to a property is Ed's decision in the thread.
+- `property.ownership` is `UNCONFIRMED` when a write names none, so nothing is confirmed by accident; every property that exists is made `CONFIRMED`, with a first row of history whose reason is "Entered before ownership was tracked". Until Part 2e, a property that the code on main makes is `UNCONFIRMED`.
+- A hold is `property.ownership_held_at`, and its note is the reason of its row of history (`held` 1). Confirming or moving a property empties the hold.
+- The history names the property's company after each change (`company_id`) and, for a move, the one before (`from_company_id`). Neither is a foreign key, so the row of a move stays when the company it names is deleted later.
+- A conflict (decision 24) is a row of `ownership_conflict`: the company research ran for, the property that another company holds, the site as found, the run, and, once a person decided, who, when, and a note. One row for a company and a property.
+- The timeline entry of an ownership change has the kind `OWNERSHIP_CHANGE`.
+- The fact keys of decisions 14 and 21 are active from Part 1, so research on main may report them before Part 2f checks them; they are stored as other facts are.
+- `property_not_related` takes the rows of `property_removed`; the migration of Part 2e copies again the rows written until then.
 
 ## How this breaks
 

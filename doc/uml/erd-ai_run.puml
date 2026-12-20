@@ -50,6 +50,7 @@ entity ai_run {
     held_at : TEXT
     run_trigger : TEXT <<SRT RUN_TRIGGER>>
     property_id : TEXT <<FK>>
+    sites_checked_at : TEXT
 }
 
 entity ai_run_answer {
@@ -87,6 +88,12 @@ entity enrichment_fact {
     ai_run_id : TEXT <<FK>>
 }
 
+entity ownership_conflict {
+  * id : TEXT <<PK>>
+  --
+    ai_run_id : TEXT <<FK>>
+}
+
 entity property {
   * id : TEXT <<PK>>
 }
@@ -119,6 +126,7 @@ ai_run_fact }o--|| ai_run : ai_run_id
 ai_run_service }o--|| ai_run : ai_run_id
 ai_run_unknown }o--|| ai_run : ai_run_id
 enrichment_fact }o--o| ai_run : ai_run_id
+ownership_conflict }o--o| ai_run : ai_run_id
 qna }o--|| ai_run : company_id
 qna }o--o| ai_run : previous_run_id
 qna }o--|| ai_run : company_id
