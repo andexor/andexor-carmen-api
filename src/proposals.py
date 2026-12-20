@@ -19,9 +19,9 @@ import contract
 import notify
 import screening
 import screens
-from core import LATEST_FACTS, OWN_FACTS, StepFailed, app, claim_job, db, error, failed, finish_job, insert, job_request, log_error, logger, move_score_mark
+from core import LATEST_FACTS, OWN_FACTS, ForProperty, StepFailed, app, property_of, claim_job, db, error, failed, finish_job, insert, job_request, log_error, logger, move_score_mark
 from outbox import notification
-from records import whole_setting
+from records import BadBody, whole_setting
 from roles import MANAGE, READ, action
 from runs import (
     RUN_SELECT,
@@ -49,25 +49,26 @@ from scoring import Row, linked, score
 PROPOSAL_MIN_NEED = "COALESCE((SELECT CAST(value AS INTEGER) FROM setting WHERE key = 'score.skip.max_need'), 30)"
 
 
-# Offered services the company does not already have, the best match first. ?2 is an agreement whose
-# services are left out too: the one that was just completed, in the email. A service that is a Skip by
-# its own numbers is not proposed, however high its Need (Ed, 2026-12-08, specs/110-service-scores/spec.md).
+# Offered services that one property ?1 does not already have, the best match first, by the property's own scores: a
+# deal is for one property (specs/126-properties/spec.md). ?2 is an agreement whose services are left out too: the one
+# that was just completed, in the email. A service that is a Skip by its own numbers is not proposed, however high its
+# Need (Ed, 2026-12-08, specs/110-service-scores/spec.md).
 PROPOSED_SERVICES = (
-    "SELECT s.id AS service_id, s.name, s.category, cs.need_score, cs.confidence FROM company_service cs"
-    " JOIN service s ON s.id = cs.service_id WHERE cs.company_id = ?1 AND s.offered = 1 AND s.active = 1"
+    "SELECT s.id AS service_id, s.name, s.category, cs.need_score, cs.confidence FROM property_service cs"
+    " JOIN service s ON s.id = cs.service_id WHERE cs.property_id = ?1 AND s.offered = 1 AND s.active = 1"
     f" AND cs.need_score >= {PROPOSAL_MIN_NEED} AND cs.recommendation IS NOT 'SKIP'"
     " AND NOT EXISTS (SELECT 1 FROM agreement_service x JOIN agreement a ON a.id = x.agreement_id"
-    " WHERE x.service_id = s.id AND a.company_id = ?1 AND (a.status = 'ACTIVE' OR a.id = ?2))"
+    " WHERE x.service_id = s.id AND a.property_id = ?1 AND (a.status = 'ACTIVE' OR a.id = ?2))"
     " ORDER BY cs.need_score DESC, cs.confidence DESC, s.sort_order, s.id"
 )
 
 
-# The scoring behind a service: the company's answers to its Need questions, with the model's reason.
+# The scoring behind a service: the property's answers to its Need questions, with the model's reason.
 PROPOSAL_ANSWERS = (
     "SELECT l.service_id, c.id AS criterion_id, c.prompt, c.enrichment_key, ra.value, ra.points, ra.source, x.rationale"
     " FROM rubric_answer ra JOIN rubric_criterion c ON c.id = ra.criterion_id JOIN rubric_criterion_service l ON l.criterion_id = c.id"
     " LEFT JOIN ai_run_answer x ON x.ai_run_id = ra.ai_run_id AND x.criterion_id = ra.criterion_id"
-    " WHERE ra.company_id = ? AND c.section = 'NEED' AND c.active = 1 AND c.scored = 1 ORDER BY c.sort_order, c.id"
+    " WHERE ra.property_id = ? AND c.section = 'NEED' AND c.active = 1 AND c.scored = 1 ORDER BY c.sort_order, c.id"
 )
 
 
@@ -75,21 +76,23 @@ def proposal_log(agreement_id: str, step: str, detail: str) -> None:
     logger.info(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": step, "detail": detail[:300]}))
 
 
-async def proposals_of(database: Any, company_id: str, agreement_id: str | None = None) -> Row | None:
-    """The services worth proposing to a company, the best match between a need and a service first,
-    each with the answers and the facts behind its score. None when there is no such company."""
-    company, services, answers, facts = await database.batch(
+async def proposals_of(database: Any, company_id: str, property_id: str | None, agreement_id: str | None = None) -> Row | None:
+    """The services worth proposing for one property of a company, the best match between a need and a service first,
+    each with the answers and the facts behind its score. None when there is no such company. A company with no
+    property has none to propose."""
+    company, scored, services, answers, facts = await database.batch(
         [
-            database.prepare("SELECT scored_at FROM company WHERE id = ?").bind(company_id),
-            database.prepare(PROPOSED_SERVICES).bind(company_id, agreement_id),
-            database.prepare(PROPOSAL_ANSWERS).bind(company_id),
-            database.prepare(LATEST_FACTS).bind(company_id),
+            database.prepare("SELECT id FROM company WHERE id = ?").bind(company_id),
+            database.prepare("SELECT scored_at FROM property WHERE id = ? AND company_id = ?").bind(property_id, company_id),
+            database.prepare(PROPOSED_SERVICES).bind(property_id, agreement_id),
+            database.prepare(PROPOSAL_ANSWERS).bind(property_id),
+            database.prepare(LATEST_FACTS).bind(property_id),
         ]
     )
     if not company["results"]:
         return None
     items = proposal_items(services["results"], answers["results"], facts["results"])
-    return {"scored_at": company["results"][0]["scored_at"], "items": items}
+    return {"property_id": property_id, "scored_at": scored["results"][0]["scored_at"] if scored["results"] else None, "items": items}
 
 
 def proposal_items(services: list[Row], answers: list[Row], facts: list[Row]) -> list[Row]:
@@ -110,7 +113,7 @@ def proposal_items(services: list[Row], answers: list[Row], facts: list[Row]) ->
     return items
 
 
-async def proposals_if_applied(database: Any, company_id: str, agreement_id: str, run: Row) -> list[Row]:
+async def proposals_if_applied(database: Any, agreement_id: str, run: Row) -> list[Row]:
     """The list of services as it would be if the run were applied, worked out in code. Nothing is written: this is
     an A/B test (specs/073-no-approval/spec.md). The same planning as an apply decides what a person's choices keep."""
     criteria, services, thresholds, rows = await read_to_apply(database, run)
@@ -120,12 +123,12 @@ async def proposals_if_applied(database: Any, company_id: str, agreement_id: str
         [
             database.prepare(
                 "SELECT x.service_id FROM agreement_service x JOIN agreement a ON a.id = x.agreement_id"
-                " WHERE a.company_id = ?1 AND (a.status = 'ACTIVE' OR a.id = ?2)"
-            ).bind(company_id, agreement_id),
+                " WHERE a.property_id = ?1 AND (a.status = 'ACTIVE' OR a.id = ?2)"
+            ).bind(run["property_id"], agreement_id),
             database.prepare(f"SELECT {PROPOSAL_MIN_NEED} AS floor"),
-            database.prepare(PROPOSAL_ANSWERS).bind(company_id),
+            database.prepare(PROPOSAL_ANSWERS).bind(run["property_id"]),
             database.prepare("SELECT criterion_id, rationale FROM ai_run_answer WHERE ai_run_id = ?").bind(run["id"]),
-            database.prepare(LATEST_FACTS).bind(company_id),
+            database.prepare(LATEST_FACTS).bind(run["property_id"]),
         ]
     )
     taken = {row["service_id"] for row in held["results"]}
@@ -155,8 +158,8 @@ async def proposals_if_applied(database: Any, company_id: str, agreement_id: str
     if run["input_run_id"]:
         # The real send accepts the research facts first, so the test shows them, except where a person decided.
         offered = await database.prepare("SELECT id, key, value FROM ai_run_fact WHERE ai_run_id = ? AND decision = 'PROPOSED'").bind(run["input_run_id"]).all()
-        mine = await database.prepare(OWN_FACTS).bind(company_id).all()
-        gone = await database.prepare("SELECT key FROM fact_cleared WHERE company_id = ?").bind(company_id).all()
+        mine = await database.prepare(OWN_FACTS).bind(run["property_id"]).all()
+        gone = await database.prepare("SELECT key FROM fact_cleared WHERE property_id = ?").bind(run["property_id"]).all()
         decided = {row["key"] for row in [*mine["results"], *gone["results"]]}
         accepted = set(undisputed(offered["results"]))
         known.update({row["key"]: row["value"] for row in offered["results"] if row["id"] in accepted and row["key"] not in decided})
@@ -165,9 +168,13 @@ async def proposals_if_applied(database: Any, company_id: str, agreement_id: str
 
 @app.get("/api/v1/companies/{company_id}/proposals", response_model=contract.Proposals)
 @action(READ)
-async def list_proposals(request: Request, company_id: str) -> JSONResponse:
+async def list_proposals(request: Request, company_id: str, property_id: ForProperty = None) -> JSONResponse:
+    """The services worth proposing for one property of the company, by its own scores (specs/126-properties/spec.md)."""
     try:
-        found = await proposals_of(db(request), company_id)
+        _, own = await property_of(db(request), company_id, property_id)
+        found = await proposals_of(db(request), company_id, own)
+    except BadBody as e:
+        return failed(request, "read_proposals", e)
     except Exception as e:
         return failed(request, "list_proposals", e)
     return error(request, 404) if found is None else JSONResponse(found)
@@ -331,21 +338,18 @@ class Screened(Exception):
 
 
 BUDGET_FAILURE = "Not run: daily budget reached"
-# The company's primary property, whose run this is, and the policy of automatic runs.
-RUN_PROPERTY = (
-    "SELECT p.id, p.domain, p.stage, (SELECT value FROM setting WHERE key = ?2) AS switch"
-    " FROM company c LEFT JOIN property p ON p.company_id = c.id AND p.is_primary = 1 WHERE c.id = ?1"
-)
+# The property whose run this is, and the policy of automatic runs. Binds: the property, the switch's key.
+RUN_PROPERTY = "SELECT p.id, p.domain, p.stage, (SELECT value FROM setting WHERE key = ?2) AS switch FROM property p WHERE p.id = ?1"
 
 
 async def proposal_run(
-    env: Any, company_id: str, kind: str, model: Row, input_run_id: str | None, most_seconds: int, start: str | None, also: float = 0.0
+    env: Any, company_id: str, property_id: str, kind: str, model: Row, input_run_id: str | None, most_seconds: int, start: str | None, also: float = 0.0
 ) -> Row:
     """Carry out one run inside the job, and return it as it was stored. also is what the run commits after it: the
     scoring of research. Raises BudgetWait, and makes no run, when auto_run.switch is OFF or today's AI budget or cap has no
     room for both, and Screened when a RESEARCH rule blocks the property. The stub is exempt from all of them."""
     database = env.DB
-    found = await database.prepare(RUN_PROPERTY).bind(company_id, budget.SWITCH).first()
+    found = await database.prepare(RUN_PROPERTY).bind(property_id, budget.SWITCH).first()
     property_: Row = dict(found) if found else {}
     if model["provider"] != "STUB":
         rule = screening.blocking("RESEARCH", {"DOMAIN": property_.get("domain"), "PROPERTY_STAGE": property_.get("stage")}, await screens.rules(database, "RESEARCH"))
@@ -390,6 +394,7 @@ async def first_success(
     env: Any,
     agreement_id: str,
     company_id: str,
+    property_id: str,
     kind: str,
     models: list[Row],
     runs: list[Row],
@@ -406,7 +411,7 @@ async def first_success(
         if left < SHORTEST_TRY:
             proposal_log(agreement_id, "out_of_time", f"{kind}: {left} seconds left, so {model['label']} and any after it were not tried")
             return None
-        run = await proposal_run(env, company_id, kind, model, input_run_id, left, start, also)
+        run = await proposal_run(env, company_id, property_id, kind, model, input_run_id, left, start, also)
         runs.append(run)
         proposal_log(agreement_id, "run", f"{kind} with {run['model_label']}: {run['status']} {run['error'] or ''}")
         if run["status"] == "SUCCEEDED":
@@ -415,9 +420,9 @@ async def first_success(
 
 
 async def recent_run(
-    database: Any, company_id: str, kind: str, models: list[Row], minutes: int, input_run_id: str | None = None, own: str | None = None
+    database: Any, property_id: str, kind: str, models: list[Row], minutes: int, input_run_id: str | None = None, own: str | None = None
 ) -> Row | None:
-    """The newest run that a proposals job made for the company, with one of the models, and finished in
+    """The newest run that a proposals job made for the property, with one of the models, and finished in
     the last minutes, or None. Never a run that was asked for: that one may be a comparison
     (specs/075-proposals-own-runs/spec.md). An empty requested_by does not tell them apart. A
     scoring run must have read the given research run. Such a run is used again and marked reused,
@@ -426,19 +431,19 @@ async def recent_run(
         return None
     # The ids are one JSON value: a statement takes at most 100 bound values, and the catalog has no limit.
     sql = (
-        f"{RUN_SELECT} WHERE r.company_id = ? AND r.run_trigger = 'AGREEMENT_COMPLETED' AND r.kind = ? AND r.status = 'SUCCEEDED' AND r.ai_model_id IN (SELECT value FROM json_each(?))"
+        f"{RUN_SELECT} WHERE r.property_id = ? AND r.run_trigger = 'AGREEMENT_COMPLETED' AND r.kind = ? AND r.status = 'SUCCEEDED' AND r.ai_model_id IN (SELECT value FROM json_each(?))"
         " AND r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) AND (? IS NULL OR r.input_run_id = ?) AND (? IS NULL OR r.proposals_start = ?)"
         " ORDER BY r.finished_at DESC, r.id LIMIT 1"
     )
     ids = json.dumps([model["id"] for model in models])
-    row = await database.prepare(sql).bind(company_id, kind, ids, f"-{minutes} minutes", input_run_id, input_run_id, own, own).first()
+    row = await database.prepare(sql).bind(property_id, kind, ids, f"-{minutes} minutes", input_run_id, input_run_id, own, own).first()
     return {**row, "reused": True} if row else None
 
 
 async def fresh_scores(
-    env: Any, agreement_id: str, company_id: str, settings: dict[str, str], stub: bool, fresh: bool = False, start: str | None = None
+    env: Any, agreement_id: str, company_id: str, property_id: str | None, settings: dict[str, str], stub: bool, fresh: bool = False, start: str | None = None
 ) -> tuple[str | None, list[Row], bool]:
-    """Research the company, score it, accept the research facts, and apply the scores. Returns why it failed, in words
+    """Research one property of the company, score it, accept the research facts, and apply the scores. Returns why it failed, in words
     that are safe to show, or None; every run that was made or used again; and whether another applied result is kept, so
     that the stored scores are not these runs' alone. When a run fails, the next model
     that can do the part is tried, and the failure stays on its own run.
@@ -451,6 +456,8 @@ async def fresh_scores(
     """
     database = env.DB
     runs: list[Row] = []
+    if not property_id:
+        return "The company has no property, so there is nothing to research", runs, False
     ends = time.monotonic() + JOB_SECONDS
     if not stub:
         researchers = await scoring_order(database, settings.get("ai.default_research_model", ""), "can_research")
@@ -461,24 +468,24 @@ async def fresh_scores(
     # A fresh job uses no earlier run, only what an earlier delivery of its own start made.
     own = start if fresh else None
     minutes = (10**5 if own else 0) if fresh else whole_setting(settings.get("proposal.reuse_minutes"), PROPOSAL_REUSE)
-    research = await recent_run(database, company_id, "RESEARCH", researchers, minutes, own=own)
-    scoring = await recent_run(database, company_id, "SCORING", scorers, minutes, research["id"], own) if research else None
+    research = await recent_run(database, property_id, "RESEARCH", researchers, minutes, own=own)
+    scoring = await recent_run(database, property_id, "SCORING", scorers, minutes, research["id"], own) if research else None
     for run in (research, scoring):
         if run:
             runs.append(run)
             proposal_log(agreement_id, "reused", f"{run['kind']} with {run['model_label']}, finished {run['finished_at']}")
     # Research commits its scoring too, which then always finishes (specs/123-daily-ai-budget/spec.md).
     scoring_cost = await budget.estimate_of(database, scorers[0]["id"], "SCORING") if scorers and not scoring else 0.0
-    research = research or await first_success(env, agreement_id, company_id, "RESEARCH", researchers, runs, ends - SCORING_SECONDS, start=start, also=scoring_cost)
+    research = research or await first_success(env, agreement_id, company_id, property_id, "RESEARCH", researchers, runs, ends - SCORING_SECONDS, start=start, also=scoring_cost)
     if not research:
         return "No model could do the research", runs, False
-    scoring = scoring or await first_success(env, agreement_id, company_id, "SCORING", scorers, runs, ends, research["id"], start)
+    scoring = scoring or await first_success(env, agreement_id, company_id, property_id, "SCORING", scorers, runs, ends, research["id"], start)
     if not scoring:
         return "No model could do the scoring", runs, False
     if scoring.get("reused") and scoring["applied_at"]:
         # Applied already. When another result was applied after it, the list is not this run's, and the email says so.
-        sql = "SELECT 1 AS found FROM ai_run WHERE company_id = ? AND id <> ? AND julianday(applied_at) > julianday(?) LIMIT 1"
-        since = await database.prepare(sql).bind(company_id, scoring["id"], scoring["applied_at"]).first()
+        sql = "SELECT 1 AS found FROM ai_run WHERE property_id = ? AND id <> ? AND julianday(applied_at) > julianday(?) LIMIT 1"
+        since = await database.prepare(sql).bind(property_id, scoring["id"], scoring["applied_at"]).first()
         return None, runs, bool(since)
     try:
         accept = await research_acceptance(database, research)
@@ -505,7 +512,7 @@ async def research_acceptance(database: Any, research: Row) -> Callable[[], list
     ids = [row["id"] for row in found["results"] if row["id"] in usable and row["decision"] == "PROPOSED" and not row["kept_reason"]]
     if not ids:
         return lambda: []
-    return lambda: [*accept_statements(database, research["company_id"], ids), fact_differences_entry(database, research)]
+    return lambda: [*accept_statements(database, research["property_id"], ids), fact_differences_entry(database, research)]
 
 
 async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test: bool, by: str | None, chosen_at: str) -> None:
@@ -525,7 +532,7 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
     note = ""
     planned: list[Row] | None = None
     if test:
-        planned = await proposals_if_applied(database, company_id, agreement_id, run)
+        planned = await proposals_if_applied(database, agreement_id, run)
         note = "This is a test, not a proposal to send. Nothing on the company was changed."
     else:
         request = job_request(env, "proposals")
@@ -543,7 +550,7 @@ async def chosen_job(env: Any, agreement: Row, recipient: str, run_id: str, test
             logger.error(json.dumps({"event": "carmen_error", "step": e.step, "error": type(e.cause).__name__, "description": str(e.cause), "agreement_id": agreement_id, "run_id": run_id}))
             note = "The chosen result could not be applied, so this list comes from the scores that are stored."
     if planned is None:
-        stored_list = await proposals_of(database, company_id, agreement_id)
+        stored_list = await proposals_of(database, company_id, run["property_id"], agreement_id)
         if stored_list is None:
             return proposal_log(agreement_id, "skipped", "the company is gone")
         planned = cast(list[Row], stored_list["items"])
@@ -583,8 +590,10 @@ async def process_proposals(
     try:
         database = env.DB
         sql = (
-            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, a.pipeline_test, c.name AS company_name FROM agreement a"
-            " JOIN company c ON c.id = a.company_id WHERE a.id = ?"
+            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, a.pipeline_test, c.name AS company_name,"
+            # The agreement's property is researched; one from before agreements named theirs is the primary property.
+            " COALESCE(a.property_id, (SELECT id FROM property WHERE company_id = a.company_id AND is_primary = 1)) AS property_id"
+            " FROM agreement a JOIN company c ON c.id = a.company_id WHERE a.id = ?"
         )
         agreement = await database.prepare(sql).bind(agreement_id).first()
         if not agreement:
@@ -618,7 +627,7 @@ async def process_proposals(
         # The mark that queues this job is cleared above, so a failure here must not end it: the email goes out from the
         # stored scores. Keeping the mark instead would pay for research again every hour.
         try:
-            problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], settings, pipeline, fresh, started)
+            problem, runs, kept_newer = await fresh_scores(env, agreement_id, agreement["company_id"], agreement["property_id"], settings, pipeline, fresh, started)
         except BudgetWait as e:
             # The job waits for a day with room: the scheduler queues it again (queue_due_proposals), and no email is sent now.
             await database.prepare(f"UPDATE agreement SET proposals_due_at = {NOW_MS} WHERE id = ?").bind(agreement_id).run()
@@ -626,7 +635,7 @@ async def process_proposals(
         except Exception as e:
             proposal_log(agreement_id, "fresh_scores", f"company {agreement['company_id']}: {type(e).__name__}: {e}"[:300])
             problem, runs, kept_newer = "The research and scoring could not be finished", list[Row](), False
-        proposals = await proposals_of(database, agreement["company_id"], agreement_id)
+        proposals = await proposals_of(database, agreement["company_id"], agreement["property_id"], agreement_id)
         if proposals is None:
             return proposal_log(agreement_id, "skipped", "the company is gone")
         note = ""

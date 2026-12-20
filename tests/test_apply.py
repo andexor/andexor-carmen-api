@@ -52,6 +52,8 @@ class Applying(unittest.TestCase):
         self.database = Database()
         self.put("INSERT INTO app_user (id, email, display_name, role) VALUES ('u1', 'ann@test.example', 'Ann', 'ADMIN')")
         self.put("INSERT INTO company (id, name, stage) VALUES ('c1', 'Acme', 'LEAD')")
+        # A run is the run of one property (specs/126-properties/spec.md).
+        self.put("INSERT INTO property (id, company_id, website, domain, kind, is_primary) VALUES ('p1', 'c1', 'https://acme.com', 'acme.com', 'DOMAIN', 1)")
         core.logger.disabled = True
         self.addCleanup(lambda: setattr(core.logger, "disabled", False))
         self.queue = Queue()
@@ -185,10 +187,10 @@ class Applying(unittest.TestCase):
         self.assertEqual(self.get("SELECT COUNT(*) FROM rubric_cleared"), [0])
 
     def test_deleting_the_current_fact_is_remembered_and_can_be_handed_back(self):
-        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES ('old', 'c1', 'cms', 'Old', 'AI', '2026-01-01T00:00:00Z'), ('new', 'c1', 'cms', 'New', 'AI', '2026-02-01T00:00:00Z')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source, observed_at) VALUES ('old', 'c1', 'p1', 'cms', 'Old', 'AI', '2026-01-01T00:00:00Z'), ('new', 'c1', 'p1', 'cms', 'New', 'AI', '2026-02-01T00:00:00Z')")
         self.assertEqual(self.call(api.delete_fact, fact_id="old")[0], 204)  # not the current one: nothing is remembered
         self.assertEqual(self.get("SELECT COUNT(*) FROM fact_cleared"), [0])
-        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES ('older', 'c1', 'cms', 'Older', 'AI', '2025-01-01T00:00:00Z')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source, observed_at) VALUES ('older', 'c1', 'p1', 'cms', 'Older', 'AI', '2025-01-01T00:00:00Z')")
         self.assertEqual(self.call(api.delete_fact, fact_id="new")[0], 204)
         self.assertEqual(self.get("SELECT key FROM fact_cleared"), ["cms"])
         self.assertNotIn("cms", self.current())  # the older research value does not come back
@@ -205,7 +207,7 @@ class Applying(unittest.TestCase):
         self.assertEqual(self.call(api.hand_back_fact, company_id="c1", body={"key": "uptime_percent"})[0], 400)
 
     def test_a_persons_fact_is_current_before_any_newer_one_but_not_over_the_checker(self):
-        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES ('a', 'c1', 'cms', 'Mine', 'MANUAL', '2026-01-01T00:00:00Z'), ('b', 'c1', 'cms', 'Theirs', 'API', '2026-09-01T00:00:00Z'), ('c', 'c1', 'uptime_percent', '50', 'MANUAL', '2026-01-01T00:00:00Z'), ('d', 'c1', 'uptime_percent', '99', 'UPTIME_CHECK', '2026-09-01T00:00:00Z')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source, observed_at) VALUES ('a', 'c1', 'p1', 'cms', 'Mine', 'MANUAL', '2026-01-01T00:00:00Z'), ('b', 'c1', 'p1', 'cms', 'Theirs', 'API', '2026-09-01T00:00:00Z'), ('c', 'c1', 'p1', 'uptime_percent', '50', 'MANUAL', '2026-01-01T00:00:00Z'), ('d', 'c1', 'p1', 'uptime_percent', '99', 'UPTIME_CHECK', '2026-09-01T00:00:00Z')")
         self.assertEqual(self.current(), {"cms": ("Mine", "MANUAL"), "uptime_percent": ("99", "UPTIME_CHECK")})
 
     def test_a_service_cannot_pass_its_fact_off_as_a_persons(self):
@@ -218,7 +220,7 @@ class Applying(unittest.TestCase):
             self.work(Fake({"https": "YES"}, {self.one: "YES"}))
         # It arrives between the apply's read and its write, with the mark that a person's write of facts moves.
         def entered() -> None:
-            self.database.link.execute("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('late', 'c1', 'https', 'NO', 'MANUAL')")
+            self.database.link.execute("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source) VALUES ('late', 'c1', 'p1', 'https', 'NO', 'MANUAL')")
             self.database.link.execute("UPDATE company SET score_token = 'moved' WHERE id = 'c1'")
 
         real = self.database.batch
@@ -239,7 +241,7 @@ class Applying(unittest.TestCase):
     def finished(self, run: str, created: str, applied: bool = False) -> None:
         model = self.get("SELECT id FROM ai_model WHERE provider = 'TYPESAFE' LIMIT 1")[0]
         self.put(
-            "INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, auto_apply, created_at, finished_at) VALUES (?, 'c1', 'SCORING', ?, 'SUCCEEDED', 1, ?, ?)",
+            "INSERT INTO ai_run (id, company_id, property_id, kind, ai_model_id, status, auto_apply, created_at, finished_at) VALUES (?, 'c1', 'p1', 'SCORING', ?, 'SUCCEEDED', 1, ?, ?)",
             run, model, created, created,
         )
         self.put("INSERT INTO ai_run_answer (ai_run_id, criterion_id, value, points) VALUES (?, ?, ?, 1)", run, self.one, "YES" if run == "newer" else "NO")
@@ -400,7 +402,7 @@ class Applying(unittest.TestCase):
         self.finished("old", "2026-10-01T10:00:00.000Z", applied=True)
         self.put("UPDATE ai_run SET applied_at = '2026-11-01T10:05:00.000Z' WHERE id = 'old'")  # while the research ran
         model = self.get("SELECT ai_model_id FROM ai_run WHERE id = 'old'")[0]
-        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, run_trigger, created_at) VALUES ('jr', 'c1', 'RESEARCH', ?, 'SUCCEEDED', 'AGREEMENT_COMPLETED', '2026-11-01T10:00:00.000Z')", model)
+        self.put("INSERT INTO ai_run (id, company_id, property_id, kind, ai_model_id, status, run_trigger, created_at) VALUES ('jr', 'c1', 'p1', 'RESEARCH', ?, 'SUCCEEDED', 'AGREEMENT_COMPLETED', '2026-11-01T10:00:00.000Z')", model)
         self.finished("newer", "2026-11-01T10:10:00.000Z")
         self.put("UPDATE ai_run SET run_trigger = 'AGREEMENT_COMPLETED', input_run_id = 'jr' WHERE id = 'newer'")
         self.assertEqual(asyncio.run(runs.skip_reason(self.database, "newer")), (False, "PERSON_APPLIED"))
@@ -423,7 +425,7 @@ class Applying(unittest.TestCase):
         self.assertNotIn(self.https, self.answers())
 
     def test_renaming_the_current_fact_keeps_automation_out_of_the_old_key(self):
-        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source, observed_at) VALUES ('old', 'c1', 'cms', 'Old', 'AI', '2025-01-01T00:00:00Z'), ('new', 'c1', 'cms', 'New', 'AI', '2026-01-01T00:00:00Z')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source, observed_at) VALUES ('old', 'c1', 'p1', 'cms', 'Old', 'AI', '2025-01-01T00:00:00Z'), ('new', 'c1', 'p1', 'cms', 'New', 'AI', '2026-01-01T00:00:00Z')")
         status, row = self.call(api.update_fact, fact_id="new", body={"key": "platform"})
         self.assertEqual((status, row["key"]), (200, "platform"))
         self.assertEqual(self.current(), {"platform": ("New", "MANUAL")})
@@ -458,13 +460,13 @@ class Applying(unittest.TestCase):
     def test_a_job_that_reuses_its_runs_says_when_another_result_was_applied_since(self):
         self.put("UPDATE ai_model SET active = 1 WHERE provider = 'STUB'")
         settings = {"proposal.reuse_minutes": "60"}
-        _, first, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", settings, stub=True))
+        _, first, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", "p1", settings, stub=True))
         self.assertFalse(kept)
-        _, _, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", settings, stub=True))
+        _, _, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", "p1", settings, stub=True))
         self.assertFalse(kept)  # nothing else was applied
         self.finished("newer", runs.now_ms())
         self.assertEqual(self.call(runs.apply_run, run_id="newer")[0], 200)
-        _, again, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", settings, stub=True))
+        _, again, kept = asyncio.run(proposals.fresh_scores(self.env, "g1", "c1", "p1", settings, stub=True))
         self.assertEqual(({run["id"] for run in again}, kept), ({run["id"] for run in first}, True))
 
     # ---- Comparing models, and imports ----

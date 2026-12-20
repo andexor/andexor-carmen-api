@@ -343,6 +343,26 @@ expect 200 '"value":"YES"' "${BASE}/companies/${ID}/answers"
 expect 200 '"recommendation":"' "${BASE}/companies/${ID}"
 expect 200 '"kind":"SCORE_CHANGE"' "${BASE}/companies/${ID}/activities?kind=SCORE_CHANGE"
 expect 200 '"lead":true' "${BASE}/companies/${ID}/services"
+# Answers, facts, and scores are a property's (specs/126-properties/spec.md). On the company with two properties, the
+# subdomain answers and the primary property does not, so the company's combined score of the service is the
+# subdomain's. (Two properties of one company answer the same question only after the primary key of rubric_answer
+# is the property's, in a migration-only pull request after this one.)
+expect 200 '"lead_service":{"id":"' -X PUT "${JSON[@]}" -d "{\"property_id\":\"${PROPERTY}\",\"answers\":[{\"criterion_id\":\"${SERVICE_QUESTION}\",\"value\":\"NO\"}]}" "${BASE}/companies/${OWNER}/answers"
+expect 200 "\"property_id\":\"${PROPERTY}\"" "${BASE}/companies/${OWNER}/answers?property_id=${PROPERTY}"
+jq -e --arg q "${SERVICE_QUESTION}" '[.items[] | select(.id == $q) | .value] == ["NO"]' "${BODY}" > /dev/null \
+    || { echo "FAILED: the answers of property ${PROPERTY} are not its own" >&2; exit 1; }
+expect 200 '"lead":true' "${BASE}/companies/${OWNER}/services"
+jq -e --arg p "${PROPERTY}" '[.items[] | select(.scored) | .property_id] | length > 0 and all(. == $p)' "${BODY}" > /dev/null \
+    || { echo "FAILED: the combined scores of company ${OWNER} are not from property ${PROPERTY}, the only one with a score" >&2; exit 1; }
+expect 200 '"scored":true' "${BASE}/companies/${OWNER}/services?property_id=${PROPERTY}"
+expect 400 '"error":"BAD_REQUEST"' "${BASE}/companies/${OWNER}/answers?property_id=no-such-property"
+expect 201 "\"property_id\":\"${PROPERTY}\"" -X POST "${JSON[@]}" -d "{\"property_id\":\"${PROPERTY}\",\"key\":\"smoke_${RUN}\",\"value\":\"subdomain\"}" "${BASE}/companies/${OWNER}/facts"
+expect 200 "\"key\":\"smoke_${RUN}\"" "${BASE}/companies/${OWNER}/facts?property_id=${PROPERTY}&latest=true"
+expect 200 '"total":' "${BASE}/companies/${OWNER}/facts?latest=true"
+jq -e --arg k "smoke_${RUN}" '[.items[] | select(.key == $k)] == []' "${BODY}" > /dev/null \
+    || { echo "FAILED: a fact of property ${PROPERTY} is among the facts of the primary property of company ${OWNER}" >&2; exit 1; }
+echo "ok: answers, facts, and scores are each property's, and the company's combined score is from the property that has one"
+expect 200 '"lead":true' "${BASE}/companies/${ID}/services"  # read again for the checks below
 jq -e --arg lead "${LEAD}" '.total == (.items | length) and ([.items[] | select(.lead) | .service_id] == [$lead])' "${BODY}" > /dev/null \
     || { echo "FAILED: the services of a company have a wrong total, or not the one lead ${LEAD}" >&2; exit 1; }
 # Each service lists its offerings that have a Need, and counts the others (specs/114-offerings/spec.md). The question
@@ -839,7 +859,9 @@ expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":
 # first. A step therefore checks what is stored, never what its own run counted (a count of 0 is the one
 # exception, because another run cannot add to it). A unit test holds it (specs/076-smoke-scheduler-race/spec.md).
 STAG="sched${RANDOM}${RANDOM}"
-expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Scheduler ${STAG}\"}" "${BASE}/companies"
+# The company has a website, so its agreements are of its property and the proposals job has a property to research
+# (specs/126-properties/spec.md).
+expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Scheduler ${STAG}\",\"website\":\"https://sched-${STAG}.example\"}" "${BASE}/companies"
 SCO=$(jq -r '.id' "${BODY}")
 expect 201 '"status":"ACTIVE"' "${JSON[@]}" \
     -d "{\"company_id\":\"${SCO}\",\"type\":\"MSA\",\"title\":\"Renewing ${STAG}\",\"pipeline_test\":true,\"status\":\"ACTIVE\",\"end_date\":\"$(date -u -d '+10 days' +%F)\",\"renewal_notice_days\":30,\"renewal_policy\":\"APPROVAL\",\"end_basis\":\"SIGNED_CONTRACT\",\"term_months\":6}" "${BASE}/agreements"
@@ -875,7 +897,9 @@ if [[ "$(jq -c '[.percent == 0, .up, .measuring, .items[0].up, (.items[0].detail
 fi
 expect 200 '"source":"UPTIME_CHECK"' "${BASE}/companies/${UPCO}/facts?key=uptime_percent"
 # A company with no website cannot be measured, and an unknown company is not found.
-expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${SCO}/uptime"
+expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"No site ${STAG}\"}" "${BASE}/companies"
+NOSITE=$(jq -r '.id' "${BODY}")
+expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${NOSITE}/uptime"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-00000000dead/uptime"
 # The logo (specs/102-company-logo/spec.md). A scheduler run looked for the icon of the new lead's site,
 # this one or the hourly one. A name under .example has none, so the result is recorded with no logo.
@@ -885,7 +909,7 @@ expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/${UPCO}/logo"
 # A person asks again, in every run, so that the call's answer is compared with the contract in every run
 # (the test company below is asked only until it has its logo). A name under .example still has no icon.
 expect 200 '"logo_at":null' -X POST "${BASE}/companies/${UPCO}/logo"
-expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${SCO}/logo"
+expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${NOSITE}/logo"
 # A logo that is served needs a real site with an icon. One company holds it and is used again by every
 # run, as in test-ai.sh, so the site is asked only until its icon is stored: by the run that finds none.
 expect 200 '"items"' "${BASE}/companies?q=mozilla.org"

@@ -75,13 +75,17 @@ def uptime_setting(settings: dict[str, str], key: str) -> int:
 
 # The fact uptime_percent, computed from the checks that are stored when it is written, in the form
 # "100" or "92.9". Stored only when the check of this batch was stored and the value differs from the
-# company's latest fact. Binds: the fact's id, the check's id, and the company's id twice.
+# latest fact of the company's primary property. Binds: the fact's id, the check's id, and the company's id twice.
+# The fact is the primary property's, whose site was checked (specs/126-properties/spec.md); Part 2d makes the checks
+# each property's.
 UPTIME_FACT = (
-    "INSERT INTO enrichment_fact (id, company_id, key, value, source, source_detail, notes)"
-    " SELECT ?, company_id, 'uptime_percent', value, 'UPTIME_CHECK', 'Carmen uptime checker', ups || ' of ' || checks || ' daily checks succeeded'"
+    "INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source, source_detail, notes)"
+    " SELECT ?1, company_id, (SELECT id FROM property WHERE company_id = ?3 AND is_primary = 1), 'uptime_percent', value, 'UPTIME_CHECK',"
+    " 'Carmen uptime checker', ups || ' of ' || checks || ' daily checks succeeded'"
     " FROM (SELECT company_id, SUM(up) AS ups, COUNT(*) AS checks, printf('%g', round(100.0 * SUM(up) / COUNT(*), 1)) AS value"
-    " FROM uptime_check WHERE EXISTS (SELECT 1 FROM uptime_check WHERE id = ?) AND company_id = ? GROUP BY company_id)"
-    " WHERE value IS NOT (SELECT value FROM enrichment_fact WHERE company_id = ? AND key = 'uptime_percent'"
+    " FROM uptime_check WHERE EXISTS (SELECT 1 FROM uptime_check WHERE id = ?2) AND company_id = ?3 GROUP BY company_id)"
+    " WHERE value IS NOT (SELECT value FROM enrichment_fact WHERE company_id = ?4 AND key = 'uptime_percent'"
+    " AND property_id IS (SELECT id FROM property WHERE company_id = ?3 AND is_primary = 1)"
     " ORDER BY observed_at DESC, created_at DESC LIMIT 1)"
 )
 

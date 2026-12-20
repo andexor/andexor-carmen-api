@@ -290,7 +290,9 @@ class Statement:
         self.values = values
         return self
 
-    async def first(self) -> dict[str, Any]:
+    async def first(self) -> dict[str, Any] | None:
+        if self.sql == core.PROPERTY_OF:  # the company and its primary property, whose answers are set
+            return {"id": "c1", "property_id": "p1"} if self.database.company else None
         if "score_token" in self.sql:
             return {"score_token": self.database.token}  # the company's mark as it is stored now
         if self.values == (scores.RESCORE_AUTO,):
@@ -336,6 +338,10 @@ class Scores:
             return [QUESTION]
         if sql.startswith("SELECT criterion_id, value, source FROM rubric_answer"):
             return [{"criterion_id": "q1", "value": self.stored, "source": "AI"}] if self.stored else []
+        if sql == scores.COMPANY_ANSWERS:
+            return [{"property_id": "p1", "criterion_id": "q1", "value": self.stored}] if self.stored else []
+        if sql.startswith(scores.SCORED_PROPERTIES) and self.company:
+            return [{"id": "p1", "company_id": "c1", "is_primary": 1, "created_at": "2026-01-01T00:00:00Z"}]
         if sql.startswith(scores.SCORED_COMPANY) and self.company:
             return [
                 {"id": f"c{number}", "fit_score": None, "need_score": None, "recommendation": None, "score_token": self.token}

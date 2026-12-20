@@ -88,6 +88,7 @@ class ServiceScore(Row):
     need_score: int | None
     confidence: int | None
     recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION, from this service's own numbers")
+    property_id: str | None = Field(None, description="The property whose scores these are: of the company's properties, the one with the highest Need for the service, the primary one on a tie (specs/126-properties/spec.md). Null for a run's own scores")
 
 
 class LeadService(Row):
@@ -226,12 +227,13 @@ class CompanyDetail(models.Company):
 
 
 class Scores(Row):
-    """A company's scores after its answers changed."""
+    """A company's combined scores after the answers of one of its properties changed (specs/126-properties/spec.md)."""
 
     fit_score: int | None
     need_score: int | None
     confidence: int | None
     recommendation: str | None
+    property_id: str | None = Field(None, description="The property the company's scores are from: the property of its lead service's scores")
     services: list[ServiceScore]
     lead_service: LeadService | None
 
@@ -254,8 +256,9 @@ class RubricQuestion(Criterion):
 
 
 class Answer(Criterion):
-    """A criterion with the company's answer to it, if it has one."""
+    """A criterion with the property's answer to it, if it has one."""
 
+    property_id: str | None = Field(description="The property whose answer this is. Null when the company has no property")
     value: str | None
     points: float | None
     source: str | None
@@ -299,6 +302,7 @@ class CompanyService(Row):
     need_score: int | None
     confidence: int | None
     recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION, from this service's own numbers")
+    property_id: str | None = Field(None, description="The property whose scores these are: of the company's properties, the one with the highest Need for the service, the primary one on a tie (specs/126-properties/spec.md). Null for a run's own scores")
     reason: str | None = Field(description="One line for a Skip or a Reach out: the question that counts most for this service, with its answer")
     offerings: list[CompanyOffering] = Field(description="The offerings of this service that have a Need, the highest Need first")
     other_offerings: int = Field(description="How many more offerings this service has, with no Need yet. GET /api/v1/services/{service_id}/offerings lists all of them")
@@ -457,7 +461,8 @@ class Proposal(Row):
 
 
 class Proposals(Row):
-    scored_at: str | None
+    property_id: str | None = Field(description="The property whose scores these are (specs/126-properties/spec.md). Null when the company has no property")
+    scored_at: str | None = Field(description="When the property was scored")
     items: list[Proposal]
 
 
@@ -666,10 +671,14 @@ class FactIn(BaseModel):
     observed_at: str | None = None
 
 
+PROPERTY_BODY = "The property of the company that this is about. Default: the company's primary property. A company with no property has none (409)"
+
+
 class FactsBody(FactIn):
-    """One fact, or several under facts."""
+    """One fact, or several under facts, of one property."""
 
     facts: list[FactIn] | None = None
+    property_id: str | None = Field(None, description=PROPERTY_BODY)
 
 
 class AnswerIn(BaseModel):
@@ -686,10 +695,12 @@ class AnswerIn(BaseModel):
 
 class FactKeyBody(BaseModel):
     key: str = Field(description="The fact key to hand back to automation")
+    property_id: str | None = Field(None, description=PROPERTY_BODY)
 
 
 class AnswersBody(BaseModel):
     answers: list[AnswerIn]
+    property_id: str | None = Field(None, description=PROPERTY_BODY)
 
 
 class DealBody(models.DealBody):
@@ -723,19 +734,24 @@ APPLY_OPTION = (
 )
 
 
+RUN_PROPERTY = "The property to research or score, one of the company's. Without it, the company's primary property. A company with no property has no run (409)"
+
+
 class StartRunsBody(BaseModel):
     kind: str | None = Field(None, description="RESEARCH or SCORING. Each research run is scored by itself")
     ai_model_ids: list[str] | None = Field(
         None, description="The models. Real models cost money. The stub costs nothing, and its research is scored by the stub alone: a real model may not score it"
     )
-    input_run_id: str | None = Field(None, description="For SCORING: the research run to score. Without it, the company's current facts are scored")
+    input_run_id: str | None = Field(None, description="For SCORING: the research run of the same property to score. Without it, the property's current facts are scored")
     apply: bool | None = Field(None, description=APPLY_OPTION)
+    property_id: str | None = Field(None, description=RUN_PROPERTY)
 
 
 class ResearchAndScoreBody(BaseModel):
     research_model_id: str | None = Field(None, description="The research model. A real model costs money. The stub costs nothing and is never mixed with a real model")
     scoring_model_ids: list[str] | None = Field(None, description="The scoring models. One is applied; several are a comparison, which changes nothing")
     apply: bool | None = Field(None, description=APPLY_OPTION)
+    property_id: str | None = Field(None, description=RUN_PROPERTY)
 
 
 class Decision(BaseModel):

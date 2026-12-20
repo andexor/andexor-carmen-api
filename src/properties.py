@@ -25,6 +25,7 @@ import contract
 import logos
 import models
 import screening
+import scores
 import screens
 import stages
 from contract import Page, takes
@@ -194,6 +195,9 @@ ADOPT_SCORES = [
     f" SELECT {PRIMARY}, service_id, fit_score, need_score, confidence, recommendation FROM company_service WHERE company_id = ?1 AND {PRIMARY} IS NOT NULL",
     "INSERT OR IGNORE INTO property_offering (property_id, offering_id, need_score, confidence)"
     f" SELECT {PRIMARY}, offering_id, need_score, confidence FROM company_offering WHERE company_id = ?1 AND {PRIMARY} IS NOT NULL",
+    # The company's combined scores are then from its one property (specs/126-properties/spec.md, decision 6).
+    f"UPDATE company_service SET property_id = {PRIMARY} WHERE company_id = ?1 AND property_id IS NULL AND {PRIMARY} IS NOT NULL",
+    f"UPDATE company_offering SET property_id = {PRIMARY} WHERE company_id = ?1 AND property_id IS NULL AND {PRIMARY} IS NOT NULL",
 ]
 
 
@@ -427,7 +431,8 @@ def stage_statements(request: Request, current: Row, new: str, reason: str | Non
 @action(DELETE)
 @reread
 async def delete_property(request: Request, property_id: str) -> Response:
-    """Delete a property and everything about it: its runs, facts, answers, scores, uptime checks, and stage history.
+    """Delete a property and everything about it: its runs, facts, answers, scores, uptime checks, and stage history. The
+    company's combined scores are then made again from its other properties.
     Refused with 409 while a deal or an agreement names it. Its host is kept in property_removed, so automation never
     adds it to the company again (decision 9). A company's primary property goes to its oldest other property."""
     database = db(request)
@@ -466,6 +471,8 @@ async def delete_property(request: Request, property_id: str) -> Response:
     except Exception as e:
         return failed_delete(request, "delete_property", e)
     await logos.remove(request.scope["env"], [one["logo_key"] for one in gone])  # the row first, then the object; never raises
+    # The company's combined scores lose what was this property's (decision 6). Never raises.
+    await scores.rescore_company(request, company_id)
     return Response(status_code=204)
 
 
