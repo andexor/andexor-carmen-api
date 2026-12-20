@@ -112,8 +112,8 @@ Decided by Ed on 2026-12-19: before the run rules and properties are built, both
 
 Decided by Ed on 2026-12-20: migration `0084` makes `property` again with no rows, so both databases are built again from the migrations alone first, as in Part 0. Migration `0084` stops a database that still holds a property.
 
-- [ ] Delete the databases `andexor-carmen-api-prev` and `andexor-carmen-api-prod` and create them again, empty, in the `us` jurisdiction (`cf d1 delete <id>`, `cf d1 create --name <name> --jurisdiction us`). Their new ids go in `wrangler.jsonc` in the pull request of Part 2e-1, which migrates the preview database in its check and production when it merges.
-- [ ] Empty the four buckets in place, so they stay in the `us` jurisdiction: `cf r2 buckets jobs create <bucket> --cf-r2-jurisdiction us --body '{"jobType":"prefixDelete","prefix":""}'`.
+- [X] (2026-12-20) Delete the databases `andexor-carmen-api-prev` and `andexor-carmen-api-prod` and create them again, empty, in the `us` jurisdiction (`cf d1 delete <id>`, `cf d1 create --name <name> --jurisdiction us`). Their new ids are in `wrangler.jsonc` from the pull request of Part 2e-1, which migrates the preview database in its check and production when it merges.
+- [X] (2026-12-20) Empty the four buckets in place, so they stay in the `us` jurisdiction: `cf r2 buckets jobs create <bucket> --cf-r2-jurisdiction us --body '{"jobType":"prefixDelete","prefix":""}'`.
 
 ## Launch Plan
 
