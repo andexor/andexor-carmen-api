@@ -21,6 +21,8 @@ import ai
 import budget
 import contract
 import models
+import screening
+import screens
 from contract import Items, Page, takes
 from core import (
     read_page,
@@ -47,6 +49,7 @@ from core import (
     move_score_mark,
     page,
     reread,
+    screened,
     still_proposed,
     update,
     with_links,
@@ -152,10 +155,43 @@ def wants_apply(body: dict[str, Any]) -> bool:
     return given is not False
 
 
-def new_run(request: Request, company_id: str, kind: str, model: Row, input_run_id: str | None, auto_apply: bool = False) -> Row:
+# The company of a run that a caller asks for, with its primary property: a run is of that property, and the screening
+# rules read its domain and stage.
+RUN_COMPANY = (
+    "SELECT c.id, p.id AS property_id, p.domain, p.stage FROM company c"
+    " LEFT JOIN property p ON p.company_id = c.id AND p.is_primary = 1 WHERE c.id = ?"
+)
+
+
+def screening_rule(company: Row, models: list[Row], rules: list[screening.Rule]) -> screening.Rule | None:
+    """The RESEARCH rule that blocks a paid run of the company's property, or None. The stub's runs are exempt, so the
+    pipeline stays free (specs/125-run-rules/spec.md, FR-011)."""
+    if all(model["provider"] == "STUB" for model in models):
+        return None
+    return screening.blocking("RESEARCH", {"DOMAIN": company["domain"], "PROPERTY_STAGE": company["stage"]}, rules)
+
+
+async def over_per_run(request: Request, research_runs: int) -> bool:
+    """A service token starts at most auto_run.per_run research runs in one request (FR-013); a person is not held."""
+    if request.state.identity["id"] or research_runs <= 1:
+        return False
+    found = await db(request).prepare("SELECT value FROM setting WHERE key = ?").bind(budget.PER_RUN).first()
+    return research_runs > whole_setting(found["value"] if found else None, budget.DEFAULT_PER_RUN, 1)
+
+
+def trigger_of(request: Request) -> str:
+    """What starts a run that a caller asks for (specs/125-run-rules/spec.md, FR-009): MANUAL for a person, SERVICE for a
+    service token, which has no user."""
+    return "MANUAL" if request.state.identity["id"] else "SERVICE"
+
+
+def new_run(request: Request, company: Row, kind: str, model: Row, input_run_id: str | None, auto_apply: bool = False) -> Row:
+    """A run that a caller asks for, of the company's primary property (none when the company has no property)."""
     return {
         "id": str(uuid.uuid4()),
-        "company_id": company_id,
+        "company_id": company["id"],
+        "property_id": company["property_id"],
+        "run_trigger": trigger_of(request),
         "kind": kind,
         "ai_model_id": model["id"],
         "model_id_used": model["model_id"],  # kept, so a later change to the model does not rewrite history
@@ -191,7 +227,7 @@ async def store_and_queue(request: Request, runs: list[Row], queue_now: list[Row
     held: list[str] = []
     try:
         for run in queue_now:
-            if run["requested_by"] is None and await budget.hold_if_over(request.scope["env"], run["id"]):
+            if run["run_trigger"] != "MANUAL" and await budget.hold_if_over(request.scope["env"], run["id"]):
                 held.append(run["id"])
     except Exception as e:
         log_error(request, "hold_runs", e)  # the claim of each run checks the budget again
@@ -232,7 +268,8 @@ async def start_runs(request: Request, company_id: str, body: dict[str, Any]) ->
 
     database = db(request)
     try:
-        company = await database.prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
+        company = await database.prepare(RUN_COMPANY).bind(company_id).first()
+        rules = await screens.rules(database, "RESEARCH")
         models = await usable_models(database, model_ids, "can_research" if kind == "RESEARCH" else "can_score")
         input_ok = True
         if input_run_id is not None:
@@ -251,12 +288,21 @@ async def start_runs(request: Request, company_id: str, body: dict[str, Any]) ->
         return error(request, 404)
     if models is None or not input_ok:
         return error(request, 400)
+    if rule := screening_rule(company, models, rules):
+        return screened(request, rule)
+    try:
+        if kind == "RESEARCH" and await over_per_run(request, len(models)):
+            raise BadBody(f"a service token starts at most {budget.PER_RUN} research runs in one request")
+    except BadBody as e:
+        return failed(request, "read_runs", e)
+    except Exception as e:
+        return failed(request, "read_per_run", e)
 
     # One model is a result to apply; several are a comparison, which applies nothing.
     auto = apply and len(models) == 1
     if kind == "SCORING" and input_run_id is None and models[0]["provider"] == "STUB":
         auto = False  # canned answers over a company's own facts never replace its answers by themselves
-    runs = [new_run(request, company_id, kind, model, input_run_id, auto) for model in models]
+    runs = [new_run(request, company, kind, model, input_run_id, auto) for model in models]
     if kind == "SCORING":
         return await store_and_queue(request, runs, runs)
     # Every research run gets its scoring run now, which waits for it. Only the research is queued.
@@ -265,7 +311,7 @@ async def start_runs(request: Request, company_id: str, body: dict[str, Any]) ->
     for research, model in zip(runs, models):
         scorer = stub_scorer if model["provider"] == "STUB" else real_scorer
         if scorer:
-            scoring.append(new_run(request, company_id, "SCORING", scorer, research["id"], auto))
+            scoring.append(new_run(request, company, "SCORING", scorer, research["id"], auto))
         else:
             notes.append(run_entry(research, f"Research by {model['label']} was started. No enabled model can score it, so it will not be scored."))
     return await store_and_queue(request, [*runs, *scoring], runs, notes)
@@ -288,7 +334,8 @@ async def research_and_score(request: Request, company_id: str, body: dict[str, 
 
     database = db(request)
     try:
-        company = await database.prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
+        company = await database.prepare(RUN_COMPANY).bind(company_id).first()
+        rules = await screens.rules(database, "RESEARCH")
         researchers = await usable_models(database, [research_id], "can_research")
         scorers = await usable_models(database, scoring_ids, "can_score")
     except Exception as e:
@@ -299,11 +346,13 @@ async def research_and_score(request: Request, company_id: str, body: dict[str, 
         return error(request, 400)
     if len({model["provider"] == "STUB" for model in [*researchers, *scorers]}) > 1:
         return error(request, 400)  # the stub is never mixed with a real model
+    if rule := screening_rule(company, researchers, rules):
+        return screened(request, rule)
 
     # Only the research run is queued now. When it succeeds, process_run queues the scoring runs that wait for it.
     auto = apply and len(scorers) == 1
-    research = new_run(request, company_id, "RESEARCH", researchers[0], None, auto)
-    scoring = [new_run(request, company_id, "SCORING", model, research["id"], auto) for model in scorers]
+    research = new_run(request, company, "RESEARCH", researchers[0], None, auto)
+    scoring = [new_run(request, company, "SCORING", model, research["id"], auto) for model in scorers]
     return await store_and_queue(request, [research, *scoring], [research])
 
 
@@ -736,9 +785,10 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None, re
         started = now_ms()
         # The claim: only one delivery of a message gets the run, so a paid model is not called twice. The same statement
         # decides that the run fits in today's AI budget, or never waits for it (specs/123-daily-ai-budget/spec.md).
-        if not await database.prepare(CLAIM).bind(started, run_id, budget.day_start(), await budget.amount(database)).first():
+        fits = await budget.fits_bindings(database)
+        if not await database.prepare(CLAIM).bind(started, run_id, *fits).first():
             if await budget.hold_if_over(env, run_id):
-                run_log(run_id, "held", "it does not fit in today's AI budget, so it waits for a day with room")
+                run_log(run_id, "held", "it does not fit in today's AI budget or under auto_run.daily_cap, so it waits for a day with room")
             else:
                 run_log(run_id, "skipped", "another delivery has the run")
             return True
@@ -1001,7 +1051,7 @@ NEWER_APPLIED = (
 )
 PERSON_APPLIED = (
     "EXISTS (SELECT 1 FROM ai_run me JOIN ai_run o ON o.company_id = me.company_id AND o.applied_manually = 1"
-    " WHERE me.id = ?1 AND julianday(o.applied_at) > julianday(CASE WHEN me.by_proposals = 1"
+    " WHERE me.id = ?1 AND julianday(o.applied_at) > julianday(CASE WHEN me.run_trigger = 'AGREEMENT_COMPLETED'"
     # A proposals job makes its scoring run only after its research, so it was asked for when the research was.
     " THEN COALESCE((SELECT i.created_at FROM ai_run i WHERE i.id = me.input_run_id), me.created_at) ELSE me.created_at END))"
 )

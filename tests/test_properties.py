@@ -10,6 +10,7 @@ import pathlib
 import sys
 import json
 import re
+import sqlite3
 import unittest
 from datetime import date
 from typing import Any, cast
@@ -27,6 +28,8 @@ import notify  # noqa: E402
 import pages  # noqa: E402
 import records  # noqa: E402
 import scoring  # noqa: E402
+import screening  # noqa: E402
+import screens  # noqa: E402
 
 settings.register_profile(
     "carmen", max_examples=300, derandomize=True, database=None, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much]
@@ -40,6 +43,10 @@ pieces = st.sampled_from(
 )
 likely = st.lists(pieces, max_size=14).map("".join)
 words = st.one_of(text, likely)
+hosts = st.one_of(
+    words,
+    st.lists(st.sampled_from(["acme", "ACME", "com", "example", "myshopify", "1", "255", "::1", "fe80:", " ", ".", "é", "co", "uk", "*", "!"]), max_size=5).map(".".join),
+)
 leaves = st.one_of(st.none(), st.booleans(), st.integers(), st.floats(), words, st.sampled_from(["YES", "NO", "5", "-1", "1e999", "2027-01-15", "NaN"]))
 KEYS = ("criterion_id", "value", "key", "probability", "rationale", "source_url", "notes", "bands", "choices", "min", "max", "points", "code", "yes_at", "invert", "measured", "noul", "probabilities", "content", "type", "text", "message", "finish_reason", "stop_reason", "refusal", "c1", "c1.answerable")
 anything: st.SearchStrategy[Any] = st.recursive(
@@ -157,8 +164,14 @@ class Records(unittest.TestCase):
     @CARMEN
     @given(words, leaves)
     def test_a_setting_is_judged_and_never_breaks(self, key: str, value: object) -> None:
-        for name in (key, "digest.days", "digest.recipient", "digest.time_zone", "digest.hour_local", "company.shared_hosts", "proposal.reuse_minutes"):
+        for name in (key, "digest.days", "digest.recipient", "digest.time_zone", "digest.hour_local", "auto_run.daily_cap", "proposal.reuse_minutes"):
             records.setting_problem(name, value)
+
+    @CARMEN
+    @given(st.dictionaries(st.sampled_from(["purpose", "subject", "match_type", "value", "effect", "note", "active"]), leaves, max_size=7), hosts)
+    def test_a_screening_rule_is_judged_and_never_breaks(self, rule: dict[str, Any], host: str) -> None:
+        records.screen_rule_problem(rule)
+        records.screen_rule_problem({"purpose": "RESEARCH", "subject": "DOMAIN", "match_type": "UNDER", "effect": "BLOCK", "value": host})
 
     @CARMEN
     @given(words)
@@ -338,6 +351,47 @@ class ModelReplies(unittest.TestCase):
             ai.json_list(value, "facts")
         except ai.BadOutput:
             pass
+
+
+screen_rules = st.lists(
+    st.fixed_dictionaries(
+        {
+            "purpose": st.sampled_from(["RESEARCH", "SITE_CHECK"]),
+            "subject": st.sampled_from(["DOMAIN", "PROPERTY_STAGE"]),
+            "match_type": st.sampled_from(["EXACT", "UNDER", "IP_ADDRESS", "OTHER"]),
+            "value": st.one_of(st.sampled_from(["acme.com", "com", "example", "uk", "co.uk", "DISQUALIFIED", "LEAD", ""]), hosts),
+            "effect": st.sampled_from(["BLOCK", "ALLOW"]),
+            "active": st.sampled_from([0, 1]),
+        }
+    ),
+    max_size=6,
+)
+
+
+class Screening(unittest.TestCase):
+    """The SQL form of the screening rules (src/screens.py) and the pure form (src/screening.py) agree for any value
+    and any set of rules (specs/125-run-rules/spec.md, FR-005)."""
+
+    @CARMEN
+    @given(screen_rules, st.one_of(st.none(), hosts), st.one_of(st.none(), st.sampled_from(["DISQUALIFIED", "LEAD", "PROSPECT"])))
+    @example([{"purpose": "RESEARCH", "subject": "DOMAIN", "match_type": "UNDER", "value": "com", "effect": "BLOCK", "active": 1}], " ACME.com. ", None)
+    @example([{"purpose": "RESEARCH", "subject": "DOMAIN", "match_type": "IP_ADDRESS", "value": "", "effect": "BLOCK", "active": 1}], "fe80::1", None)
+    def test_sql_and_python_agree(self, rules: list[dict[str, Any]], domain: str | None, stage: str | None) -> None:
+        database = sqlite3.connect(":memory:")
+        try:
+            database.execute("CREATE TABLE screen_rule (purpose TEXT, subject TEXT, match_type TEXT, value TEXT, effect TEXT, active INTEGER)")
+            database.executemany("INSERT INTO screen_rule VALUES (:purpose, :subject, :match_type, :value, :effect, :active)", rules)
+            condition = screens.blocked("RESEARCH", {"DOMAIN": "?1", "PROPERTY_STAGE": "?2"})
+            (found,) = database.execute(f"SELECT {condition}", (domain, stage)).fetchone()
+        finally:
+            database.close()
+        self.assertEqual(bool(found), screening.blocked("RESEARCH", {"DOMAIN": domain, "PROPERTY_STAGE": stage}, rules))
+
+    @CARMEN
+    @given(hosts)
+    def test_a_registrable_domain_ends_the_host(self, host: str) -> None:
+        domain, _ = screening.registrable(host, {"com": 0, "co.uk": 0, "uk": 0, "myshopify.com": 1, "*.ck": 0, "!www.ck": 0})
+        self.assertTrue(domain is None or screening.clean(host) == domain or screening.clean(host).endswith("." + domain), domain)
 
 
 if __name__ == "__main__":

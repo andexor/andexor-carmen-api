@@ -13,9 +13,11 @@ contact.name.
 
 import csv
 import io
+from collections.abc import Iterable
 from typing import cast
 
-from records import COMPANY_FIELDS, CONTACT_FIELDS, SHARED_HOSTS, BadBody, Values, clean, derive_domain, fact_key, fact_value, owned_fact
+from screening import Rule
+from records import COMPANY_FIELDS, CONTACT_FIELDS, BadBody, Values, clean, derive_domain, fact_key, fact_value, owned_fact
 
 COMPANY_TARGETS = (
     "name",
@@ -121,7 +123,7 @@ def check_mapping(headers: list[str], mapping: object) -> dict[str, str]:
 
 
 def row_values(
-    headers: list[str], cells: list[str], mapping: dict[str, str], types: dict[str, str], shared: str = SHARED_HOSTS
+    headers: list[str], cells: list[str], mapping: dict[str, str], types: dict[str, str], shared: Iterable[Rule] = ()
 ) -> tuple[Values, Values, list[tuple[str, str]]]:
     """One row as company values, contact values (empty for no contact), and facts as key and value.
 

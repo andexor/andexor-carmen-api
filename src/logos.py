@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, Response
 import access
 import contract
 import pages
+import screens
 from core import NOW, app, company_label, db, error, failed, log_change, log_error
 from records import whole_setting
 from roles import READ, WRITE, action
@@ -39,9 +40,12 @@ LOGO_SETTINGS = {
 }
 
 # Due: the icon was not yet looked for at the website the company has now. The newest company first.
+# A site the SITE_CHECK rules block (a reserved name, an IP address) is not called, except for the pipeline's companies,
+# so that the smoke test looks at a name under .example, which has no icon and costs nothing.
 LOGO_DUE = (
-    "SELECT id, website, domain, logo_key FROM company WHERE website IS NOT NULL AND logo_website IS NOT website"
-    " AND archived_at IS NULL ORDER BY created_at DESC, id LIMIT ?"
+    "SELECT c.id, c.website, c.domain, c.logo_key FROM company c WHERE c.website IS NOT NULL AND c.logo_website IS NOT c.website"
+    f" AND c.archived_at IS NULL AND (c.pipeline_test = 1 OR NOT {screens.blocked('SITE_CHECK', {'DOMAIN': 'c.domain'})})"
+    " ORDER BY c.created_at DESC, c.id LIMIT ?"
 )
 
 # The result is recorded only while the company still has the website that was looked at (a domain

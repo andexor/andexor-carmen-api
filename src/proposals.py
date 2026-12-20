@@ -17,6 +17,8 @@ from fastapi.responses import JSONResponse
 import budget
 import contract
 import notify
+import screening
+import screens
 from core import LATEST_FACTS, OWN_FACTS, StepFailed, app, claim_job, db, error, failed, finish_job, insert, job_request, log_error, logger, move_score_mark
 from outbox import notification
 from records import whole_setting
@@ -320,28 +322,50 @@ PROPOSALS_MINUTES = 16  # longer than a queue delivery may run
 
 
 class BudgetWait(Exception):
-    """Today's AI budget has no room for the job's next run: the job waits for a day with room (specs/123-daily-ai-budget/spec.md)."""
+    """The job's next run may not start now: today's AI budget or auto_run.daily_cap has no room, or auto_run.switch is
+    OFF (specs/125-run-rules/spec.md, FR-013). The job waits, and the scheduler queues it again."""
+
+
+class Screened(Exception):
+    """A screening rule blocks paid research of the company's property (specs/125-run-rules/spec.md, FR-011)."""
 
 
 BUDGET_FAILURE = "Not run: daily budget reached"
+# The company's primary property, whose run this is, and the policy of automatic runs.
+RUN_PROPERTY = (
+    "SELECT p.id, p.domain, p.stage, (SELECT value FROM setting WHERE key = ?2) AS switch"
+    " FROM company c LEFT JOIN property p ON p.company_id = c.id AND p.is_primary = 1 WHERE c.id = ?1"
+)
 
 
 async def proposal_run(
     env: Any, company_id: str, kind: str, model: Row, input_run_id: str | None, most_seconds: int, start: str | None, also: float = 0.0
 ) -> Row:
     """Carry out one run inside the job, and return it as it was stored. also is what the run commits after it: the
-    scoring of research. Raises BudgetWait, and makes no run, when today's AI budget has no room for both."""
-    if model["provider"] != "STUB" and not await budget.has_room(env.DB, await budget.estimate_of(env.DB, model["id"], kind) + also):
-        await budget.reached(env)  # never raises
-        raise BudgetWait(kind)
+    scoring of research. Raises BudgetWait, and makes no run, when auto_run.switch is OFF or today's AI budget or cap has no
+    room for both, and Screened when a RESEARCH rule blocks the property. The stub is exempt from all of them."""
+    database = env.DB
+    found = await database.prepare(RUN_PROPERTY).bind(company_id, budget.SWITCH).first()
+    property_: Row = dict(found) if found else {}
+    if model["provider"] != "STUB":
+        rule = screening.blocking("RESEARCH", {"DOMAIN": property_.get("domain"), "PROPERTY_STAGE": property_.get("stage")}, await screens.rules(database, "RESEARCH"))
+        if rule:
+            raise Screened(f"the screening rule {rule['id']} blocks research of {property_.get('domain') or 'the property'}")
+        if kind == "RESEARCH" and property_.get("switch") == "OFF":
+            raise BudgetWait(f"{kind}: auto_run.switch is OFF")
+        cost = await budget.estimate_of(database, model["id"], kind) + also
+        if not await budget.has_room(database, cost) or (kind == "RESEARCH" and not await budget.cap_room(database, 1)):
+            await budget.reached(env)  # never raises
+            raise BudgetWait(f"{kind}: today's AI budget or auto_run.daily_cap has no room")
     run: Row = {
         "id": str(uuid.uuid4()),
         "company_id": company_id,
+        "property_id": property_.get("id"),
+        "run_trigger": "AGREEMENT_COMPLETED",  # the mark that lets a later job use this run again (recent_run)
         "kind": kind,
         "ai_model_id": model["id"],
         "model_id_used": model["model_id"],
         "input_run_id": input_run_id,
-        "by_proposals": 1,  # the mark that lets a later job use this run again (recent_run)
         "proposals_start": start,  # the start it was made for: a fresh job uses only its own
         "created_at": now_ms(),  # a run's moment orders the results (apply_scoring)
     }
@@ -402,7 +426,7 @@ async def recent_run(
         return None
     # The ids are one JSON value: a statement takes at most 100 bound values, and the catalog has no limit.
     sql = (
-        f"{RUN_SELECT} WHERE r.company_id = ? AND r.by_proposals = 1 AND r.kind = ? AND r.status = 'SUCCEEDED' AND r.ai_model_id IN (SELECT value FROM json_each(?))"
+        f"{RUN_SELECT} WHERE r.company_id = ? AND r.run_trigger = 'AGREEMENT_COMPLETED' AND r.kind = ? AND r.status = 'SUCCEEDED' AND r.ai_model_id IN (SELECT value FROM json_each(?))"
         " AND r.finished_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) AND (? IS NULL OR r.input_run_id = ?) AND (? IS NULL OR r.proposals_start = ?)"
         " ORDER BY r.finished_at DESC, r.id LIMIT 1"
     )
@@ -598,7 +622,7 @@ async def process_proposals(
         except BudgetWait as e:
             # The job waits for a day with room: the scheduler queues it again (queue_due_proposals), and no email is sent now.
             await database.prepare(f"UPDATE agreement SET proposals_due_at = {NOW_MS} WHERE id = ?").bind(agreement_id).run()
-            return proposal_log(agreement_id, "waits", f"today's AI budget has no room for its {str(e).lower()} run")
+            return proposal_log(agreement_id, "waits", f"its {e} run waits")
         except Exception as e:
             proposal_log(agreement_id, "fresh_scores", f"company {agreement['company_id']}: {type(e).__name__}: {e}"[:300])
             problem, runs, kept_newer = "The research and scoring could not be finished", list[Row](), False

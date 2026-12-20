@@ -18,7 +18,7 @@ import contract
 import models
 import notify
 from contract import Page
-import first_scores
+import auto_runs
 from stages import company_stage_move
 from core import (
     ListQuery,
@@ -254,7 +254,7 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     Cron Trigger sets neither.
     """
     provider = notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "runs_released": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "first_scores": 0, "digest": None, "failed": []}
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "runs_released": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "auto_runs": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
         f" OR key LIKE 'uptime.%' OR key LIKE 'logo.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
@@ -297,13 +297,13 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
         scheduler_log("failed", f"queue_due_proposals: {type(e).__name__}: {e}")
         summary["failed"].append("queue_due_proposals")
     try:
-        # Companies with no score, the newest first, under the cap of a day (specs/112-first-scores/spec.md).
+        # Properties with no score, the newest first, under the policy of automatic runs (specs/125-run-rules/spec.md).
         # Not in the pipeline's run: its companies are left alone, and its own start is asked for when a company is created.
         if not pipeline:
-            summary["first_scores"] = await first_scores.start(env)
+            summary["auto_runs"] = await auto_runs.start(env)
     except Exception as e:
-        scheduler_log("failed", f"first_scores: {type(e).__name__}: {e}")
-        summary["failed"].append("first_scores")
+        scheduler_log("failed", f"auto_runs: {type(e).__name__}: {e}")
+        summary["failed"].append("auto_runs")
     try:
         summary["imports_stopped"] = await stop_stuck_imports(env, settings)
     except Exception as e:

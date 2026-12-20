@@ -11,10 +11,13 @@ import calendar
 import json
 import re
 from datetime import UTC, date, datetime
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, cast
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
+
+import screening
+from screening import Rule
 
 Values = dict[str, Any]
 
@@ -130,6 +133,8 @@ MODEL_FIELDS: dict[str, type] = {
 MODEL_PRICES = ("input_usd_per_mtok", "output_usd_per_mtok", "search_usd_per_thousand")
 MOST_PRICE = 1_000  # US dollars for one million tokens, or for a thousand searches: more is a typing mistake
 RUN_FIELDS: dict[str, type] = {"user_rating": int, "user_note": str}
+# A screening rule (specs/125-run-rules/spec.md, FR-007): a built-in rule takes active alone.
+SCREEN_FIELDS: dict[str, type] = {**dict.fromkeys(("purpose", "subject", "match_type", "value", "effect", "note"), str), "active": bool}
 
 # Fact sources that only Carmen's own importer and uptime checker write. Undo of an import does not
 # count such a fact as work on the company, so a service that names one is stored as API.
@@ -155,9 +160,10 @@ AGREEMENT_CODES = {
 }
 MODEL_CODES = {"provider": "AI_PROVIDER"}
 CRITERION_CODES = {"section": "RUBRIC_SECTION", "answer_type": "ANSWER_TYPE"}
+SCREEN_CODES = {"purpose": "SCREEN_PURPOSE", "subject": "SCREEN_SUBJECT", "match_type": "SCREEN_MATCH", "effect": "SCREEN_EFFECT"}
 # Every column that holds a code. A change log sentence shows such a value without quotation marks.
 CODE_COLUMNS = frozenset({"currency"}).union(
-    COMPANY_CODES, CONTACT_CODES, ACTIVITY_CODES, TASK_CODES, SERVICE_CODES, DEAL_CODES, AGREEMENT_CODES, MODEL_CODES, CRITERION_CODES
+    COMPANY_CODES, CONTACT_CODES, ACTIVITY_CODES, TASK_CODES, SERVICE_CODES, DEAL_CODES, AGREEMENT_CODES, MODEL_CODES, CRITERION_CODES, SCREEN_CODES
 )
 
 
@@ -463,19 +469,15 @@ def describe_change(
     return " ".join(sentences)
 
 
-# Sites that many businesses share: a page there does not say which business it is. The fallback for
-# the setting company.shared_hosts (specs/033-audit-fixes/spec.md).
-SHARED_HOSTS = "facebook.com,fb.com,instagram.com,linkedin.com,x.com,twitter.com,youtube.com,tiktok.com,yelp.com,linktr.ee,nextdoor.com,pinterest.com,google.com"
-
-
 def has_scheme(text: str) -> bool:
     """True when an address starts with a scheme. A "://" later on belongs to its path or query."""
     return re.match(r"[a-z][a-z0-9+.-]*://", text, re.IGNORECASE) is not None
 
 
-def derive_domain(website: str | None, shared: str = SHARED_HOSTS) -> str | None:
+def derive_domain(website: str | None, shared: Iterable[Rule] = ()) -> str | None:
     """The website's host: lowercase, with no scheme, no "www.", no port, and no path. None for a page
-    of a shared site (shared: host names separated by commas), which would match another business."""
+    of a shared site, which would match another business: a host that the SHARED_HOST screening rules
+    block (specs/125-run-rules/spec.md, FR-006; shared holds the rules, core.shared_host_rules)."""
     if not website:
         return None
     text = website.strip()
@@ -493,9 +495,8 @@ def derive_domain(website: str | None, shared: str = SHARED_HOSTS) -> str | None
         host = host.removeprefix("www.")
     if "." not in host or "" in host.split("."):
         return None  # a single word, or a name with an empty part, is not the name of a site
-    for name in shared.lower().split(","):
-        if name.strip() and (host == name.strip() or host.endswith("." + name.strip())):
-            return None
+    if screening.blocked("SHARED_HOST", {"DOMAIN": host}, shared):
+        return None
     return host or None
 
 
@@ -618,12 +619,36 @@ def _mailbox(text: str) -> bool:
     return _email(address) and not any(c in '<>"' or not c.isprintable() for c in name)
 
 
-def _hosts(text: str) -> bool:
-    return all(re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", name.strip().lower()) for name in text.split(","))
+# The codes of a screening rule (specs/125-run-rules/spec.md, FR-002). The SRT holds the same; these name what code can do.
+SCREEN_PURPOSES = ("RESEARCH", "SITE_CHECK", "EMAIL_CHECK", "SHARED_HOST", "PLATFORM_HOST")
+SCREEN_SUBJECTS = ("DOMAIN", "PROPERTY_STAGE", "EMAIL", "EMAIL_DOMAIN")
+SCREEN_MATCHES = ("EXACT", "UNDER", "IP_ADDRESS")
+SCREEN_EFFECTS = ("BLOCK", "ALLOW")
+NAME_SUBJECTS = ("DOMAIN", "EMAIL_DOMAIN")
+MOST_NAME = 253  # the longest domain name (RFC 1035)
 
 
-def _names(text: str) -> bool:
-    return all(re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*", name.strip().lower()) for name in text.split(","))
+def screen_rule_problem(rule: Values) -> str | None:
+    """Why a screening rule may not be stored, or None (FR-008): a known purpose, subject, match, and effect; a value
+    that is empty for IP_ADDRESS and given for the others; a domain value that is a name of letters, digits, hyphens, and
+    dots, lowercase, of at most 253 characters; a stage value that is a stage code; an email value with one @."""
+    for field, known in (("purpose", SCREEN_PURPOSES), ("subject", SCREEN_SUBJECTS), ("match_type", SCREEN_MATCHES), ("effect", SCREEN_EFFECTS)):
+        if rule.get(field) not in known:
+            return f"{field} is one of {', '.join(known)}"
+    value = rule.get("value")
+    if not isinstance(value, str):
+        return "value is text"
+    if rule["match_type"] == "IP_ADDRESS":
+        return None if value == "" and rule["subject"] in NAME_SUBJECTS else "an IP_ADDRESS rule has an empty value and the subject DOMAIN or EMAIL_DOMAIN"
+    if not value:
+        return "value is required"
+    if rule["subject"] in NAME_SUBJECTS:
+        good = len(value) <= MOST_NAME and re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)*", value) is not None
+        return None if good else f"value is a lowercase name of letters, digits, hyphens, and dots, of at most {MOST_NAME} characters"
+    if rule["subject"] == "PROPERTY_STAGE":
+        return None if rule["match_type"] == "EXACT" and re.fullmatch(r"[A-Z_]+", value) else "a PROPERTY_STAGE rule is EXACT and its value a stage code"
+    good = len(value) <= MOST_NAME and value.count("@") == 1 and value == value.lower() and not any(c.isspace() for c in value)
+    return None if good and rule["match_type"] == "EXACT" else "an EMAIL rule is EXACT and its value one lowercase address"
 
 
 def setting_problem(key: str, value: object) -> str | None:
@@ -643,21 +668,17 @@ def setting_problem(key: str, value: object) -> str | None:
         ok, wanted = _days(text), "day names such as MON,TUE,WED,THU,FRI"
     elif key == "digest.recipient":
         ok, wanted = _mailbox(text), "one email address, with or without a name: First Last <address>"
-    elif key == "company.shared_hosts":
-        ok, wanted = _hosts(text), "host names separated by commas, such as facebook.com,instagram.com"
-    elif key == "first_score.blocked_names":
-        ok, wanted = _names(text), "names separated by commas, such as example,test,example.com"
     elif key == "rescore.failures":
         ok, wanted = _whole(text, 0), "a whole number of failures"
     elif key == "rescore.max_attempts":
         ok, wanted = _whole(text, 1), "a whole number of at least 1"
-    elif key in ("rescore.auto", "first_score.auto"):
+    elif key in ("rescore.auto", "auto_run.switch"):
         ok, wanted = text in ("ON", "OFF"), "ON or OFF"
-    elif key == "first_score.daily_cap":
+    elif key == "auto_run.daily_cap":
         ok, wanted = _whole(text, 0, 1000), "a whole number from 0 to 1000"  # each one is a paid research run and a paid scoring run
     elif key == "ai.daily_budget_usd":
         ok, wanted = _dollars(text), "US dollars from 0 to 1000, such as 10 or 2.50"
-    elif key == "first_score.per_run":
+    elif key == "auto_run.per_run":
         ok, wanted = _whole(text, 1, 25), "a whole number from 1 to 25"  # each start is three statements of one batch
     elif key == "proposal.reuse_minutes":
         ok, wanted = _whole(text, 0), "a whole number of minutes"

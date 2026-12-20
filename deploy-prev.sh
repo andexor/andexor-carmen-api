@@ -572,25 +572,26 @@ if [[ "$(jq -c '[.auto_apply, .applied_at != null, .apply_skipped]' "${BODY}")" 
     exit 1
 fi
 echo "ok: the result was applied with no call to apply it"
-# A company with no score is researched and scored by Carmen itself, once (specs/112-first-scores/spec.md). Every
-# company of this test carries pipeline_test, so nothing is paid for it. This one also asks for its first score,
-# which the stub then makes, free: the research, the scoring run that waits for it, and the result applied.
+# A property with no score is researched and scored by Carmen itself, once: the run trigger FIRST_SCORE
+# (specs/125-run-rules/spec.md). Every company of this test carries pipeline_test, so nothing is paid for it. This one
+# also asks for its automatic run, which the stub then makes, free and not held by the screening rules: the research,
+# the scoring run that waits for it, and the result applied. The company's website is its primary property.
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d "{\"pipeline_test\":\"yes\",\"name\":\"First score ${RUN}\"}" "${BASE}/companies"
 expect 201 '"pipeline_test":1' -X POST "${JSON[@]}" \
-    -d "{\"pipeline_test\":true,\"pipeline_first_score\":true,\"name\":\"First score ${RUN}\",\"website\":\"https://www.first-${RUN}.example\"}" "${BASE}/companies"
+    -d "{\"pipeline_test\":true,\"pipeline_auto_run\":true,\"name\":\"First score ${RUN}\",\"website\":\"https://www.first-${RUN}.example\"}" "${BASE}/companies"
 FIRST=$(jq -r '.id' "${BODY}")
 for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"items"' "${BASE}/companies/${FIRST}/runs" > /dev/null
     [[ "$(jq -r '[.items[] | select(.kind == "SCORING" and (.applied_at != null or .status == "FAILED"))] | length' "${BODY}")" == "1" ]] && break
     sleep 2
 done
-if [[ "$(jq -c '[.total, ([.items[] | select(.kind == "RESEARCH") | [.status, .by_first_score, .provider, .requested_by]]), ([.items[] | select(.kind == "SCORING") | [.status, .auto_apply, .applied_at != null]])]' "${BODY}")" != '[2,[["SUCCEEDED",1,"STUB",null]],[["SUCCEEDED",1,true]]]' ]]; then
+if [[ "$(jq -c '[.total, ([.items[] | select(.kind == "RESEARCH") | [.status, .run_trigger, .provider, .requested_by, .property_id != null]]), ([.items[] | select(.kind == "SCORING") | [.status, .run_trigger, .auto_apply, .applied_at != null]])]' "${BODY}")" != '[2,[["SUCCEEDED","FIRST_SCORE","STUB",null,true]],[["SUCCEEDED","FIRST_SCORE",1,true]]]' ]]; then
     echo "FAILED: the first score of company ${FIRST} should be one stub research run and its scoring run, applied: $(cat "${BODY}")"
     exit 1
 fi
 expect 200 '"scored_at":"2' "${BASE}/companies/${FIRST}"
-expect 200 'by itself, because the company has no score' "${BASE}/companies/${FIRST}/activities?kind=SYSTEM"
-echo "ok: a company with no score was researched and scored by itself, with the stub, after ${attempt} checks"
+expect 200 "by itself, because the property first-${RUN}.example has no score" "${BASE}/companies/${FIRST}/activities?kind=SYSTEM"
+echo "ok: a property with no score was researched and scored by itself, with the stub, after ${attempt} checks"
 expect 200 '"decision":"ACCEPTED"' "${BASE}/runs/${RESEARCH}"
 expect 200 '"source":"AI"' "${BASE}/companies/${ID}/facts"
 expect 200 '"items"' "${BASE}/companies/${ID}/facts?latest=true"
@@ -802,8 +803,9 @@ expect 400 '"error":"BAD_REQUEST"' "${JSON[@]}" -d '{"pipeline_test":true,"sourc
 expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"contact\":{\"name\":\"Solo ${MTAG}\"}}" "${BASE}/machine/leads"
 SOLO_ID=$(jq -r '.company_id' "${BODY}")
 expect 200 "\"name\":\"Solo ${MTAG}\"" "${BASE}/companies/${SOLO_ID}"
-# Two businesses with pages on one shared site are two companies (specs/033-audit-fixes/spec.md).
-expect 200 '"key":"company.shared_hosts"' "${BASE}/settings"
+# Two businesses with pages on one shared site are two companies (specs/033-audit-fixes/spec.md): the SHARED_HOST
+# screening rules name the sites (specs/125-run-rules/spec.md).
+expect 200 '"value":"facebook.com"' "${BASE}/screen-rules?purpose=SHARED_HOST&limit=200"
 expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"website\":\"https://www.facebook.com/joes-${MTAG}\",\"contact\":{\"name\":\"Joe ${MTAG}\"}}" "${BASE}/machine/leads"
 expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"website\":\"https://www.facebook.com/anns-${MTAG}\",\"contact\":{\"name\":\"Ann ${MTAG}\"}}" "${BASE}/machine/leads"
 expect 200 '"domain":null' "${BASE}/companies/$(jq -r '.company_id' "${BODY}")"
@@ -975,6 +977,21 @@ expect 200 '"status":"DONE"' "${BASE}/tasks?status=ALL&company_id=${SCO}"
 # short month. An end date set by hand empties it (specs/061-renewal-day/spec.md).
 expect 200 "\"renewal_day\":$((10#${ENDS:8:2}))[,}]" "${BASE}/agreements/${RENEWING}"
 expect 200 '"renewal_day":null' -X PATCH -H 'Content-Type: application/json' -d "{\"end_date\":\"$(date -u -d "${RENEWED} +1 day" +%F)\"}" "${BASE}/agreements/${RENEWING}"
+
+# Screening rules (specs/125-run-rules/spec.md). The built-in rules hold the reserved names, and a built-in rule takes
+# active alone. The rule this run adds is turned off from the start and names a domain under .example that nothing
+# uses, so it changes nothing; it stays, as every test record does (specs/030-keep-preview-data/spec.md).
+expect 200 '"built_in":1' "${BASE}/screen-rules?purpose=RESEARCH&active=true"
+BUILT_IN=$(jq -r '[.items[] | select(.built_in == 1)][0].id' "${BODY}")
+expect 400 '"error":"BAD_REQUEST"' -X PATCH -H 'Content-Type: application/json' -d '{"value":"other.example"}' "${BASE}/screen-rules/${BUILT_IN}"
+expect 400 '"error":"BAD_REQUEST"' -X POST -H 'Content-Type: application/json' -d '{"purpose":"RESEARCH","subject":"DOMAIN","match_type":"UNDER","effect":"BLOCK","value":"Not A Name"}' "${BASE}/screen-rules"
+expect 201 '"active":0' -X POST -H 'Content-Type: application/json' \
+    -d "{\"purpose\":\"RESEARCH\",\"subject\":\"DOMAIN\",\"match_type\":\"EXACT\",\"effect\":\"ALLOW\",\"value\":\"rule-${RUN}.example\",\"active\":false,\"note\":\"Smoke test ${RUN}\"}" "${BASE}/screen-rules"
+RULE=$(jq -r '.id' "${BODY}")
+expect 409 '"error":"CONFLICT"' -X POST -H 'Content-Type: application/json' \
+    -d "{\"purpose\":\"RESEARCH\",\"subject\":\"DOMAIN\",\"match_type\":\"EXACT\",\"effect\":\"ALLOW\",\"value\":\"rule-${RUN}.example\",\"active\":false}" "${BASE}/screen-rules"
+expect 200 "\"note\":\"Smoke test ${RUN}, checked\"" -X PATCH -H 'Content-Type: application/json' -d "{\"note\":\"Smoke test ${RUN}, checked\"}" "${BASE}/screen-rules/${RULE}"
+expect 200 '"active":0' "${BASE}/screen-rules?active=false&purpose=RESEARCH"
 
 # Settings (specs/016-settings/spec.md). A change is put back, so the preview keeps its values.
 expect 200 '"key":"digest.hour_local"' "${BASE}/settings"

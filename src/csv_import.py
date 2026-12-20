@@ -14,12 +14,13 @@ from fastapi import Query, Request
 from fastapi.responses import JSONResponse
 
 import contract
-import first_scores
+import auto_runs
+import properties
 import imports
 import logos
 import models
 from contract import Page, takes
-from core import Cursor, NOW, page, pipeline_mark, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_hosts, read_page
+from core import Cursor, NOW, page, pipeline_mark, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, shared_host_rules, read_page
 from records import BadBody, COMPANY_FIELDS, RESERVED_SOURCES, describe_change, file_name_of, whole_setting
 from roles import READ, WRITE, action
 from runs import STUCK_RUN_FLOOR
@@ -188,12 +189,13 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int
     mapping: dict[str, str] = given["mapping"]
     known = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
     types: dict[str, str] = {row["key"]: row["value_type"] for row in known["results"]}
-    # A domain is taken by an unarchived company, as for a company made by hand, or by an earlier row.
-    existing = await database.prepare("SELECT domain, id FROM company WHERE domain IS NOT NULL AND archived_at IS NULL").all()
-    taken: dict[str, Row] = {row["domain"]: {"company_id": row["id"]} for row in existing["results"]}
+    # A domain is taken by an unarchived company, as for a company made by hand, by any company's property, or by an
+    # earlier row; so is a page of a shared site, which is a property of its own (specs/126-properties/spec.md).
+    existing = await database.prepare(TAKEN).all()
+    taken: dict[str, Row] = {row["site"]: {"company_id": row["id"]} for row in existing["results"]}
     duplicates: list[Row] = result["duplicates"]
     errors: list[Row] = result["errors"]
-    shared = await shared_hosts(database)
+    shared = await shared_host_rules(database)
 
     ready: list[tuple[int, str | None, list[Any]]] = []
     for number, cells in rows:
@@ -203,13 +205,14 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int
             errors.append({"row": number, "error": str(e)})
             continue
         domain: str | None = company["domain"]
-        if domain and domain in taken:
-            duplicates.append({"row": number, "domain": domain, **taken[domain]})
+        site: str | None = domain or company.get("website")
+        if site and site in taken:
+            duplicates.append({"row": number, "domain": domain, **taken[site]})
             continue
-        if domain:
-            taken[domain] = {"of_row": number}
+        if site:
+            taken[site] = {"of_row": number}
         company.update(id=str(uuid.uuid4()), source="CSV", import_batch_id=import_id, pipeline_test=1 if batch["pipeline_test"] else None)
-        statements = [insert(database, "company", company)]
+        statements = [insert(database, "company", company), *properties.primary_writes(database, company["id"], company.get("website"), domain, None)]
         if contact:
             contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1, import_batch_id=import_id)
             statements.append(insert(database, "contact", contact))
@@ -281,14 +284,18 @@ async def process_import(env: Any, import_id: str) -> None:
         import_log(import_id, "finish_not_marked", f"{type(e).__name__}: {e}")
     if batch["pipeline_test"] or not created:
         return None  # a test's companies are never started by themselves, and an import that made none starts nothing
-    # The companies it made are started at once, the newest first, as many as one run of the scheduler starts
-    # (specs/124-first-score-on-website/spec.md). The cap and the budget hold the rest for the scheduler.
+    # The properties it made are started at once, the newest first, as many as auto_run.per_run
+    # (specs/125-run-rules/spec.md). The cap and the budget hold the rest for the scheduler.
     try:
-        await first_scores.start(env)
+        await auto_runs.start(env)
     except Exception as e:
-        import_log(import_id, "first_scores_failed", f"{type(e).__name__}: {e}")
+        import_log(import_id, "auto_runs_failed", f"{type(e).__name__}: {e}")
 
 
+TAKEN = (
+    "SELECT domain AS site, id FROM company WHERE domain IS NOT NULL AND archived_at IS NULL"
+    " UNION ALL SELECT COALESCE(domain, website) AS site, company_id AS id FROM property"
+)
 IMPORT_FINISHED = f"UPDATE import_batch SET finished_at = {NOW}, status = ? WHERE id = ? AND finished_at IS NULL"
 
 

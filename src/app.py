@@ -45,7 +45,8 @@ import ai
 import contract
 import models
 import csv_import
-import first_scores
+import auto_runs
+import properties
 import logos
 import notes  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import questions
@@ -98,7 +99,7 @@ from core import (
     may_delete,
     page,
     reread,
-    shared_hosts,
+    shared_host_rules,
     takes_over,
     unknown_code,
     update,
@@ -129,6 +130,7 @@ from records import (
     MODEL_PRICES,
     RENEWAL_COLUMNS,
     RESERVED_SOURCES,
+    SCREEN_FIELDS,
     SERVICE_CODES,
     SERVICE_FIELDS,
     TASK_CODES,
@@ -149,6 +151,7 @@ from records import (
     price_problem,
     primary_change,
     renewal_problem,
+    screen_rule_problem,
     setting_problem,
     whole_setting,
 )
@@ -515,6 +518,11 @@ async def company_facets(
     return JSONResponse(answer)
 
 
+# The company that holds the site, archived or not: its own domain, or a property with the domain or, for a page of a
+# shared site, the page (specs/126-properties/spec.md, FR-007). Binds: the domain, or the page when it has none.
+HOLDS_SITE = "((archived_at IS NULL AND domain = ?1) OR id IN (SELECT company_id FROM property WHERE domain = ?1 OR (kind = 'SHARED_PAGE' AND website = ?1)))"
+
+
 @app.post("/api/v1/companies", response_model=models.Company, status_code=201)
 @action(WRITE)
 @takes(contract.CompanyCreateBody)
@@ -525,13 +533,13 @@ async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse
         if not (values.get("name") or values.get("website")):
             raise BadBody("name or website is required")
         # A company of the pipeline is not researched by itself, unless the test asks for it, with the stub.
-        test, try_first = pipeline_mark(env, body), pipeline_mark(env, body, "pipeline_first_score")
-        if try_first and not test:
-            raise BadBody("pipeline_first_score comes with pipeline_test")
+        test, try_auto = pipeline_mark(env, body), pipeline_mark(env, body, "pipeline_auto_run")
+        if try_auto and not test:
+            raise BadBody("pipeline_auto_run comes with pipeline_test")
     except BadBody as e:
         return failed(request, "read_company", e)
     values["id"] = str(uuid.uuid4())
-    values["domain"] = derive_domain(values.get("website"), await shared_hosts(db(request)))
+    values["domain"] = derive_domain(values.get("website"), await shared_host_rules(db(request)))
     if test:
         values["pipeline_test"] = 1
     if values.get("geographic_scale"):
@@ -545,15 +553,18 @@ async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse
         return error(request, 400)
 
     try:
-        row = await insert(db(request), "company", values).first()
+        database = db(request)
+        made = properties.primary_writes(database, values["id"], values.get("website"), values["domain"], request.state.identity["id"])
+        results = await database.batch([insert(database, "company", values), *made, database.prepare("SELECT * FROM company WHERE id = ?").bind(values["id"])])
+        row = results[-1]["results"][0]
     except Exception as e:
         if db_status(e) == 409:
-            return await duplicate(request, "domain = ?", values["domain"])
+            return await duplicate(request, HOLDS_SITE, values["domain"] or values.get("website"), archived_too=True)
         return failed(request, "insert_company", e)
-    # A new company has no score: Carmen researches and scores it by itself (specs/112-first-scores/spec.md).
+    # A new property has no score: Carmen researches and scores it by itself (specs/125-run-rules/spec.md, FR-014).
     # The company is stored whatever happens here; the scheduler starts what this could not.
-    if try_first or not test:
-        await first_scores.after_write(env, values["id"], pipeline=test)
+    if try_auto or not test:
+        await auto_runs.after_write(env, values["id"], pipeline=test)
     return JSONResponse(row, status_code=201)
 
 
@@ -594,7 +605,7 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
     except BadBody as e:
         return failed(request, "read_company", e)
     if "website" in values:
-        values["domain"] = derive_domain(values["website"], await shared_hosts(db(request)))
+        values["domain"] = derive_domain(values["website"], await shared_host_rules(db(request)))
 
     try:
         current = await db(request).prepare("SELECT * FROM company WHERE id = ?").bind(company_id).first()
@@ -639,7 +650,7 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
         # The stage has its own entry, so it has its own guard: the entry names the stage it replaced.
         statements.insert(0, edit_guard(db(request), "company", company_id, current, {"stage": changed["stage"]}))
         # Its own statement, which also tells the history who changed it and why.
-        statements.append(set_stage(db(request), company_id, changed["stage"], stages.PERSON, request.state.identity["id"], reason))
+        statements += set_stage(db(request), company_id, changed["stage"], stages.PERSON, request.state.identity["id"], reason)
         moved = f"The stage of {company_label(current)} has changed from {current['stage']} to {changed['stage']}."
         log_change(request, moved, company_id)
         entry = {
@@ -650,6 +661,10 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
             "created_by": request.state.identity["id"],
         }
         statements.append(insert(db(request), "activity", entry))
+    if "website" in changed or "domain" in changed:
+        # The website is the primary property's (specs/126-properties/spec.md), made with it when it is the first.
+        website, domain = values.get("website", current["website"]), values.get("domain", current["domain"])
+        statements += properties.primary_writes(db(request), company_id, website, domain, request.state.identity["id"])
     # Read in the same batch, after the triggers: a stage's hand-off columns are empty again by then.
     statements.append(db(request).prepare("SELECT * FROM company WHERE id = ?").bind(company_id))
     try:
@@ -657,12 +672,12 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
         row = results[-1]["results"][0]
     except Exception as e:
         if db_status(e) == 409:
-            return await duplicate(request, "domain = ?", values.get("domain"))
+            return await duplicate(request, HOLDS_SITE, values.get("domain") or values.get("website"), archived_too=True)
         return failed(request, "update_company", e)
-    # A company that waited for a website is started the moment it gets one (specs/124-first-score-on-website/spec.md).
-    # start decides in its own statement whether it still may: a company with a score or a run is left alone.
+    # A property that waited for a website is started the moment it gets one (specs/125-run-rules/spec.md, FR-014).
+    # start decides in its own statement whether it still may: a property with a score or a run is left alone.
     if changed.get("website"):
-        await first_scores.after_write(request.scope["env"], company_id)  # never raises: the edit is stored
+        await auto_runs.after_write(request.scope["env"], company_id)  # never raises: the edit is stored
     return JSONResponse(row)
 
 
@@ -1355,6 +1370,106 @@ async def update_offering(request: Request, offering_id: str, body: dict[str, An
             await rescore_after(request)
         except Exception as e:
             return failed(request, "rescore_after_offering", e)
+    return JSONResponse(row)
+
+
+# ---- Screening rules (specs/125-run-rules/spec.md) -------------------------------------------------
+
+SCREEN_ORDER = "ORDER BY purpose, subject, match_type, value, id"
+
+
+@app.get("/api/v1/screen-rules", response_model=Page[models.ScreenRule])
+@action(READ)
+async def list_screen_rules(
+    request: Request,
+    purpose: Annotated[str | None, Query(description="Only the rules of this purpose (SRT SCREEN_PURPOSE)", max_length=40)] = None,
+    active: Annotated[bool | None, Query(description="Only the active rules (true) or only those turned off (false)")] = None,
+    limit: int = Query(100, ge=1, le=200),
+    cursor: Cursor = 0,
+) -> JSONResponse:
+    """The screening rules: what blocks a value for a purpose (every paid run, uptime and logo checks, email checks, shared
+    and platform hosts), and what allows it. A value is blocked when an active BLOCK rule of the purpose matches it and
+    no active ALLOW rule of the purpose does."""
+    where, params = ["1 = 1"], list[Any]()
+    if purpose is not None:
+        where.append("purpose = ?")
+        params.append(purpose)
+    if active is not None:
+        where.append("active = ?")
+        params.append(int(active))
+    try:
+        result = await read_page(db(request), f"SELECT * FROM screen_rule WHERE {' AND '.join(where)} {SCREEN_ORDER}", params, limit, cursor)
+    except Exception as e:
+        return failed(request, "list_screen_rules", e)
+    return page(result, limit, cursor)
+
+
+def screen_label(rule: Row) -> str:
+    return f"the screening rule {rule['effect']} {rule['purpose']} {rule['subject']} {rule['match_type']} {rule['value'] or ''}".rstrip()
+
+
+@app.post("/api/v1/screen-rules", response_model=models.ScreenRule, status_code=201)
+@action(MANAGE)
+@takes(models.ScreenBody)
+async def create_screen_rule(request: Request, body: dict[str, Any]) -> JSONResponse:
+    """A new rule. Its value is compared without case and without a final dot: give it in lowercase. A rule of the same
+    purpose, subject, match, and value exists once (409)."""
+    try:
+        values = clean(body, SCREEN_FIELDS)
+        values["value"] = values.get("value") or ""  # an IP_ADDRESS rule has an empty value, which clean reads as none
+        if problem := screen_rule_problem(values):
+            raise BadBody(problem)
+    except BadBody as e:
+        return failed(request, "read_screen_rule", e)
+    values.update(id=str(uuid.uuid4()), built_in=0, created_by=request.state.identity["id"])
+    values["active"] = 1 if values.get("active", True) else 0
+    try:
+        row = await insert(db(request), "screen_rule", values).first()
+    except Exception as e:
+        return failed(request, "insert_screen_rule", e)
+    log_change(request, f"{screen_label(row)[:1].upper()}{screen_label(row)[1:]} was added.", None)
+    return JSONResponse(row, status_code=201)
+
+
+@app.patch("/api/v1/screen-rules/{rule_id}", response_model=models.ScreenRule)
+@action(MANAGE)
+@takes(models.ScreenBody)
+@reread
+async def update_screen_rule(request: Request, rule_id: str, body: dict[str, Any]) -> JSONResponse:
+    """A rule is turned off with active false, never deleted. A built-in rule takes active alone."""
+    try:
+        values = clean(body, SCREEN_FIELDS)
+    except BadBody as e:
+        return failed(request, "read_screen_rule", e)
+    if "value" in values:
+        values["value"] = values["value"] or ""  # as for a new rule
+
+    database = db(request)
+    try:
+        current = await database.prepare("SELECT * FROM screen_rule WHERE id = ?").bind(rule_id).first()
+    except Exception as e:
+        return failed(request, "load_screen_rule", e)
+    if not current:
+        return error(request, 404)
+    if "active" in values:
+        values["active"] = 1 if values["active"] else 0
+    changed = {column: value for column, value in values.items() if value != current[column]}
+    try:
+        if current["built_in"] and set(changed) - {"active"}:
+            raise BadBody("a built-in rule takes active alone")
+        if problem := screen_rule_problem({**current, **changed}):
+            raise BadBody(problem)
+    except BadBody as e:
+        return failed(request, "read_screen_rule", e)
+    if not changed:
+        return JSONResponse(current)
+
+    try:
+        await audit(request, screen_label(current), None, current, changed)  # no company: the Worker log only
+        results = await database.batch([edit_guard(database, "screen_rule", rule_id, current, changed), update(database, "screen_rule", changed, rule_id)])
+        row = results[1]["results"][0]
+    except Exception as e:
+        return failed(request, "update_screen_rule", e)
     return JSONResponse(row)
 
 
@@ -2346,7 +2461,7 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
     statements = [insert(database, "deal", values), *service_links(database, "deal", values["id"], services)]
     # The first deal means the company is in conversation. The change is on the timeline. Always added:
     # the statements apply only to a lead, and the stage that was read may be old.
-    statements.append(set_stage(database, company_id, "PROSPECT", stages.AUTOMATIC, None, "A deal was created.", "stage = 'LEAD'"))
+    moves = set_stage(database, company_id, "PROSPECT", stages.AUTOMATIC, None, "A deal was created.", "stage = 'LEAD'")
     moved = "The stage of this company has changed from LEAD to PROSPECT, because a deal was created."
     if company["stage"] == "LEAD":
         log_change(request, moved, company_id)
@@ -2361,7 +2476,7 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
     # Before the move, and only while the company is still a lead: two first deals leave one entry.
     marks = ", ".join("?" * len(entry))
     sql = f"INSERT INTO activity ({', '.join(entry)}) SELECT {marks} FROM company WHERE id = ? AND stage = 'LEAD'"
-    statements.insert(len(statements) - 1, database.prepare(sql).bind(*entry.values(), company_id))
+    statements += [database.prepare(sql).bind(*entry.values(), company_id), *moves]
     try:
         await database.batch(statements)
         # Read back: the database sets closed_at for a deal created as WON or LOST.
@@ -3161,13 +3276,23 @@ async def fact_types(database: Any, source: str) -> tuple[dict[str, str], str]:
     return {row["key"]: row["value_type"] for row in known["results"]}, source if same and source not in MACHINE_REFUSED else "API"
 
 
-async def find_lead(database: Any, domain: str | None, source: str, source_ref: str | None) -> Row | None:
-    """The company a lead belongs to: the unarchived one with its domain, or else the one this source sent before."""
+# The company whose property is the site: by its domain, or for a page of a shared site by the page (specs/126-properties/spec.md).
+# A site is one company's, archived or not, so a lead never makes a second company for it (decision 16). Binds: the domain, the website.
+SITE_OWNER = (
+    "SELECT company_id AS id FROM property WHERE (?1 IS NOT NULL AND domain = ?1) OR (?1 IS NULL AND kind = 'SHARED_PAGE' AND website = ?2) LIMIT 1"
+)
+
+
+async def find_lead(database: Any, domain: str | None, website: str | None, source: str, source_ref: str | None) -> Row | None:
+    """The company a lead belongs to: the unarchived one with its domain, else the one whose property is the site, or else
+    the one this source sent before."""
     try:
         company: Row | None = None
         if domain:
             sql = "SELECT id FROM company WHERE domain = ? AND archived_at IS NULL"
             company = await database.prepare(sql).bind(domain).first()
+        if not company and (domain or website):
+            company = await database.prepare(SITE_OWNER).bind(domain, website).first()
         if not company and source_ref:
             sql = "SELECT id FROM company WHERE source = ? AND source_ref = ? ORDER BY archived_at IS NOT NULL, created_at LIMIT 1"
             company = await database.prepare(sql).bind(source, source_ref).first()
@@ -3178,7 +3303,7 @@ async def find_lead(database: Any, domain: str | None, source: str, source_ref: 
 
 async def create_lead(env: Any, body: Row) -> Row:
     """Create a company from a lead, or add the lead's contact, note, and facts to the company it matches.
-    A new company is then researched and scored by Carmen itself (specs/112-first-scores/spec.md).
+    A new company's property is then researched and scored by Carmen itself (specs/125-run-rules/spec.md).
     Raises BadBody for a lead that cannot be read, and StepFailed when the database fails."""
     database = env.DB
     lead = clean(body, LEAD_FIELDS)
@@ -3203,11 +3328,11 @@ async def create_lead(env: Any, body: Row) -> Row:
     name: str | None = lead.get("name") or (None if lead.get("website") else contact.get("name") or contact.get("email"))
     if not (name or lead.get("website")):
         raise BadBody("a lead needs a name, a website, or a contact")
-    domain = derive_domain(lead.get("website"), await shared_hosts(database))
+    domain = derive_domain(lead.get("website"), await shared_host_rules(database))
     types, fact_source = await fact_types(database, source)
 
     for attempt in (1, 2):
-        company = await find_lead(database, domain, source, lead.get("source_ref"))
+        company = await find_lead(database, domain, lead.get("website"), source, lead.get("source_ref"))
         company_id: str = company["id"] if company else str(uuid.uuid4())
         statements: list[Any] = []
         known: list[Row] = []
@@ -3220,6 +3345,7 @@ async def create_lead(env: Any, body: Row) -> Row:
         else:
             values = {"id": company_id, "name": name, "website": lead.get("website"), "domain": domain}
             statements.append(insert(database, "company", {**values, "source": source, "source_ref": lead.get("source_ref"), "pipeline_test": 1 if test else None}))
+            statements += properties.primary_writes(database, company_id, lead.get("website"), domain, None)
 
         # The same person is not added twice: matched on the email, or on the name when there is no email.
         who = "email" if contact.get("email") else "name"
@@ -3244,7 +3370,7 @@ async def create_lead(env: Any, body: Row) -> Row:
             if statements:
                 await database.batch(statements)  # all of it or none: one transaction
             if not company and not test:
-                await first_scores.after_write(env, company_id)  # never raises: the lead is stored
+                await auto_runs.after_write(env, company_id)  # never raises: the lead is stored
             return {"company_id": company_id, "created": not company}
         except Exception as e:
             if attempt == 1 and (db_status(e) == 409 or MOVED in str(e)):
@@ -3265,7 +3391,7 @@ async def add_facts(env: Any, body: Row) -> Row:
     try:
         if wanted.get("company_id"):
             company = await database.prepare("SELECT id FROM company WHERE id = ?").bind(wanted["company_id"]).first()
-        elif domain := derive_domain(wanted.get("domain"), await shared_hosts(database)):
+        elif domain := derive_domain(wanted.get("domain"), await shared_host_rules(database)):
             sql = "SELECT id FROM company WHERE domain = ? AND archived_at IS NULL"
             company = await database.prepare(sql).bind(domain).first()
         else:
