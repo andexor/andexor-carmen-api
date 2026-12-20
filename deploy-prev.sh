@@ -362,6 +362,7 @@ expect 200 '"total":' "${BASE}/companies/${OWNER}/facts?latest=true"
 jq -e --arg k "smoke_${RUN}" '[.items[] | select(.key == $k)] == []' "${BODY}" > /dev/null \
     || { echo "FAILED: a fact of property ${PROPERTY} is among the facts of the primary property of company ${OWNER}" >&2; exit 1; }
 echo "ok: answers, facts, and scores are each property's, and the company's combined score is from the property that has one"
+expect 200 '"lead":true' "${BASE}/companies/${ID}/services"  # read again for the checks below
 jq -e --arg lead "${LEAD}" '.total == (.items | length) and ([.items[] | select(.lead) | .service_id] == [$lead])' "${BODY}" > /dev/null \
     || { echo "FAILED: the services of a company have a wrong total, or not the one lead ${LEAD}" >&2; exit 1; }
 # Each service lists its offerings that have a Need, and counts the others (specs/114-offerings/spec.md). The question
