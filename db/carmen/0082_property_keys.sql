@@ -19,9 +19,9 @@
 -- Unused since #352: the primary key (company_id, criterion_id) of rubric_answer and rubric_cleared
 -- Unused since #352: the primary key (company_id, key) of fact_cleared
 
-CREATE TEMP TABLE rubric_answer_aside AS SELECT * FROM rubric_answer;
-CREATE TEMP TABLE rubric_cleared_aside AS SELECT * FROM rubric_cleared;
-CREATE TEMP TABLE fact_cleared_aside AS SELECT * FROM fact_cleared;
+CREATE TABLE rubric_answer_before AS SELECT * FROM rubric_answer;
+CREATE TABLE rubric_cleared_before AS SELECT * FROM rubric_cleared;
+CREATE TABLE fact_cleared_before AS SELECT * FROM fact_cleared;
 
 DROP TABLE rubric_answer;
 DROP TABLE rubric_cleared;
@@ -56,15 +56,15 @@ CREATE TABLE fact_cleared (
 );
 
 INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source, ai_run_id, answered_by, answered_at)
-SELECT company_id, property_id, criterion_id, value, points, source, ai_run_id, answered_by, answered_at FROM rubric_answer_aside;
+SELECT company_id, property_id, criterion_id, value, points, source, ai_run_id, answered_by, answered_at FROM rubric_answer_before;
 INSERT INTO rubric_cleared (company_id, property_id, criterion_id, cleared_by, cleared_at)
-SELECT company_id, property_id, criterion_id, cleared_by, cleared_at FROM rubric_cleared_aside;
+SELECT company_id, property_id, criterion_id, cleared_by, cleared_at FROM rubric_cleared_before;
 INSERT INTO fact_cleared (company_id, property_id, key, cleared_by, cleared_at)
-SELECT company_id, property_id, key, cleared_by, cleared_at FROM fact_cleared_aside;
+SELECT company_id, property_id, key, cleared_by, cleared_at FROM fact_cleared_before;
 
-DROP TABLE rubric_answer_aside;
-DROP TABLE rubric_cleared_aside;
-DROP TABLE fact_cleared_aside;
+DROP TABLE rubric_answer_before;
+DROP TABLE rubric_cleared_before;
+DROP TABLE fact_cleared_before;
 
 CREATE INDEX rubric_answer_ai_run_id_idx ON rubric_answer(ai_run_id);
 CREATE INDEX rubric_answer_company_id_idx ON rubric_answer(company_id);
