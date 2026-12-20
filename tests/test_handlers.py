@@ -2380,7 +2380,7 @@ class ServiceScores(Harness):
         self.put("INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES ('shop', 'c1', 'shop.c1.com', 'SUBDOMAIN', 'LEAD', 0)")
         self.answer(technology="YES", fast="YES")  # the primary property: no Need
         entries = [{"criterion_id": self.technology, "value": "YES"}, {"criterion_id": self.fast, "value": "NO"}]
-        status, found = self.call(api.set_answers, company_id="c1", body={"property_id": "shop", "answers": entries})
+        status, _ = self.call(api.set_answers, company_id="c1", body={"property_id": "shop", "answers": entries})
         self.assertEqual(status, 200)
         values = self.database.link.execute("SELECT property_id, value FROM rubric_answer WHERE criterion_id = ? ORDER BY property_id", (self.fast,)).fetchall()
         self.assertEqual([tuple(row) for row in values], [("p-c1", "YES"), ("shop", "NO")])
