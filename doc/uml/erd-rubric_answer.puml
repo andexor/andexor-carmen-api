@@ -25,25 +25,24 @@ entity property {
 }
 
 entity rubric_answer {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
-  --
+  * company_id : TEXT <<FK>>
+    property_id : TEXT <<FK>>
+  * criterion_id : TEXT <<FK>>
   * value : TEXT
   * points : REAL
   * source : TEXT <<SRT ANSWER_SOURCE>>
     ai_run_id : TEXT <<FK>>
     answered_by : TEXT <<FK>>
   * answered_at : TEXT
-    property_id : TEXT <<FK>>
 }
 
 entity rubric_criterion {
   * id : TEXT <<PK>>
 }
 
-rubric_answer }o--o| property : property_id
 rubric_answer }o--o| app_user : answered_by
 rubric_answer }o--o| ai_run : ai_run_id
 rubric_answer }o--|| rubric_criterion : criterion_id
+rubric_answer }o--o| property : property_id
 rubric_answer }o--|| company : company_id
 @enduml

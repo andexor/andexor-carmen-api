@@ -17,19 +17,18 @@ entity company {
 }
 
 entity fact_cleared {
-  * company_id : TEXT <<PK>> <<FK>>
-  * key : TEXT <<PK>>
-  --
+  * company_id : TEXT <<FK>>
+    property_id : TEXT <<FK>>
+  * key : TEXT
     cleared_by : TEXT <<FK>>
   * cleared_at : TEXT
-    property_id : TEXT <<FK>>
 }
 
 entity property {
   * id : TEXT <<PK>>
 }
 
-fact_cleared }o--o| property : property_id
 fact_cleared }o--o| app_user : cleared_by
+fact_cleared }o--o| property : property_id
 fact_cleared }o--|| company : company_id
 @enduml

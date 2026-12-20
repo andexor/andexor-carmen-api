@@ -123,8 +123,15 @@ expect(c, "DELETE FROM rubric_criterion WHERE id='r1'", True, "deleting a questi
 expect(c, "INSERT OR REPLACE INTO rubric_criterion(id,section,prompt) VALUES('r1','NEED','Replaced')", False, "replacing a question that has services accepted: it keeps them")
 check("the question kept its service", c.execute("SELECT COUNT(*) FROM rubric_criterion_service WHERE criterion_id='r1'").fetchone()[0] == 1)
 check("the answers still point at the rebuilt table", [r[2] for r in c.execute("PRAGMA foreign_key_list(rubric_answer)")].count("rubric_criterion") == 1 and not c.execute("PRAGMA foreign_key_check").fetchall())
-expect(c, "INSERT INTO rubric_answer(company_id,criterion_id,value,points) VALUES('c1','00000000-0000-4000-8000-000000000101','YES',1.0)", False, "manual answer accepted")
-expect(c, "INSERT INTO rubric_answer(company_id,criterion_id,value,points) VALUES('c1','00000000-0000-4000-8000-000000000101','NO',0.0)", True, "second answer in effect for one criterion rejected")
+# An answer is a property's (specs/126-properties/spec.md): one for a property and a question, and another property of
+# the same company answers the same question for itself.
+expect(c, "INSERT INTO property(id,company_id,domain,kind,stage,is_primary) VALUES('pa','c1','acme.example','DOMAIN','LEAD',1), ('pb','c1','shop.acme.example','SUBDOMAIN','LEAD',0)", False, "two properties of one company accepted")
+expect(c, "INSERT INTO rubric_answer(company_id,property_id,criterion_id,value,points) VALUES('c1','pa','00000000-0000-4000-8000-000000000101','YES',1.0)", False, "manual answer accepted")
+expect(c, "INSERT INTO rubric_answer(company_id,property_id,criterion_id,value,points) VALUES('c1','pa','00000000-0000-4000-8000-000000000101','NO',0.0)", True, "second answer in effect for one criterion of a property rejected")
+expect(c, "INSERT INTO rubric_answer(company_id,property_id,criterion_id,value,points) VALUES('c1','pb','00000000-0000-4000-8000-000000000101','NO',0.0)", False, "another property's answer to the same criterion accepted")
+expect(c, "INSERT INTO rubric_answer(company_id,property_id,criterion_id,value,points) VALUES('c2','pa','00000000-0000-4000-8000-000000000102','NO',0.0)", True, "an answer of a property of another company rejected")
+expect(c, "INSERT INTO fact_cleared(company_id,property_id,key) VALUES('c1','pa','cms'), ('c1','pb','cms')", False, "two properties of one company clear the same fact")
+expect(c, "INSERT INTO rubric_cleared(company_id,property_id,criterion_id) VALUES('c1','pa','00000000-0000-4000-8000-000000000102'), ('c1','pb','00000000-0000-4000-8000-000000000102')", False, "two properties of one company clear the same question")
 expect(c, "INSERT INTO ai_model(id,provider,model_id,label) VALUES('m1','CLAUDE','x','No job')", True, "model that can neither research nor score rejected")
 m1 = "00000000-0000-4000-8000-000000000001"
 m2 = "00000000-0000-4000-8000-000000000002"

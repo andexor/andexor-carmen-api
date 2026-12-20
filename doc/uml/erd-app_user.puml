@@ -69,9 +69,6 @@ entity document {
 }
 
 entity fact_cleared {
-  * company_id : TEXT <<PK>> <<FK>>
-  * key : TEXT <<PK>>
-  --
     cleared_by : TEXT <<FK>>
 }
 
@@ -114,16 +111,10 @@ entity qna_answer {
 }
 
 entity rubric_answer {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
-  --
     answered_by : TEXT <<FK>>
 }
 
 entity rubric_cleared {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
-  --
     cleared_by : TEXT <<FK>>
 }
 

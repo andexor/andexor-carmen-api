@@ -389,10 +389,10 @@ class FactCleared(Row):
     """One row of the table fact_cleared."""
 
     company_id: str
+    property_id: str | None
     key: str
     cleared_by: str | None
     cleared_at: str = Field(description="A time in UTC, ISO 8601")
-    property_id: str | None
 
 
 class ImportBatch(Row):
@@ -554,6 +554,7 @@ class RubricAnswer(Row):
     """One row of the table rubric_answer."""
 
     company_id: str
+    property_id: str | None
     criterion_id: str
     value: str
     points: float
@@ -561,17 +562,16 @@ class RubricAnswer(Row):
     ai_run_id: str | None
     answered_by: str | None
     answered_at: str = Field(description="A time in UTC, ISO 8601")
-    property_id: str | None
 
 
 class RubricCleared(Row):
     """One row of the table rubric_cleared."""
 
     company_id: str
+    property_id: str | None
     criterion_id: str
     cleared_by: str | None
     cleared_at: str = Field(description="A time in UTC, ISO 8601")
-    property_id: str | None
 
 
 class RubricCriterion(Row):

@@ -19,13 +19,11 @@ entity ai_run_unknown {
 }
 
 entity rubric_answer {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<FK>>
 }
 
 entity rubric_cleared {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<FK>>
 }
 
 entity rubric_criterion {

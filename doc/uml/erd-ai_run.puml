@@ -100,9 +100,6 @@ entity qna {
 }
 
 entity rubric_answer {
-  * company_id : TEXT <<PK>> <<FK>>
-  * criterion_id : TEXT <<PK>> <<FK>>
-  --
     ai_run_id : TEXT <<FK>>
 }
 

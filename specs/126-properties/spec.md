@@ -8,7 +8,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-19
 
-**Status**: Part 1 (PR 349), Part 2a (PR 350), and Part 2b (PR 351) merged; Part 2c implemented: runs, facts, answers, and scores per property, and the combined scores of a company.
+**Status**: Part 1 (PR 349), Part 2a (PR 350), Part 2b (PR 351), and Part 2c (PR 352) merged: runs, facts, answers, and scores per property, and the combined scores of a company. Migration 0082 keys answers and cleared rows by property.
 
 **Input**: Ed, 2026-12-19, in the design doc "Carmen run rules: properties, screening, and run triggers", with every question answered. It ships with `specs/125-run-rules/spec.md`, in the same four parts. It changes `specs/111-stage-history/spec.md` (a stage is a property's), `specs/110-service-scores/spec.md` (scores are a property's, the company's are combined), `specs/102-company-logo/spec.md` and `specs/026-uptime-checker/spec.md` (a property's site), and `specs/112-first-scores/spec.md` (a property is started).
 
@@ -92,7 +92,7 @@ Author: Ed Jenkins
 - The proposals job of an agreement researches and scores the agreement's property, else the primary property, and proposes the services that property has no agreement for. `GET /api/v1/companies/{id}/proposals` takes `property_id`.
 - Deleting a property rescores its company at once (`scores.rescore_company`), so no combined score stays from a property that is gone.
 - The uptime fact (`uptime_percent`) is stored on the primary property, the one whose site is checked, until Part 2d checks each property.
-- Until a migration-only pull request makes the primary keys of `rubric_answer` and `rubric_cleared` (`company_id`, `criterion_id`) and of `fact_cleared` (`company_id`, `key`) the property's, two properties of one company cannot both answer one question or both clear one fact: the second write is refused with 409. The unique indexes by property already exist, and the code writes by them.
+- Migration `0082` (a migration-only pull request after #352) makes `rubric_answer`, `rubric_cleared`, and `fact_cleared` again without their primary keys by company: the unique indexes by property hold one row for a property and a question or a key, so two properties of one company answer the same question, and clear the same fact, each for itself.
 - A site that research finds (FR-007, second sentence; decision 9) is its own pull request after this one.
 
 ## How this breaks
