@@ -3300,7 +3300,12 @@ class Properties(Harness):
         self.assertEqual((status, body["company_id"]), (409, other["id"]))
         status, row = self.call(properties.update_property, property_id=shop["id"], body={"website": "https://store.acme.com"})
         self.assertEqual((status, row["domain"], row["kind"]), (200, "store.acme.com", "SUBDOMAIN"))
-        self.assertTrue(any("store.acme.com" in entry for entry in self.entries(acme["id"])))
+        said = (
+            'The website of the property acme-shop.com has changed from "https://acme-shop.com" to "https://store.acme.com".'
+            ' The domain of the property acme-shop.com has changed from "acme-shop.com" to "store.acme.com".'
+            " The kind of the property acme-shop.com has changed from DOMAIN to SUBDOMAIN."
+        )
+        self.assertEqual(self.entries(acme["id"])[-1], said)
 
 
 class ScreenRules(Harness):
