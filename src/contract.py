@@ -165,11 +165,12 @@ class CompanyCreateBody(models.CompanyBody):
             " research and score the company by itself, so no model is paid. Default false: a company with no score is researched and scored once."
         ),
     )
-    pipeline_first_score: bool | None = Field(
+    pipeline_auto_run: bool | None = Field(
         None,
         description=(
-            "A testing option for the pipeline's smoke test, accepted in the preview only and only with pipeline_test. With true, the company's"
-            " first research and scoring are started at once with the stub model, which is free, and the result is applied."
+            "A testing option for the pipeline's smoke test, accepted in the preview only and only with pipeline_test. With true, the first"
+            " research and scoring of the company's property (the run trigger FIRST_SCORE) are started at once with the stub model, which is"
+            " free and is not held by the screening rules, and the result is applied."
         ),
     )
 
@@ -626,7 +627,7 @@ class SchedulerRun(Row):
     alerts: int
     applied: int  # scoring results that a cut-off delivery had left unapplied, and this run applied
     proposals: int  # proposals jobs that a completed agreement made due and that this run put on the queue
-    first_scores: int  # companies with no score whose research and scoring this run started by itself
+    auto_runs: int  # properties with no score whose research and scoring this run started by itself (FIRST_SCORE)
     digest: str | None
     failed: list[str]
 

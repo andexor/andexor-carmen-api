@@ -26,21 +26,27 @@ LOGGED_ROWS = 200  # the most rows of a deleted company's history that go to the
 ROWS_A_LINE = 50  # a line of the log has a size limit, and a row can hold a reason of 2000 characters
 
 
-def set_stage(database: Any, company_id: str, new: str, source: str, by: str | None, reason: str | None, still: str = "") -> Any:
-    """The statement that changes the stage of a company. Nothing else writes company.stage: a unit
-    test reads the source for any other writer.
+def set_stage(database: Any, company_id: str, new: str, source: str, by: str | None, reason: str | None, still: str = "") -> list[Any]:
+    """The statements that change the stage of a company and of its primary property. Nothing else writes company.stage:
+    a unit test reads the source for any other writer.
 
     The same statement hands the trigger what the history row says: the source (PERSON or AUTOMATIC),
     the person (none for AUTOMATIC, and for a caller with no user), and the reason. The trigger empties
     the three again. The statement changes nothing while the company already has the stage, so a
     hand-off never waits for a later change. still is a condition in SQL on the company's row, with no
-    values to bind, for a change that holds only in some state.
+    values to bind, for a change that holds only in some state. The primary property follows the company in the
+    second statement, with its own history (specs/126-properties/spec.md), only when the company has the new stage.
     """
     sql = (
         f"UPDATE company SET stage = ?1, stage_change_source = ?2, stage_changed_by = ?3, stage_change_reason = ?4, updated_at = {NOW}"
         " WHERE id = ?5 AND stage IS NOT ?1" + (f" AND {still}" if still else "")
     )
-    return database.prepare(sql).bind(new, source, by if source == PERSON else None, reason, company_id)
+    follow = (
+        f"UPDATE property SET stage = ?1, stage_change_source = ?2, stage_changed_by = ?3, stage_change_reason = ?4, updated_at = {NOW}"
+        " WHERE company_id = ?5 AND is_primary = 1 AND stage IS NOT ?1 AND (SELECT stage FROM company WHERE id = ?5) = ?1"
+    )
+    values = (new, source, by if source == PERSON else None, reason, company_id)
+    return [database.prepare(sql).bind(*values), database.prepare(follow).bind(*values)]
 
 
 def reason_of(body: dict[str, Any]) -> str | None:
@@ -83,7 +89,7 @@ def company_stage_move(request: Request, company_id: str, old: str, new: str, wh
     database = db(request)
     return [
         database.prepare(entry + still).bind(str(uuid.uuid4()), f" to {new}, because {why}.", request.state.identity["id"], company_id),
-        set_stage(database, company_id, new, AUTOMATIC, None, f"{why[:1].upper()}{why[1:]}.", still),
+        *set_stage(database, company_id, new, AUTOMATIC, None, f"{why[:1].upper()}{why[1:]}.", still),
     ]
 
 

@@ -400,12 +400,12 @@ class Applying(unittest.TestCase):
         self.finished("old", "2026-10-01T10:00:00.000Z", applied=True)
         self.put("UPDATE ai_run SET applied_at = '2026-11-01T10:05:00.000Z' WHERE id = 'old'")  # while the research ran
         model = self.get("SELECT ai_model_id FROM ai_run WHERE id = 'old'")[0]
-        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, by_proposals, created_at) VALUES ('jr', 'c1', 'RESEARCH', ?, 'SUCCEEDED', 1, '2026-11-01T10:00:00.000Z')", model)
+        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, run_trigger, created_at) VALUES ('jr', 'c1', 'RESEARCH', ?, 'SUCCEEDED', 'AGREEMENT_COMPLETED', '2026-11-01T10:00:00.000Z')", model)
         self.finished("newer", "2026-11-01T10:10:00.000Z")
-        self.put("UPDATE ai_run SET by_proposals = 1, input_run_id = 'jr' WHERE id = 'newer'")
+        self.put("UPDATE ai_run SET run_trigger = 'AGREEMENT_COMPLETED', input_run_id = 'jr' WHERE id = 'newer'")
         self.assertEqual(asyncio.run(runs.skip_reason(self.database, "newer")), (False, "PERSON_APPLIED"))
         # A run that a person asks for after their apply is not held by it.
-        self.put("UPDATE ai_run SET by_proposals = 0 WHERE id = 'newer'")
+        self.put("UPDATE ai_run SET run_trigger = 'MANUAL' WHERE id = 'newer'")
         self.assertEqual(asyncio.run(runs.skip_reason(self.database, "newer")), (False, None))
 
     def test_a_hand_back_respects_a_persons_fact_and_a_deleted_key(self):

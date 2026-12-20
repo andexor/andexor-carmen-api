@@ -45,6 +45,15 @@ AUD = "a" * 64
 NOW = 1_000_000.0
 
 
+
+
+def shared_rules(*hosts: str) -> list[dict[str, object]]:
+    """SHARED_HOST screening rules for the hosts, as migration 0079 seeds them."""
+    return [{"id": host, "purpose": "SHARED_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": host, "effect": "BLOCK", "active": 1} for host in hosts]
+
+
+SHARED = shared_rules("facebook.com", "fb.com", "instagram.com", "linkedin.com", "x.com", "twitter.com", "youtube.com", "tiktok.com", "yelp.com", "linktr.ee", "nextdoor.com", "pinterest.com", "google.com")
+
 class RoleRule(unittest.TestCase):
     def test_every_role_against_every_action(self):
         expected = {
@@ -313,7 +322,7 @@ class Routes(unittest.TestCase):
 
     def test_a_scheduler_run_with_no_database_fails_as_an_answer(self):
         answer = asyncio.run(scheduler.run_scheduler(SimpleNamespace(DB=None)))
-        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "runs_released": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "first_scores": 0, "digest": None, "failed": ["load_settings"]})
+        self.assertEqual(answer, {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "runs_released": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "auto_runs": 0, "digest": None, "failed": ["load_settings"]})
 
     def test_health_names_the_version_that_answers(self):
         def ask(env: object) -> object:
@@ -384,15 +393,18 @@ class Records(unittest.TestCase):
     def test_a_page_of_a_shared_site_gives_no_domain(self):
         # Two businesses on Facebook are two companies: neither gets the domain facebook.com.
         for website in ("facebook.com/joes-plumbing", "https://www.facebook.com/anns-bakery", "m.facebook.com/x", "https://sites.google.com/view/acme", "linktr.ee/acme", "X.com/acme"):
-            self.assertIsNone(records.derive_domain(website), website)
-        self.assertEqual(records.derive_domain("fox.com"), "fox.com")  # ends in x.com, and is not x.com
-        self.assertEqual(records.derive_domain("notfacebook.com"), "notfacebook.com")
-        # The list is the setting company.shared_hosts; the one in code is only its fallback.
-        self.assertEqual(records.derive_domain("facebook.com/a", "example.org"), "facebook.com")
-        self.assertIsNone(records.derive_domain("pages.example.org/a", " Example.org , other.example "))
-        self.assertIsNone(records.setting_problem("company.shared_hosts", "facebook.com, x.com"))
-        for bad in ("facebook", "facebook.com/page", "https://facebook.com", "a.com,,b.com"):
-            self.assertIsNotNone(records.setting_problem("company.shared_hosts", bad), bad)
+            self.assertIsNone(records.derive_domain(website, SHARED), website)
+        self.assertEqual(records.derive_domain("fox.com", SHARED), "fox.com")  # ends in x.com, and is not x.com
+        self.assertEqual(records.derive_domain("notfacebook.com", SHARED), "notfacebook.com")
+        # The hosts are the SHARED_HOST screening rules (specs/125-run-rules/spec.md, FR-006): an ALLOW rule wins, and
+        # a rule of another purpose or one that is turned off counts for nothing.
+        self.assertEqual(records.derive_domain("facebook.com/a"), "facebook.com")
+        self.assertEqual(records.derive_domain("facebook.com/a", shared_rules("example.org")), "facebook.com")
+        self.assertIsNone(records.derive_domain("pages.example.org/a", shared_rules("example.org", "other.example")))
+        allowed = [*SHARED, {**shared_rules("ours.facebook.com")[0], "effect": "ALLOW"}]
+        self.assertEqual(records.derive_domain("ours.facebook.com/a", allowed), "ours.facebook.com")
+        self.assertEqual(records.derive_domain("facebook.com/a", [{**rule, "active": 0} for rule in SHARED]), "facebook.com")
+        self.assertEqual(records.derive_domain("facebook.com/a", [{**rule, "purpose": "PLATFORM_HOST"} for rule in SHARED]), "facebook.com")
 
     def test_clean_keeps_only_writable_keys(self):
         body = {"name": " Acme ", "city": "", "employee_count": 12, "summary": None, "id": "x", "fit_score": 99, "junk": 1}
@@ -653,9 +665,11 @@ class Records(unittest.TestCase):
         link = sqlite3.connect(":memory:")
         link.executescript(
             "CREATE TABLE company (id TEXT, stage TEXT, updated_at TEXT, stage_change_source TEXT, stage_changed_by TEXT, stage_change_reason TEXT);"
+            "CREATE TABLE property (id TEXT, company_id TEXT, is_primary INTEGER, stage TEXT, updated_at TEXT, stage_change_source TEXT, stage_changed_by TEXT, stage_change_reason TEXT);"
             "CREATE TABLE agreement (id TEXT, company_id TEXT, status TEXT);"
             "CREATE TABLE activity (id TEXT, company_id TEXT, kind TEXT, body TEXT, created_by TEXT);"
             "INSERT INTO company (id, stage, updated_at) VALUES ('c1', 'CUSTOMER', ''), ('c2', 'PROSPECT', ''), ('c3', 'CUSTOMER', '');"
+            "INSERT INTO property (id, company_id, is_primary, stage) VALUES ('p1', 'c1', 1, 'CUSTOMER'), ('p3', 'c3', 1, 'CUSTOMER');"
             "INSERT INTO agreement VALUES ('a1', 'c1', 'COMPLETED'), ('a2', 'c3', 'ACTIVE');"
         )
 
@@ -684,6 +698,8 @@ class Records(unittest.TestCase):
             stages.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
         self.assertEqual(stage("c1"), ("FORMER", ["The stage of this company has changed from CUSTOMER to FORMER, because the last active agreement ended."]))
         self.assertEqual(stage("c3"), ("CUSTOMER", []))
+        # The primary property follows the company, and only when the company moved (specs/126-properties/spec.md).
+        self.assertEqual(link.execute("SELECT id, stage FROM property ORDER BY id").fetchall(), [("p1", "FORMER"), ("p3", "CUSTOMER")])
         self.assertEqual(stage("c2"), ("CUSTOMER", ["The stage of this company has changed from PROSPECT to CUSTOMER, because an agreement became active."]))
         self.assertIn("if no other agreement is still active", "".join(logged.output))
 
@@ -981,7 +997,7 @@ class TrailingDotTest(unittest.TestCase):
             self.assertEqual(records.derive_domain(website), "acme.com", website)
 
     def test_a_shared_site_with_a_dot_at_its_end_still_gives_no_domain(self):
-        self.assertIsNone(records.derive_domain("https://www.facebook.com./joes-plumbing"))
+        self.assertIsNone(records.derive_domain("https://www.facebook.com./joes-plumbing", SHARED))
 
 
 class PipelineTest(unittest.TestCase):

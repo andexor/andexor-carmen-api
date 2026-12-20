@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 import contract
 import pages
+import screens
 from core import app, audit, db, edit_guard, error, failed, reread
 from records import whole_setting
 from roles import READ, WRITE, action
@@ -55,6 +56,9 @@ UPTIME_COUNTS = (
 UPTIME_DUE = (
     f"{UPTIME_COUNTS} WHERE c.stage IN ('LEAD', 'PROSPECT') AND c.archived_at IS NULL AND c.website IS NOT NULL"
     " AND c.domain IS NOT NULL"  # a page on a shared site says nothing about the business, and is not ours to call
+    # A site the SITE_CHECK rules block (a reserved name, an IP address) is not called. The pipeline's companies are, so
+    # that the smoke test checks a name under .example, which never resolves and costs nothing.
+    f" AND (c.pipeline_test = 1 OR NOT {screens.blocked('SITE_CHECK', {'DOMAIN': 'c.domain'})})"
     " GROUP BY c.id HAVING COUNT(u.id) < ?"
     " AND (MAX(u.checked_at) IS NULL OR MAX(u.checked_at) < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
     " ORDER BY MAX(u.checked_at) IS NOT NULL, MAX(u.checked_at), c.created_at DESC LIMIT ?"

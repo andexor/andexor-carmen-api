@@ -21,7 +21,7 @@ import contract
 import notify
 from core import app, db, failed, logger
 from outbox import notification
-from records import dollar_setting
+from records import dollar_setting, whole_setting
 from roles import READ, action
 from scoring import Row
 
@@ -87,34 +87,60 @@ def queued(ahead: str) -> str:
 
 AHEAD_OF_X = "(q.created_at < x.created_at OR (q.created_at = x.created_at AND q.id < x.id))"
 
-# A run x fits when what began today, the queued runs before it, and what it commits are within the budget.
-# Binds: the start of the day, the budget.
-FITS = f"({ESTIMATE_TABLE} SELECT {STARTED_TODAY} + {queued(AHEAD_OF_X)} + {need('x')} <= ?)"
+# The automatic-run policy (specs/125-run-rules/spec.md, FR-012 and FR-013): the research runs that Carmen and service
+# tokens start in a day, from 00:00 UTC, are capped. A person's runs are not counted, and the stub's cost nothing.
+CAP, PER_RUN, SWITCH = "auto_run.daily_cap", "auto_run.per_run", "auto_run.switch"
+DEFAULT_CAP, DEFAULT_PER_RUN = 25, 5  # used only when the settings are missing
+COUNTED = "('SERVICE', 'FIRST_SCORE', 'AGREEMENT_COMPLETED')"
+
+
+def counted(run: str) -> str:
+    """True for a paid research run that counts in auto_run.daily_cap."""
+    return f"({run}.kind = 'RESEARCH' AND {run}.run_trigger IS NOT NULL AND {run}.run_trigger IN {COUNTED} AND {paid(run)})"
+
+
+# The counted runs that began today and the queued ones before x are under the cap, or x is not counted.
+# Binds: the start of the day, the cap.
+UNDER_CAP = (
+    f"(NOT {counted('x')} OR (SELECT COUNT(*) FROM ai_run c WHERE {counted('c')}"
+    f" AND (c.started_at >= ? OR (c.status = 'QUEUED' AND {AHEAD_OF_X.replace('q.', 'c.')}))) < ?)"
+)
+# New counted research runs fit under the cap after every queued one. Binds: the start of the day, how many, the cap.
+CAP_ROOM = f"((SELECT COUNT(*) FROM ai_run c WHERE {counted('c')} AND (c.started_at >= ? OR c.status = 'QUEUED')) + ? <= ?)"
+
+# A run x fits when what began today, the queued runs before it, and what it commits are within the budget, and a
+# counted run is under the cap. Binds: the start of the day, the budget, the start of the day, the cap.
+FITS = f"(({ESTIMATE_TABLE} SELECT {STARTED_TODAY} + {queued(AHEAD_OF_X)} + {need('x')} <= ?) AND {UNDER_CAP})"
 
 # A new run fits after every queued run. Binds: the start of the day, what the new runs are estimated to cost, the budget.
 ROOM = f"({ESTIMATE_TABLE} SELECT {STARTED_TODAY} + {queued('1 = 1')} + ? <= ?)"
 
-# A run x never waits for the budget, and still counts: the stub's, a person's, and a scoring run that was made before its
-# research began, which waits for research that has passed the check with it counted (Ed, 2026-12-19).
+# A run x never waits for the budget or the cap, and still counts in the budget: the stub's, a person's (MANUAL), and a
+# scoring run that was made before its research began, which waits for research that has passed the check with it
+# counted (Ed, 2026-12-19).
 EXEMPT = (
-    f"(NOT {paid('x')} OR x.requested_by IS NOT NULL OR (x.kind = 'SCORING'"
+    f"(NOT {paid('x')} OR x.run_trigger IS 'MANUAL' OR (x.kind = 'SCORING'"
     " AND EXISTS (SELECT 1 FROM ai_run i WHERE i.id = x.input_run_id AND i.started_at >= x.created_at)))"
 )
 
-# Holds a queued run that does not fit now. Binds: the moment, the run, the start of the day, the budget.
+# Holds a queued run that does not fit now. Binds: the moment, the run, the start of the day, the budget, the start of
+# the day, the cap.
 HOLD = f"UPDATE ai_run AS x SET status = 'HELD', held_at = ? WHERE x.id = ? AND x.status = 'QUEUED' AND NOT {EXEMPT} AND NOT {FITS} RETURNING id"
 
 # The held runs in the order they start again: what a person asked for first, then the oldest.
-HELD = "SELECT id FROM ai_run WHERE status = 'HELD' ORDER BY requested_by IS NULL, created_at, id LIMIT ?"
+HELD = "SELECT id FROM ai_run WHERE status = 'HELD' ORDER BY run_trigger IS NOT 'MANUAL', created_at, id LIMIT ?"
 RELEASE_AT_ONCE = 25  # held runs that one run of the scheduler looks at
 
-# Puts a held run back on the queue while it fits after the queued ones. Binds: the run, the start of the day, the budget.
+# Puts a held run back on the queue while it fits after the queued ones. Binds: the run, then those of FITS.
 RELEASE = f"UPDATE ai_run AS x SET status = 'QUEUED' WHERE x.id = ? AND x.status = 'HELD' AND {FITS} RETURNING id"
 REHOLD = "UPDATE ai_run SET status = 'HELD' WHERE id = ? AND status = 'QUEUED'"
 
-WAITING_COMPANIES = (
-    "SELECT COUNT(*) AS n FROM company c WHERE c.archived_at IS NULL AND c.stage <> 'DISQUALIFIED' AND c.pipeline_test = 0"
-    " AND c.fit_score IS NULL AND c.need_score IS NULL AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.company_id = c.id)"
+# The properties that wait for their first score: none of their own, and no run ever (auto_runs.ELIGIBLE, without the
+# screening rules, which a count for an email does not need).
+# Binds: the start of the day, for the counted runs that began today.
+WAITING_PROPERTIES = (
+    f"SELECT (SELECT COUNT(*) FROM ai_run c WHERE {counted('c')} AND c.started_at >= ?) AS counted, COUNT(*) AS n FROM property p JOIN company o ON o.id = p.company_id WHERE o.archived_at IS NULL AND o.pipeline_test = 0"
+    " AND p.fit_score IS NULL AND p.need_score IS NULL AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.property_id = p.id)"
 )
 # A proposals job that waits for room, or for its next try (specs/025-service-proposals/spec.md).
 WAITING_PROPOSALS = "(SELECT COUNT(*) FROM agreement WHERE proposals_due_at IS NOT NULL AND status = 'COMPLETED' AND pipeline_test = 0)"
@@ -142,6 +168,24 @@ async def amount(database: Any) -> float:
     return dollar_setting(found["value"] if found else None, DEFAULT_BUDGET)
 
 
+async def cap(database: Any) -> int:
+    """The most counted research runs of a day (auto_run.daily_cap), or the fallback when the setting is missing."""
+    found = await database.prepare("SELECT value FROM setting WHERE key = ?").bind(CAP).first()
+    return whole_setting(found["value"] if found else None, DEFAULT_CAP, 0)
+
+
+async def fits_bindings(database: Any) -> tuple[str, float, str, int]:
+    """The binds of FITS after the run: the start of the day, the budget, the start of the day, the cap."""
+    today = day_start()
+    return today, await amount(database), today, await cap(database)
+
+
+async def cap_room(database: Any, runs: int) -> bool:
+    """Whether this many new counted research runs fit under today's cap after every queued one."""
+    found = await database.prepare(f"SELECT {CAP_ROOM} AS fits").bind(day_start(), runs, await cap(database)).first()
+    return bool(found and found["fits"])
+
+
 async def estimate_of(database: Any, model_id: str, kind: str) -> float:
     """What a new run of a model and kind is taken to cost: 0 for the stub."""
     sql = f"{ESTIMATE_TABLE} SELECT (SELECT provider FROM ai_model WHERE id = ?1) AS provider, (SELECT cost FROM estimate WHERE ai_model_id = ?1 AND kind = ?2) AS cost"
@@ -160,8 +204,8 @@ async def has_room(database: Any, cost: float) -> bool:
 async def hold_if_over(env: Any, run_id: str) -> bool:
     """Hold a queued run that may wait and does not fit now. True when it was held. Raises when the database fails."""
     database = env.DB
-    budget = await amount(database)
-    held = await database.prepare(HOLD).bind(now_ms(), run_id, day_start(), budget).first()
+    fits = await fits_bindings(database)
+    held = await database.prepare(HOLD).bind(now_ms(), run_id, *fits).first()
     if held:
         budget_log("held", f"run {run_id} waits for a day with room")
         await reached(env)
@@ -203,7 +247,7 @@ async def reached(env: Any) -> None:
         if not recipient:
             return budget_log("not_sent", "the setting digest.recipient is missing, so the budget email is not sent")
         figures = await spent(database)
-        companies = await database.prepare(WAITING_COMPANIES).first()
+        properties = await database.prepare(WAITING_PROPERTIES).bind(day_start()).first()
         subject, body = notify.render(
             "budget",
             date=str(figures["date"]),
@@ -211,7 +255,9 @@ async def reached(env: Any) -> None:
             spent=f"{figures['spent_usd']:.2f}",
             held=str(figures["held_runs"]),
             proposals=str(figures["waiting_proposals"]),
-            companies=str(companies["n"] if companies else 0),
+            properties=str(properties["n"] if properties else 0),
+            counted=str(properties["counted"] if properties else 0),
+            cap=str(await cap(database)),
             resume=str(figures["resume_at"]),
         )
         # One a day: a second message of the day has the same subject, which notification does not send again.
@@ -224,11 +270,11 @@ async def release_held(env: Any) -> int:
     """The scheduler's step: put held runs back on the queue, a person's first and then the oldest, while each fits.
     It stops at the first that does not, so the order holds. Returns how many were put back. Raises when the database fails."""
     database = env.DB
-    budget = await amount(database)
+    fits = await fits_bindings(database)
     found = await database.prepare(HELD).bind(RELEASE_AT_ONCE).all()
     released = 0
     for row in found["results"]:
-        if not await database.prepare(RELEASE).bind(row["id"], day_start(), budget).first():
+        if not await database.prepare(RELEASE).bind(row["id"], *fits).first():
             break
         try:
             await env.RUNS.send({"run_id": row["id"]})

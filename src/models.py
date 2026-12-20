@@ -870,6 +870,18 @@ class RunBody(BaseModel):
     user_note: str | None = None
 
 
+class ScreenBody(BaseModel):
+    """The fields a body may set: records.SCREEN_FIELDS. Which ones a route needs is checked by the code."""
+
+    purpose: str | None = Field(None, description="A code of the SRT domain SCREEN_PURPOSE")
+    subject: str | None = Field(None, description="A code of the SRT domain SCREEN_SUBJECT")
+    match_type: str | None = Field(None, description="A code of the SRT domain SCREEN_MATCH")
+    value: str | None = None
+    effect: str | None = Field(None, description="A code of the SRT domain SCREEN_EFFECT")
+    note: str | None = None
+    active: bool | None = None
+
+
 class ServiceBody(BaseModel):
     """The fields a body may set: records.SERVICE_FIELDS. Which ones a route needs is checked by the code."""
 

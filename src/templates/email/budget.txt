@@ -1,11 +1,11 @@
-Daily AI budget reached on {{date}}
-The paid AI runs of {{date}} (UTC) have reached the daily budget: ${{spent}} of ${{budget}} spent.
+Daily AI budget or run cap reached on {{date}}
+The paid AI runs of {{date}} (UTC) have reached the daily budget or the daily cap of runs: ${{spent}} of ${{budget}} spent, and {{counted}} of {{cap}} research runs started by Carmen and service tokens.
 
 Waiting now:
 - AI runs held for a day with room: {{held}}
 - Proposals jobs waiting for their next try: {{proposals}}
-- Companies with no score that Carmen has not researched yet: {{companies}}
+- Properties with no score that Carmen has not researched yet: {{properties}}
 
 Held runs start again from {{resume}}, the oldest first, as many as the budget of that day covers. A run you start yourself always runs.
 
-To allow more each day, raise the setting ai.daily_budget_usd on the Settings screen.
+To allow more each day, raise the setting ai.daily_budget_usd or auto_run.daily_cap on the Settings screen.

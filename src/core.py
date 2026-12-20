@@ -27,7 +27,8 @@ from starlette.exceptions import HTTPException
 
 import access
 import models
-from records import CHECKER_FACTS, BadBody, LINKS, SHARED_HOSTS, Values, describe_change, encoded
+import screens
+from records import CHECKER_FACTS, BadBody, LINKS, Values, describe_change, encoded
 from roles import ADMIN, DELETE, MACHINE_CALLER, PUBLIC, READ, action, allowed
 from scoring import Row
 
@@ -306,8 +307,8 @@ app = Api(
                 " | No paid model and no email for the marked agreements, whatever options a call gives |\n"
                 "| Create a company that Carmen does not research by itself (preview only) | `pipeline_test` when a company, a lead, or an import is created"
                 " | Free. A company with no score is otherwise researched and scored by Carmen itself, once, with paid models |\n"
-                "| Try the automatic first score for free (preview only) | `pipeline_first_score` with `pipeline_test` when a company is created"
-                " | Free: the stub researches and scores the company at once, and the result is applied |"
+                "| Try an automatic run for free (preview only) | `pipeline_auto_run` with `pipeline_test` when a company is created"
+                " | Free: the stub researches and scores the company's property at once (FIRST_SCORE), and the result is applied |"
             ),
     dependencies=[Depends(authorize)],
     openapi_url=OPENAPI_PATH,
@@ -698,11 +699,13 @@ def may_delete(request: Request, owner_id: object) -> bool:
     return allowed(identity.get("role"), DELETE) or (owner_id is not None and owner_id == identity.get("id"))
 
 
-async def duplicate(request: Request, condition: str, value: str | None) -> JSONResponse:
-    """409 with the id of the unarchived company that already holds the domain."""
+async def duplicate(request: Request, condition: str, value: str | None, archived_too: bool = False) -> JSONResponse:
+    """409 with the id of the company that already holds the domain: an unarchived one, or with archived_too any, the
+    unarchived first."""
     company_id: str | None = None
     try:
-        sql = f"SELECT id FROM company WHERE archived_at IS NULL AND {condition}"
+        where = condition if archived_too else f"archived_at IS NULL AND {condition}"
+        sql = f"SELECT id FROM company WHERE {where} ORDER BY archived_at IS NOT NULL LIMIT 1"
         row = await db(request).prepare(sql).bind(value).first()
         company_id = row["id"] if row else None
     except Exception as e:
@@ -713,18 +716,21 @@ async def duplicate(request: Request, condition: str, value: str | None) -> JSON
     )
 
 
+def screened(request: Request, rule: screens.Rule) -> JSONResponse:
+    """409 for a request that a screening rule blocks (specs/125-run-rules/spec.md, FR-011), naming the rule."""
+    log_error(request, "screened", ValueError(f"blocked by the screening rule {rule['id']}: {rule['purpose']} {rule['subject']} {rule['match_type']} {rule['value']}"))
+    return JSONResponse(
+        {"ok": False, "error": "CONFLICT", "request_id": request.state.request_id, "screen_rule_id": rule["id"]},
+        status_code=409,
+    )
+
+
 # ---- What more than one module reads or writes ----------------------------------------------
 
-async def shared_hosts(database: Any) -> str:
-    """The setting company.shared_hosts: the sites whose pages do not say which business they are, so
-    that they give a company no domain. The fallback when it is missing or cannot be read: a write
-    does not fail because of this setting."""
-    try:
-        row = await database.prepare("SELECT value FROM setting WHERE key = 'company.shared_hosts'").first()
-    except Exception as e:
-        logger.error(json.dumps({"event": "carmen_setting_error", "step": "read_shared_hosts", "error": type(e).__name__}))
-        return SHARED_HOSTS
-    return str(row["value"]) if row else SHARED_HOSTS
+async def shared_host_rules(database: Any) -> list[screens.Rule]:
+    """The SHARED_HOST screening rules: the sites whose pages do not say which business they are, so that they give a
+    company no domain (records.derive_domain; specs/125-run-rules/spec.md, FR-006). Raises when the database fails."""
+    return await screens.rules(database, "SHARED_HOST")
 
 
 def company_label(company: Row) -> str:
