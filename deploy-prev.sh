@@ -349,7 +349,7 @@ expect 200 '"lead":true' "${BASE}/companies/${ID}/services"
 # is the property's, in a migration-only pull request after this one.)
 expect 200 '"lead_service":{"id":"' -X PUT "${JSON[@]}" -d "{\"property_id\":\"${PROPERTY}\",\"answers\":[{\"criterion_id\":\"${SERVICE_QUESTION}\",\"value\":\"NO\"}]}" "${BASE}/companies/${OWNER}/answers"
 expect 200 "\"property_id\":\"${PROPERTY}\"" "${BASE}/companies/${OWNER}/answers?property_id=${PROPERTY}"
-jq -e --arg q "${SERVICE_QUESTION}" '[.items[] | select(.criterion_id == $q) | .value] == ["NO"]' "${BODY}" > /dev/null \
+jq -e --arg q "${SERVICE_QUESTION}" '[.items[] | select(.id == $q) | .value] == ["NO"]' "${BODY}" > /dev/null \
     || { echo "FAILED: the answers of property ${PROPERTY} are not its own" >&2; exit 1; }
 expect 200 '"lead":true' "${BASE}/companies/${OWNER}/services"
 jq -e --arg p "${PROPERTY}" '[.items[] | select(.scored) | .property_id] | length > 0 and all(. == $p)' "${BODY}" > /dev/null \
