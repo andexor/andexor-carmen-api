@@ -34,8 +34,11 @@ entity fact_cleared
 entity import_batch
 entity job_claim
 entity notification
+entity ownership_conflict
 entity property
+entity property_not_related
 entity property_offering
+entity property_ownership_history
 entity property_removed
 entity property_service
 entity property_stage_history
@@ -116,12 +119,21 @@ fact_cleared }o--o| property
 fact_cleared }o--|| company
 import_batch }o--o| app_user
 notification }o--o| agreement
+ownership_conflict }o--o| app_user
+ownership_conflict }o--o| ai_run
+ownership_conflict }o--|| property
+ownership_conflict }o--|| company
+property }o--o| app_user
 property }o--o| app_user
 property }o--o| app_user
 property }o--o| service
 property }o--|| company
+property_not_related }o--o| app_user
+property_not_related }o--|| company
 property_offering }o--|| service_offering
 property_offering }o--|| property
+property_ownership_history }o--o| app_user
+property_ownership_history }o--|| property
 property_removed }o--o| app_user
 property_removed }o--|| company
 property_service }o--|| service

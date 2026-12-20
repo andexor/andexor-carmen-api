@@ -58,6 +58,12 @@ entity fact_cleared {
     property_id : TEXT <<FK>>
 }
 
+entity ownership_conflict {
+  * id : TEXT <<PK>>
+  --
+  * property_id : TEXT <<FK>>
+}
+
 entity property {
   * id : TEXT <<PK>>
   --
@@ -84,11 +90,22 @@ entity property {
     created_by : TEXT <<FK>>
   * created_at : TEXT
   * updated_at : TEXT
+  * ownership : TEXT <<SRT PROPERTY_OWNERSHIP>>
+    ownership_held_at : TEXT
+    ownership_change_source : TEXT
+    ownership_changed_by : TEXT <<FK>>
+    ownership_change_reason : TEXT
 }
 
 entity property_offering {
   * property_id : TEXT <<PK>> <<FK>>
   * offering_id : TEXT <<PK>> <<FK>>
+}
+
+entity property_ownership_history {
+  * id : TEXT <<PK>>
+  --
+  * property_id : TEXT <<FK>>
 }
 
 entity property_service {
@@ -127,11 +144,14 @@ company_service }o--o| property : property_id
 deal }o--o| property : property_id
 enrichment_fact }o--o| property : property_id
 fact_cleared }o--o| property : property_id
+ownership_conflict }o--|| property : property_id
+property }o--o| app_user : ownership_changed_by
 property }o--o| app_user : created_by
 property }o--o| app_user : stage_changed_by
 property }o--o| service : lead_service_id
 property }o--|| company : company_id
 property_offering }o--|| property : property_id
+property_ownership_history }o--|| property : property_id
 property_service }o--|| property : property_id
 property_stage_history }o--|| property : property_id
 rubric_answer }o--o| property : property_id

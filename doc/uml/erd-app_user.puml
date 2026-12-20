@@ -78,11 +78,31 @@ entity import_batch {
     created_by : TEXT <<FK>>
 }
 
+entity ownership_conflict {
+  * id : TEXT <<PK>>
+  --
+    resolved_by : TEXT <<FK>>
+}
+
 entity property {
   * id : TEXT <<PK>>
   --
     stage_changed_by : TEXT <<FK>>
     created_by : TEXT <<FK>>
+    ownership_changed_by : TEXT <<FK>>
+}
+
+entity property_not_related {
+  * company_id : TEXT <<PK>> <<FK>>
+  * host : TEXT <<PK>>
+  --
+    decided_by : TEXT <<FK>>
+}
+
+entity property_ownership_history {
+  * id : TEXT <<PK>>
+  --
+    changed_by : TEXT <<FK>>
 }
 
 entity property_removed {
@@ -146,8 +166,12 @@ deal }o--o| app_user : owner_id
 document }o--o| app_user : uploaded_by
 fact_cleared }o--o| app_user : cleared_by
 import_batch }o--o| app_user : created_by
+ownership_conflict }o--o| app_user : resolved_by
+property }o--o| app_user : ownership_changed_by
 property }o--o| app_user : created_by
 property }o--o| app_user : stage_changed_by
+property_not_related }o--o| app_user : decided_by
+property_ownership_history }o--o| app_user : changed_by
 property_removed }o--o| app_user : removed_by
 property_stage_history }o--o| app_user : changed_by
 qna }o--o| app_user : created_by

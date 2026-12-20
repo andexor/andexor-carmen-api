@@ -129,10 +129,21 @@ entity import_batch {
   * id : TEXT <<PK>>
 }
 
+entity ownership_conflict {
+  * id : TEXT <<PK>>
+  --
+  * company_id : TEXT <<FK>>
+}
+
 entity property {
   * id : TEXT <<PK>>
   --
   * company_id : TEXT <<FK>>
+}
+
+entity property_not_related {
+  * company_id : TEXT <<PK>> <<FK>>
+  * host : TEXT <<PK>>
 }
 
 entity property_removed {
@@ -186,7 +197,9 @@ deal }o--|| company : company_id
 document }o--|| company : company_id
 enrichment_fact }o--|| company : company_id
 fact_cleared }o--|| company : company_id
+ownership_conflict }o--|| company : company_id
 property }o--|| company : company_id
+property_not_related }o--|| company : company_id
 property_removed }o--|| company : company_id
 qna }o--|| company : company_id
 rubric_answer }o--|| company : company_id
