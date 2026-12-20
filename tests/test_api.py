@@ -659,18 +659,19 @@ class Records(unittest.TestCase):
         self.assertEqual(len(sent), 2)
 
     def test_a_stage_move_is_decided_where_it_is_written(self):
-        # Run on SQLite itself: the move follows what is stored at the moment of the write, not what was read.
+        # Run on SQLite itself: the move follows what is stored at the moment of the write, not what was read. A stage is
+        # a property's, and only that property moves (specs/126-properties/spec.md, decision 4).
         import sqlite3
 
         link = sqlite3.connect(":memory:")
         link.executescript(
-            "CREATE TABLE company (id TEXT, stage TEXT, updated_at TEXT, stage_change_source TEXT, stage_changed_by TEXT, stage_change_reason TEXT);"
-            "CREATE TABLE property (id TEXT, company_id TEXT, is_primary INTEGER, stage TEXT, updated_at TEXT, stage_change_source TEXT, stage_changed_by TEXT, stage_change_reason TEXT);"
-            "CREATE TABLE agreement (id TEXT, company_id TEXT, status TEXT);"
+            "CREATE TABLE property (id TEXT, company_id TEXT, domain TEXT, website TEXT, stage TEXT, updated_at TEXT, stage_change_source TEXT, stage_changed_by TEXT, stage_change_reason TEXT);"
+            "CREATE TABLE agreement (id TEXT, company_id TEXT, property_id TEXT, status TEXT);"
             "CREATE TABLE activity (id TEXT, company_id TEXT, kind TEXT, body TEXT, created_by TEXT);"
-            "INSERT INTO company (id, stage, updated_at) VALUES ('c1', 'CUSTOMER', ''), ('c2', 'PROSPECT', ''), ('c3', 'CUSTOMER', '');"
-            "INSERT INTO property (id, company_id, is_primary, stage) VALUES ('p1', 'c1', 1, 'CUSTOMER'), ('p3', 'c3', 1, 'CUSTOMER');"
-            "INSERT INTO agreement VALUES ('a1', 'c1', 'COMPLETED'), ('a2', 'c3', 'ACTIVE');"
+            "INSERT INTO property (id, company_id, domain, stage) VALUES ('p1', 'c1', 'one.com', 'CUSTOMER'), ('p2', 'c2', 'two.com', 'PROSPECT'),"
+            " ('p3', 'c3', 'three.com', 'CUSTOMER'), ('p4', 'c3', 'four.com', 'CUSTOMER');"
+            # p3 has an active agreement; p4 has none, though its company's other property does.
+            "INSERT INTO agreement VALUES ('a1', 'c1', 'p1', 'COMPLETED'), ('a2', 'c3', 'p3', 'ACTIVE');"
         )
 
         class Real:
@@ -683,25 +684,28 @@ class Records(unittest.TestCase):
 
         request = core.job_request(SimpleNamespace(DB=Real()), "scheduler")
 
-        def stage(company_id: str) -> tuple[str, list[str]]:
-            entries = [row[0] for row in link.execute("SELECT body FROM activity WHERE company_id = ?", (company_id,))]
-            return link.execute("SELECT stage FROM company WHERE id = ?", (company_id,)).fetchone()[0], entries
+        def stage(property_id: str) -> tuple[str, list[str]]:
+            entries = [row[0] for row in link.execute("SELECT body FROM activity WHERE company_id = (SELECT company_id FROM property WHERE id = ?)", (property_id,))]
+            return link.execute("SELECT stage FROM property WHERE id = ?", (property_id,)).fetchone()[0], entries
 
+        ended = "the last active agreement of the property ended"
         with self.assertLogs(core.logger, "INFO") as logged:
-            # No agreement of c1 is active: it becomes a former customer, with one entry.
-            stages.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
-            # c3 still has an active agreement: nothing moves and nothing is written.
-            stages.company_stage_move(request, "c3", "CUSTOMER", "FORMER", "the last active agreement ended", sure=False)
-            # c2 was read as a lead but is a prospect by now: it still becomes a customer, and the entry names PROSPECT.
-            stages.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
-            # A second move of c2 finds it a customer already: no second entry.
-            stages.company_stage_move(request, "c2", "LEAD", "CUSTOMER", "an agreement became active")
-        self.assertEqual(stage("c1"), ("FORMER", ["The stage of this company has changed from CUSTOMER to FORMER, because the last active agreement ended."]))
-        self.assertEqual(stage("c3"), ("CUSTOMER", []))
-        # The primary property follows the company, and only when the company moved (specs/126-properties/spec.md).
-        self.assertEqual(link.execute("SELECT id, stage FROM property ORDER BY id").fetchall(), [("p1", "FORMER"), ("p3", "CUSTOMER")])
-        self.assertEqual(stage("c2"), ("CUSTOMER", ["The stage of this company has changed from PROSPECT to CUSTOMER, because an agreement became active."]))
-        self.assertIn("if no other agreement is still active", "".join(logged.output))
+            # No agreement of p1 is active: it becomes a former customer, with one entry.
+            stages.property_stage_move(request, "c1", "p1", "CUSTOMER", "FORMER", ended, sure=False)
+            # p3 still has an active agreement: nothing moves and nothing is written.
+            stages.property_stage_move(request, "c3", "p3", "CUSTOMER", "FORMER", ended, sure=False)
+            # p2 was read as a lead but is a prospect by now: it still becomes a customer, and the entry names PROSPECT.
+            stages.property_stage_move(request, "c2", "p2", "LEAD", "CUSTOMER", "an agreement became active")
+            # A second move of p2 finds it a customer already: no second entry.
+            stages.property_stage_move(request, "c2", "p2", "LEAD", "CUSTOMER", "an agreement became active")
+        self.assertEqual(stage("p1"), ("FORMER", [f"The stage of the property one.com has changed from CUSTOMER to FORMER, because {ended}."]))
+        self.assertEqual(stage("p3"), ("CUSTOMER", []))
+        self.assertEqual(stage("p2"), ("CUSTOMER", ["The stage of the property two.com has changed from PROSPECT to CUSTOMER, because an agreement became active."]))
+        # The other property's active agreement does not hold p4: its own agreements decide.
+        stages.property_stage_move(request, "c3", "p4", "CUSTOMER", "FORMER", ended, sure=False)
+        self.assertEqual(stage("p4")[0], "FORMER")
+        self.assertEqual(stage("p3")[0], "CUSTOMER")
+        self.assertIn("if no other agreement of the property is still active", "".join(logged.output))
 
     def test_two_questions_with_one_wording_stay_two_answers(self):
         start = core.answer_subject({"q1": "Is it so?", "q2": "Is it so?"})

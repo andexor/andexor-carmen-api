@@ -83,6 +83,7 @@ DEAL_FIELDS: dict[str, type] = {
     **dict.fromkeys(
         (
             "company_id",
+            "property_id",
             "name",
             "stage",
             "engagement_model",
@@ -101,6 +102,7 @@ AGREEMENT_FIELDS: dict[str, type] = {
     **dict.fromkeys(
         (
             "company_id",
+            "property_id",
             "deal_id",
             "parent_agreement_id",
             "type",
@@ -134,6 +136,8 @@ MODEL_PRICES = ("input_usd_per_mtok", "output_usd_per_mtok", "search_usd_per_tho
 MOST_PRICE = 1_000  # US dollars for one million tokens, or for a thousand searches: more is a typing mistake
 RUN_FIELDS: dict[str, type] = {"user_rating": int, "user_note": str}
 # A screening rule (specs/125-run-rules/spec.md, FR-007): a built-in rule takes active alone.
+# A property of a company (specs/126-properties/spec.md, FR-013). Its domain and kind come from its website (properties.match).
+PROPERTY_FIELDS: dict[str, type] = {**dict.fromkeys(("website", "stage", "disqualified_reason"), str), "is_primary": bool}
 SCREEN_FIELDS: dict[str, type] = {**dict.fromkeys(("purpose", "subject", "match_type", "value", "effect", "note"), str), "active": bool}
 
 # Fact sources that only Carmen's own importer and uptime checker write. Undo of an import does not
@@ -144,7 +148,8 @@ RESERVED_SOURCES = ("CSV", "UPTIME_CHECK")
 AUTOMATIC_KINDS = ("STAGE_CHANGE", "SCORE_CHANGE", "SYSTEM")
 
 # Columns that hold a code, and the System Reference Table (SRT) domain of each.
-COMPANY_CODES = {"stage": "COMPANY_STAGE", "source": "LEAD_SOURCE", "meeting_mode": "MEETING_MODE", "geographic_scale": "GEOGRAPHIC_SCALE"}
+# A company's stage in a create or an edit is its primary property's (specs/126-properties/spec.md).
+COMPANY_CODES = {"stage": "PROPERTY_STAGE", "source": "LEAD_SOURCE", "meeting_mode": "MEETING_MODE", "geographic_scale": "GEOGRAPHIC_SCALE"}
 CONTACT_CODES = {"role": "CONTACT_ROLE"}
 ACTIVITY_CODES = {"kind": "ACTIVITY_KIND"}
 TASK_CODES = {"status": "TASK_STATUS"}
@@ -160,10 +165,11 @@ AGREEMENT_CODES = {
 }
 MODEL_CODES = {"provider": "AI_PROVIDER"}
 CRITERION_CODES = {"section": "RUBRIC_SECTION", "answer_type": "ANSWER_TYPE"}
+PROPERTY_CODES = {"stage": "PROPERTY_STAGE"}
 SCREEN_CODES = {"purpose": "SCREEN_PURPOSE", "subject": "SCREEN_SUBJECT", "match_type": "SCREEN_MATCH", "effect": "SCREEN_EFFECT"}
 # Every column that holds a code. A change log sentence shows such a value without quotation marks.
 CODE_COLUMNS = frozenset({"currency"}).union(
-    COMPANY_CODES, CONTACT_CODES, ACTIVITY_CODES, TASK_CODES, SERVICE_CODES, DEAL_CODES, AGREEMENT_CODES, MODEL_CODES, CRITERION_CODES, SCREEN_CODES
+    COMPANY_CODES, CONTACT_CODES, ACTIVITY_CODES, TASK_CODES, SERVICE_CODES, DEAL_CODES, AGREEMENT_CODES, MODEL_CODES, CRITERION_CODES, SCREEN_CODES, PROPERTY_CODES
 )
 
 
@@ -391,6 +397,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "contact_id": ("contact", "COALESCE(name, email)"),
     "primary_contact_id": ("contact", "COALESCE(name, email)"),
     "company_id": ("company", "COALESCE(name, domain)"),
+    "property_id": ("property", "COALESCE(domain, website)"),
     "deal_id": ("deal", "name"),
     "agreement_id": ("agreement", "COALESCE(title, type)"),
     "parent_agreement_id": ("agreement", "COALESCE(title, type)"),

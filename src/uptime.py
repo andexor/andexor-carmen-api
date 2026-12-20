@@ -42,8 +42,11 @@ UPTIME_SETTINGS = {
 UPTIME_SCAN = 2
 
 
+# The stage is the primary property's, whose site the company's website is (specs/126-properties/spec.md); the checks
+# become each property's in Part 2d.
+PRIMARY_STAGE = "(SELECT stage FROM property WHERE company_id = c.id AND is_primary = 1)"
 UPTIME_COUNTS = (
-    "SELECT c.id, c.website, c.domain, c.stage, c.archived_at, COUNT(u.id) AS checks, COALESCE(SUM(u.up), 0) AS ups,"
+    f"SELECT c.id, c.website, c.domain, {PRIMARY_STAGE} AS stage, c.archived_at, COUNT(u.id) AS checks, COALESCE(SUM(u.up), 0) AS ups,"
     " (SELECT x.id FROM uptime_check x WHERE x.company_id = c.id ORDER BY x.checked_at DESC, x.id DESC LIMIT 1) AS newest,"
     " (SELECT f.value FROM enrichment_fact f WHERE f.company_id = c.id AND f.key = 'uptime_percent'"
     " ORDER BY f.observed_at DESC, f.created_at DESC LIMIT 1) AS stored"
@@ -54,7 +57,7 @@ UPTIME_COUNTS = (
 # Due: a lead or a prospect whose days are not full and whose last check is about a day old. A
 # company that was never checked comes first, the newest first.
 UPTIME_DUE = (
-    f"{UPTIME_COUNTS} WHERE c.stage IN ('LEAD', 'PROSPECT') AND c.archived_at IS NULL AND c.website IS NOT NULL"
+    f"{UPTIME_COUNTS} WHERE {PRIMARY_STAGE} IN ('LEAD', 'PROSPECT') AND c.archived_at IS NULL AND c.website IS NOT NULL"
     " AND c.domain IS NOT NULL"  # a page on a shared site says nothing about the business, and is not ours to call
     # A site the SITE_CHECK rules block (a reserved name, an IP address) is not called. The pipeline's companies are, so
     # that the smoke test checks a name under .example, which never resolves and costs nothing.
@@ -86,7 +89,8 @@ UPTIME_FACT = (
 # A scheduled check holds in its own insert everything that made the company due: it is still there,
 # still to be measured, with the website that was checked, with days left, and not checked lately.
 STILL_DUE = (
-    "EXISTS (SELECT 1 FROM company WHERE id = ? AND website IS ? AND archived_at IS NULL AND stage IN ('LEAD', 'PROSPECT'))"
+    "EXISTS (SELECT 1 FROM company c WHERE id = ? AND website IS ? AND archived_at IS NULL"
+    f" AND {PRIMARY_STAGE} IN ('LEAD', 'PROSPECT'))"
     " AND (SELECT COUNT(*) FROM uptime_check WHERE company_id = ?) < ?"
     " AND NOT EXISTS (SELECT 1 FROM uptime_check WHERE company_id = ? AND checked_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
 )
@@ -204,9 +208,11 @@ async def start_uptime(request: Request, company_id: str) -> JSONResponse:
             "SELECT CASE WHEN (SELECT COUNT(*) FROM uptime_check WHERE company_id = ?1) = ?2 AND (SELECT id FROM uptime_check"
             " WHERE company_id = ?1 ORDER BY checked_at DESC, id DESC LIMIT 1) IS ?3 THEN 1 ELSE abs(-9223372036854775808) END"
         )
-        read = {column: company[column] for column in ("website", "stage", "archived_at")}
+        read = {column: company[column] for column in ("website", "archived_at")}
+        stage = f"SELECT CASE WHEN EXISTS (SELECT 1 FROM company c WHERE id = ?1 AND {PRIMARY_STAGE} IS ?2) THEN 1 ELSE abs(-9223372036854775808) END"
         statements: list[Any] = [
             edit_guard(database, "company", company_id, company, read),
+            database.prepare(stage).bind(company_id, company["stage"]),
             database.prepare(same).bind(company_id, company["checks"], company["newest"]),
         ]
         if company["checks"]:

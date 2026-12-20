@@ -35,6 +35,7 @@ import logos  # noqa: E402
 import notes  # noqa: E402
 import outbox  # noqa: E402
 import preferences  # noqa: E402
+import properties  # noqa: E402
 import proposals  # noqa: E402
 import questions  # noqa: E402
 import reports  # noqa: E402
@@ -42,6 +43,8 @@ import runs  # noqa: E402
 import scheduler  # noqa: E402
 import scores  # noqa: E402
 import scoring  # noqa: E402
+import screens  # noqa: E402
+import screening  # noqa: E402
 import stages  # noqa: E402
 import uptime  # noqa: E402
 import gen_models  # noqa: E402
@@ -183,6 +186,19 @@ class Harness(unittest.TestCase):
         self.worker: Any = type("Env", (), {"DB": self.database, "RUNS": type("Queue", (), {"send": self.send})()})()
         core.logger.disabled = True  # every change writes its log line; the lines are not what is tested here
         self.addCleanup(lambda: setattr(core.logger, "disabled", False))
+
+    def stage(self, company: str, stage: str, domain: str | None = None) -> str:
+        """Give a company a primary property in a stage, or move its primary property there by plain SQL; the company shows
+        the combined stage of its properties (specs/126-properties/spec.md). Answers the property's id."""
+        found = self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", company)
+        if found:
+            self.put("UPDATE property SET stage = ? WHERE id = ?", stage, found[0][0])
+            return found[0][0]
+        self.put(
+            "INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES (?, ?, ?, 'DOMAIN', ?, 1)",
+            f"p-{company}", company, domain or f"{company}.com", stage,
+        )
+        return f"p-{company}"
 
     def put(self, sql: str, *values: object) -> None:
         self.database.link.execute(sql, values)
@@ -439,29 +455,51 @@ class Handlers(Harness):
     # ---- Stages ----
 
     def test_an_agreement_made_active_makes_a_customer_also_when_the_other_one_just_ended(self):
-        self.put("UPDATE company SET stage = 'CUSTOMER' WHERE id = 'c1'")
-        fields = "(id, company_id, type, status, renewal_policy, end_basis, end_date)"
+        self.stage("c1", "CUSTOMER")
+        fields = "(id, company_id, property_id, type, status, renewal_policy, end_basis, end_date)"
         rest = "'ONE_TIME', 'SIGNED_CONTRACT', '2030-01-01'"
-        self.put(f"INSERT INTO agreement {fields} VALUES ('y', 'c1', 'MSA', 'ACTIVE', {rest}), ('x', 'c1', 'SOW', 'DRAFT', {rest})")
-        # Between the read (a customer) and the write, the other agreement ends and the company becomes FORMER.
-        self.database.between = lambda: self.database.link.executescript("UPDATE agreement SET status = 'TERMINATED' WHERE id = 'y'; UPDATE company SET stage = 'FORMER' WHERE id = 'c1';")
+        self.put(f"INSERT INTO agreement {fields} VALUES ('y', 'c1', 'p-c1', 'MSA', 'ACTIVE', {rest}), ('x', 'c1', 'p-c1', 'SOW', 'DRAFT', {rest})")
+        # Between the read (a customer) and the write, the other agreement ends and the property becomes FORMER.
+        self.database.between = lambda: self.database.link.executescript("UPDATE agreement SET status = 'TERMINATED' WHERE id = 'y'; UPDATE property SET stage = 'FORMER' WHERE id = 'p-c1';")
         self.assertEqual(self.call(api.update_agreement, agreement_id="x", body={"status": "ACTIVE"})[0], 200)
-        self.assertEqual(self.get("SELECT stage FROM company WHERE id = 'c1'"), ["CUSTOMER"])
-        self.assertIn("The stage of this company has changed from FORMER to CUSTOMER, because an agreement became active.", self.entries())
+        self.assertEqual(self.get("SELECT stage FROM property WHERE id = 'p-c1'"), ["CUSTOMER"])
+        self.assertIn("The stage of the property c1.com has changed from FORMER to CUSTOMER, because an agreement became active.", self.entries())
 
     def test_a_customer_gets_no_stage_entry_from_one_more_active_agreement(self):
-        self.put("UPDATE company SET stage = 'CUSTOMER' WHERE id = 'c1'")
+        self.stage("c1", "CUSTOMER")
         body = {"company_id": "c1", "type": "SOW", "status": "ACTIVE", "renewal_policy": "ONE_TIME", "end_basis": "SIGNED_CONTRACT", "end_date": "2030-01-01"}
         self.assertEqual(self.call(api.create_agreement, body=body)[0], 201)
         self.assertEqual(self.entries(), [])
 
     def test_a_first_deal_writes_its_stage_entry_only_when_the_stage_moved(self):
+        self.stage("c1", "LEAD")
+        self.stage("c2", "LEAD")
         self.assertEqual(self.call(api.create_deal, body={"company_id": "c1", "name": "First"})[0], 201)
-        self.assertEqual(self.entries(), ["The stage of this company has changed from LEAD to PROSPECT, because a deal was created."])
-        # Another deal got there in the same moment: this one read LEAD, but the company is a prospect already.
-        self.later("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c2'")
+        self.assertEqual(self.entries(), ["The stage of the property c1.com has changed from LEAD to PROSPECT, because a deal was created."])
+        self.assertEqual(self.get("SELECT property_id FROM deal WHERE company_id = 'c1'"), ["p-c1"])  # the company's only property
+        # Another deal got there in the same moment: this one read LEAD, but the property is a prospect already.
+        self.later("UPDATE property SET stage = 'PROSPECT' WHERE id = 'p-c2'")
         self.assertEqual(self.call(api.create_deal, body={"company_id": "c2", "name": "Second"})[0], 201)
         self.assertEqual(self.entries("c2"), [])
+
+    def test_a_deal_moves_its_own_property_and_names_one_when_the_company_has_several(self):
+        # specs/126-properties/spec.md, decisions 4 and 11.
+        self.stage("c1", "LEAD")
+        self.put("INSERT INTO property (id, company_id, domain, kind, stage) VALUES ('shop', 'c1', 'shop.c1.com', 'SUBDOMAIN', 'LEAD')")
+        status, _ = self.call(api.create_deal, body={"company_id": "c1", "name": "Which"})
+        self.assertEqual(status, 400)  # several properties and none named
+        self.assertEqual(self.call(api.create_deal, body={"company_id": "c1", "name": "Shop", "property_id": "shop"})[0], 201)
+        self.assertEqual(self.get("SELECT id || ' ' || stage FROM property WHERE company_id = 'c1' ORDER BY id"), ["p-c1 LEAD", "shop PROSPECT"])
+        # The company shows the most advanced stage of its properties.
+        self.assertEqual(self.call(api.get_company, company_id="c1")[1]["stage"], "PROSPECT")
+        # A property of another company is refused.
+        self.stage("c2", "LEAD")
+        with unittest.mock.patch.object(core, "log_error"):
+            self.assertEqual(self.call(api.create_deal, body={"company_id": "c1", "name": "Wrong", "property_id": "p-c2"})[0], 400)
+        # A company with no property gets a deal and moves nothing: it is a LEAD until it has one.
+        self.put("INSERT INTO company (id, name) VALUES ('c9', 'Nosite')")
+        self.assertEqual(self.call(api.create_deal, body={"company_id": "c9", "name": "Early"})[0], 201)
+        self.assertEqual((self.entries("c9"), self.call(api.get_company, company_id="c9")[1]["stage"]), ([], "LEAD"))
 
     # ---- Deletes and the archive ----
 
@@ -618,11 +656,11 @@ class Handlers(Harness):
         self.assertEqual(self.call(api.update_fact, "u1", fact_id="f1", body={"value": "soon"})[0], 400)
 
     def test_the_stage_follows_an_ended_agreement_also_when_it_changed_after_the_read(self):
-        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
-        self.put("INSERT INTO agreement (id, company_id, type, status, renewal_policy, end_basis, end_date) VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'ONE_TIME', 'SIGNED_CONTRACT', '2027-01-01')")
-        self.later("UPDATE company SET stage = 'CUSTOMER' WHERE id = 'c1'")
+        self.stage("c1", "PROSPECT")
+        self.put("INSERT INTO agreement (id, company_id, property_id, type, status, renewal_policy, end_basis, end_date) VALUES ('a1', 'c1', 'p-c1', 'MSA', 'ACTIVE', 'ONE_TIME', 'SIGNED_CONTRACT', '2027-01-01')")
+        self.later("UPDATE property SET stage = 'CUSTOMER' WHERE id = 'p-c1'")
         self.assertEqual(self.call(api.update_agreement, "u1", agreement_id="a1", body={"status": "TERMINATED"})[0], 200)
-        self.assertEqual(self.get("SELECT stage FROM company WHERE id = 'c1'"), ["FORMER"])
+        self.assertEqual(self.get("SELECT stage FROM property WHERE id = 'p-c1'"), ["FORMER"])
 
     def test_a_record_added_under_an_agreement_while_it_is_deleted_is_a_conflict(self):
         self.put("INSERT INTO agreement (id, company_id, type) VALUES ('a1', 'c1', 'MSA')")
@@ -822,14 +860,15 @@ class Handlers(Harness):
         self.assertIsNotNone(send("Renewal: Hosting ends 2027-03-15"))
 
     def test_the_scheduler_counts_only_the_agreements_it_ended(self):
-        self.put("UPDATE company SET stage = 'CUSTOMER'")
-        fields = "(id, company_id, type, status, renewal_policy, end_basis, end_date, term_months)"
-        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'MSA', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-11-01', 6), ('a2', 'c2', 'MSA', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-11-01', 6)")
+        self.stage("c1", "CUSTOMER")
+        self.stage("c2", "CUSTOMER")
+        fields = "(id, company_id, property_id, type, status, renewal_policy, end_basis, end_date, term_months)"
+        self.put(f"INSERT INTO agreement {fields} VALUES ('a1', 'c1', 'p-c1', 'MSA', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-11-01', 6), ('a2', 'c2', 'p-c2', 'MSA', 'ACTIVE', 'APPROVAL', 'SIGNED_CONTRACT', '2026-11-01', 6)")
         self.later("UPDATE agreement SET end_date = '2027-05-01' WHERE id = 'a2'")  # its renewal is approved in between
         counts = asyncio.run(scheduler.end_agreements(type("Env", (), {"DB": self.database})(), "2026-11-29"))
         self.assertEqual(counts, {"COMPLETED": 0, "EXPIRED": 1})
         self.assertEqual(self.get("SELECT status FROM agreement ORDER BY id"), ["EXPIRED", "ACTIVE"])
-        self.assertEqual(self.get("SELECT stage FROM company ORDER BY id"), ["FORMER", "CUSTOMER"])
+        self.assertEqual(self.get("SELECT stage FROM property ORDER BY id"), ["FORMER", "CUSTOMER"])
 
     def test_a_number_setting_is_its_digits_or_the_fallback(self):
         for stored, least, wanted in (("45", 0, 45), ("0", 0, 0), ("0", 1, 7), ("", 0, 7), (None, 0, 7), ("-3", 0, 7), ("4.5", 0, 7), ("\u00b2", 0, 7), ("1" * 10, 0, 7), ("19", 20, 7)):
@@ -861,21 +900,24 @@ class Handlers(Harness):
 
     def test_a_scheduled_check_is_stored_only_while_it_is_still_due(self):
         self.put("UPDATE company SET website = 'acme.com' WHERE id = 'c1'")
+        self.stage("c1", "LEAD", "acme.com")  # the stage that is checked is the primary property's (specs/126-properties/spec.md)
         due = (14, "-23 hours")
         self.store_check(self.UP, due)
         self.store_check(self.DOWN, due)  # another run checked it a moment ago
         self.assertEqual((len(self.get("SELECT id FROM uptime_check")), self.facts()), (1, ["100"]))
         self.put("DELETE FROM uptime_check")
-        for change in ("website = 'other.com'", "archived_at = '2026-11-30T00:00:00Z'", "stage = 'CUSTOMER'"):
-            self.put(f"UPDATE company SET {change} WHERE id = 'c1'")
+        for change in ("UPDATE company SET website = 'other.com'", "UPDATE company SET archived_at = '2026-11-30T00:00:00Z'", "UPDATE property SET stage = 'CUSTOMER'"):
+            self.put(f"{change} WHERE {'company_id' if 'property' in change else 'id'} = 'c1'")
             self.store_check(self.UP, due)
             self.assertEqual(self.get("SELECT id FROM uptime_check"), [], change)
-            self.put("UPDATE company SET website = 'acme.com', archived_at = NULL, stage = 'LEAD' WHERE id = 'c1'")
+            self.put("UPDATE company SET website = 'acme.com', archived_at = NULL WHERE id = 'c1'")
+            self.stage("c1", "LEAD")
         self.put("DELETE FROM company WHERE id = 'c1'")
         self.store_check(self.UP, due)  # a company that is gone no longer fails the batch of all sites
 
     def test_a_new_measurement_is_read_again_when_another_replaced_the_checks(self):
         self.put("UPDATE company SET website = 'acme.com', domain = 'acme.com' WHERE id = 'c1'")
+        self.stage("c1", "LEAD", "acme.com")
         self.put("INSERT INTO uptime_check (id, company_id, up, checked_at) VALUES ('old', 'c1', 1, '2026-11-01T00:00:00Z')")
 
         async def checked(url: str) -> dict[str, Any]:
@@ -1559,6 +1601,7 @@ class Patterns(Harness):
         self.put("INSERT INTO deal (id, company_id, name, stage, owner_id) VALUES ('d1', 'c1', 'Renewal', 'QUALIFYING', 'u1')")
         self.put("INSERT INTO task (id, company_id, title, owner_id) VALUES ('t1', 'c1', 'Call', 'u1')")
         self.put("INSERT INTO agreement (id, company_id, type, owner_id) VALUES ('a1', 'c1', 'SOW', 'u1')")
+        self.put("INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason) VALUES ('x1', 'c1', 'https://shop.c1.com', 'shop.c1.com', 'SUBDOMAIN', 'DISQUALIFIED', 'Closed')")
         cases = (
             (api.delete_contact, "contact_id", "p1", "contact", records.CONTACT_FIELDS),
             (api.delete_activity, "activity_id", "n1", "activity", records.ACTIVITY_FIELDS),
@@ -1568,6 +1611,7 @@ class Patterns(Harness):
             (api.delete_agreement, "agreement_id", "a1", "agreement", records.AGREEMENT_FIELDS),
             (api.delete_document, "document_id", "o1", "document", ("content_type", "size_bytes", "sha256", "agreement_id")),
             (api.delete_company, "company_id", "c2", "company", records.COMPANY_FIELDS),
+            (properties.delete_property, "property_id", "x1", "property", records.PROPERTY_FIELDS),
         )
         # Every delete of the API is a case here. An undo of an import is no delete of one record: it holds UNTOUCHED.
         every: list[Any] = list(api.app.routes)
@@ -1587,7 +1631,7 @@ class Patterns(Harness):
                 return real(database, of, row_id, before, after)
 
             real = core.edit_guard
-            with unittest.mock.patch.object(core, "edit_guard", guard), unittest.mock.patch.object(api, "edit_guard", guard), unittest.mock.patch.object(api, "bucket", unittest.mock.Mock(return_value=Bucket())), unittest.mock.patch.object(api.logos, "remove", unittest.mock.AsyncMock()):
+            with unittest.mock.patch.object(core, "edit_guard", guard), unittest.mock.patch.object(api, "edit_guard", guard), unittest.mock.patch.object(api, "bucket", unittest.mock.Mock(return_value=Bucket())), unittest.mock.patch.object(api.logos, "remove", unittest.mock.AsyncMock()), unittest.mock.patch.object(properties.logos, "remove", unittest.mock.AsyncMock()):
                 self.assertEqual(self.call(handler, "u1", **{name: row})[0], 204, table)
             columns = {column[1] for column in self.database.link.execute(f"PRAGMA table_info({table})")}
             self.assertEqual(sorted((set(fields) & columns) - held - {"company_id"}), [], table)
@@ -1647,6 +1691,8 @@ class Patterns(Harness):
         The pipeline's companies are, so that the smoke test checks a name under .example, which never resolves."""
         self.put("UPDATE company SET website = 'https://acme.example', domain = 'acme.example' WHERE id = 'c1'")
         self.put("UPDATE company SET website = 'http://10.0.0.7', domain = '10.0.0.7' WHERE id = 'c2'")
+        self.stage("c1", "LEAD", "acme.example")
+        self.stage("c2", "LEAD", "10.0.0.7")
         called: list[str] = []
 
         async def checked(url: str) -> dict[str, Any]:
@@ -1661,7 +1707,8 @@ class Patterns(Harness):
 
     def test_no_more_sites_are_checked_at_once_than_the_runtime_sends(self):
         for number in range(20):
-            self.put("INSERT INTO company (id, name, stage, website, domain) VALUES (?, ?, 'LEAD', ?, ?)", f"s{number}", f"S{number}", f"https://s{number}.com", f"s{number}.com")
+            self.put("INSERT INTO company (id, name, website, domain) VALUES (?, ?, ?, ?)", f"s{number}", f"S{number}", f"https://s{number}.com", f"s{number}.com")
+            self.stage(f"s{number}", "LEAD", f"s{number}.com")
         now, most = [0], [0]
 
         async def checked(url: str) -> dict[str, Any]:
@@ -2149,8 +2196,12 @@ class CompanyList(Harness):
     def setUp(self) -> None:
         super().setUp()
         self.put("UPDATE company SET city = 'Atlanta', region = 'GA', postal_code = '30301', recommendation = 'REACH_OUT', fit_score = 80, need_score = 70, geographic_scale = 'LOCAL', lead_service_id = 'web-development' WHERE id = 'c1'")
-        self.put("UPDATE company SET city = 'Portland', region = 'OR', postal_code = '97201', stage = 'PROSPECT', recommendation = 'SKIP', fit_score = 10, need_score = 50 WHERE id = 'c2'")
-        self.put("INSERT INTO company (id, name, stage, city, region) VALUES ('c3', 'Gamma', 'LEAD', 'Atlanta', 'GA'), ('c4', 'Delta', 'CUSTOMER', 'Macon', NULL)")
+        self.put("UPDATE company SET city = 'Portland', region = 'OR', postal_code = '97201', recommendation = 'SKIP', fit_score = 10, need_score = 50 WHERE id = 'c2'")
+        self.put("INSERT INTO company (id, name, city, region) VALUES ('c3', 'Gamma', 'Atlanta', 'GA'), ('c4', 'Delta', 'Macon', NULL)")
+        # The stage a company shows is the combined stage of its properties; c3 has none and is a LEAD.
+        self.stage("c1", "LEAD")
+        self.stage("c2", "PROSPECT")
+        self.stage("c4", "CUSTOMER")
         for company, criterion, value, earned in (("c1", self.WEBSITE, "NO", 0), ("c1", self.DECIDER, "YES", 1), ("c1", self.METRO, "NO", 0), ("c2", self.METRO, "NO", 0), ("c2", self.DECIDER, "NO", 0), ("c2", self.WEBSITE, "YES", 1)):  # METRO is asked and is in no score
             self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points) VALUES (?, ?, ?, ?)", company, criterion, value, earned)
 
@@ -2567,51 +2618,69 @@ class ServiceScores(Harness):
 
 
 class StageHistory(Harness):
-    """specs/111-stage-history/spec.md: the database keeps every change of a company's stage, and nobody changes a row."""
+    """specs/111-stage-history/spec.md and specs/126-properties/spec.md: the database keeps every change of a property's
+    stage, nobody changes a row, and a company shows the combined stage of its properties."""
 
     COLUMNS = "from_stage, to_stage, source, changed_by, reason"
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.stage("c1", "LEAD", "acme.com")
+        self.stage("c2", "LEAD", "beta.com")
+
     def history(self, company: str = "c1") -> list[tuple[Any, ...]]:
-        return self.database.link.execute(f"SELECT {self.COLUMNS} FROM company_stage_history WHERE company_id = ? ORDER BY rowid", (company,)).fetchall()
+        sql = f"SELECT {self.COLUMNS} FROM property_stage_history h JOIN property p ON p.id = h.property_id WHERE p.company_id = ? ORDER BY h.rowid"
+        return self.database.link.execute(sql, (company,)).fetchall()
 
     def handoff(self, company: str = "c1") -> tuple[Any, ...]:
-        return self.database.link.execute("SELECT stage_change_source, stage_changed_by, stage_change_reason FROM company WHERE id = ?", (company,)).fetchone()
+        return self.database.link.execute("SELECT stage_change_source, stage_changed_by, stage_change_reason FROM property WHERE company_id = ? AND is_primary = 1", (company,)).fetchone()
 
     def test_a_company_starts_its_history_with_the_stage_it_was_created_with(self):
         self.assertEqual(self.history(), [(None, "LEAD", "AUTOMATIC", None, None)])
-        status, made = self.call(api.create_company, body={"name": "Gamma", "stage": "DISQUALIFIED", "disqualified_reason": "No budget"})
-        self.assertEqual(status, 201)
-        self.assertEqual(self.history(made["id"]), [(None, "DISQUALIFIED", "AUTOMATIC", None, "No budget")])
+        body = {"name": "Gamma", "website": "https://gamma.com", "stage": "DISQUALIFIED", "disqualified_reason": "No budget"}
+        status, made = self.call(api.create_company, body=body)
+        self.assertEqual((status, made["stage"], made["disqualified_reason"]), (201, "DISQUALIFIED", "No budget"))
+        # The person who made it is named: the first stage is theirs.
+        self.assertEqual(self.history(made["id"]), [(None, "DISQUALIFIED", "PERSON", "u1", "No budget")])
+        # A company with no website has no property, and is a LEAD: another stage is refused.
+        self.assertEqual(self.call(api.create_company, body={"name": "Delta", "stage": "PROSPECT"})[0], 400)
+        status, made = self.call(api.create_company, body={"name": "Delta", "stage": "LEAD"})
+        self.assertEqual((status, made["stage"], self.history(made["id"])), (201, "LEAD", []))
 
     def test_a_person_s_change_is_kept_with_the_person_the_reason_and_the_scores_of_that_moment(self):
         # specs/101-service-scores/spec.md, User Story 3.1.
-        self.put("UPDATE company SET stage = 'DISQUALIFIED', recommendation = 'MAYBE', fit_score = 40, need_score = 60, lead_service_id = 'technical-seo' WHERE id = 'c1'")
+        self.put("UPDATE property SET stage = 'DISQUALIFIED', recommendation = 'MAYBE', fit_score = 40, need_score = 60, lead_service_id = 'technical-seo' WHERE id = 'p-c1'")
         status, company = self.call(api.update_company, user="u2", company_id="c1", body={"stage": "LEAD", "stage_change_reason": "  They called back  "})
         self.assertEqual((status, company["stage"]), (200, "LEAD"))
-        # The hand-off is empty again in the answer and in the row.
-        self.assertEqual([company[key] for key in ("stage_change_source", "stage_changed_by", "stage_change_reason")], [None, None, None])
+        # The hand-off is empty again in the row.
         self.assertEqual(self.handoff(), (None, None, None))
         self.assertEqual(self.history()[-1], ("DISQUALIFIED", "LEAD", "PERSON", "u2", "They called back"))
         status, found = self.call(stages.company_stage_changes, company_id="c1", limit=50, cursor=0)
         newest = found["items"][0]
         self.assertEqual((status, found["total"], len(found["items"])), (200, 3, 3))
         self.assertEqual([newest[key] for key in ("recommendation", "fit_score", "need_score", "lead_service_id")], ["MAYBE", 40, 60, "technical-seo"])
-        self.assertEqual([newest[key] for key in ("company_name", "lead_service_name", "changed_by_name")], ["Acme", "Technical SEO", "Bob"])
-        self.assertEqual(self.entries()[-1], "The stage of the company Acme has changed from DISQUALIFIED to LEAD.")  # the timeline entry as before
+        self.assertEqual([newest[key] for key in ("company_name", "lead_service_name", "changed_by_name", "property_id", "domain")], ["Acme", "Technical SEO", "Bob", "p-c1", "acme.com"])
+        self.assertEqual(self.entries()[-1], "The stage of the property acme.com has changed from DISQUALIFIED to LEAD.")
 
     def test_a_disqualified_company_is_kept_with_the_reason_it_was_disqualified_for(self):
         self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "DISQUALIFIED", "disqualified_reason": "No budget"})[0], 200)
         self.assertEqual(self.history()[-1], ("LEAD", "DISQUALIFIED", "PERSON", "u1", "No budget"))
+        self.assertEqual(self.get("SELECT disqualified_reason FROM property WHERE id = 'p-c1'"), ["No budget"])
         # A reason given for the change itself comes first.
         self.call(api.update_company, company_id="c1", body={"stage": "LEAD"})
         self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "DISQUALIFIED", "stage_change_reason": "Closed down"})[0], 200)
         self.assertEqual(self.history()[-1], ("LEAD", "DISQUALIFIED", "PERSON", "u1", "Closed down"))
 
+    def test_a_company_with_no_property_has_no_stage_to_change(self):
+        self.put("INSERT INTO company (id, name) VALUES ('c9', 'Nosite')")
+        self.assertEqual(self.call(api.update_company, company_id="c9", body={"stage": "PROSPECT"})[0], 409)
+        self.assertEqual(self.call(api.update_company, company_id="c9", body={"name": "Still no site"})[0], 200)
+
     def test_a_reason_comes_with_a_stage_and_is_short(self):
         for body in ({"stage_change_reason": "Why"}, {"stage": "PROSPECT", "stage_change_reason": "x" * 2001}, {"stage": "PROSPECT", "stage_change_reason": 5}):
             self.assertEqual(self.call(api.update_company, company_id="c1", body=body)[0], 400, body)
         self.assertEqual(len(self.history()), 1)
-        # The stage the company has, with a reason: nothing changes, so nothing is kept and nothing waits.
+        # The stage the property has, with a reason: nothing changes, so nothing is kept and nothing waits.
         self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "LEAD", "stage_change_reason": "Why"})[0], 200)
         self.assertEqual((len(self.history()), self.handoff()), (1, (None, None, None)))
 
@@ -2624,47 +2693,47 @@ class StageHistory(Harness):
         self.assertEqual(self.call(api.create_deal, body={"company_id": "c1"})[0], 201)
         self.assertEqual(self.history()[-1], ("LEAD", "PROSPECT", "AUTOMATIC", None, "A deal was created."))
         request = core.job_request(type("Env", (), {"DB": self.database})(), "test")
-        asyncio.run(self.database.batch(stages.company_stage_move(request, "c1", "PROSPECT", "CUSTOMER", "an agreement became active")))
+        asyncio.run(self.database.batch(stages.property_stage_move(request, "c1", "p-c1", "PROSPECT", "CUSTOMER", "an agreement became active")))
         self.assertEqual(self.history()[-1], ("PROSPECT", "CUSTOMER", "AUTOMATIC", None, "An agreement became active."))
-        asyncio.run(self.database.batch(stages.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended")))
+        asyncio.run(self.database.batch(stages.property_stage_move(request, "c1", "p-c1", "CUSTOMER", "FORMER", "the last active agreement ended")))
         self.assertEqual(self.history()[-1], ("CUSTOMER", "FORMER", "AUTOMATIC", None, "The last active agreement ended."))
-        # A move that does not apply writes nothing: the company is no customer any more.
-        asyncio.run(self.database.batch(stages.company_stage_move(request, "c1", "CUSTOMER", "FORMER", "the last active agreement ended")))
+        # A move that does not apply writes nothing: the property is no customer any more.
+        asyncio.run(self.database.batch(stages.property_stage_move(request, "c1", "p-c1", "CUSTOMER", "FORMER", "the last active agreement ended")))
         self.assertEqual((len(self.history()), self.handoff()), (4, (None, None, None)))
 
     def test_a_change_by_plain_sql_is_kept_whoever_makes_it(self):
         # specs/101-service-scores/spec.md, SC-004: with and without the hand-off.
-        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
+        self.put("UPDATE property SET stage = 'PROSPECT' WHERE id = 'p-c1'")
         self.assertEqual(self.history()[-1], ("LEAD", "PROSPECT", "AUTOMATIC", None, None))
-        self.put("UPDATE company SET stage = 'LEAD', stage_change_source = 'PERSON', stage_changed_by = 'u2', stage_change_reason = 'By hand' WHERE id = 'c1'")
+        self.put("UPDATE property SET stage = 'LEAD', stage_change_source = 'PERSON', stage_changed_by = 'u2', stage_change_reason = 'By hand' WHERE id = 'p-c1'")
         self.assertEqual((self.history()[-1], self.handoff()), (("PROSPECT", "LEAD", "PERSON", "u2", "By hand"), (None, None, None)))
         # A stage set to the value it has is no change.
-        self.put("UPDATE company SET stage = 'LEAD', stage_change_source = 'PERSON', stage_changed_by = 'u2' WHERE id = 'c1'")
+        self.put("UPDATE property SET stage = 'LEAD', stage_change_source = 'PERSON', stage_changed_by = 'u2' WHERE id = 'p-c1'")
         self.assertEqual((len(self.history()), self.handoff()), (3, (None, None, None)))
         # A hand-off with no stage is emptied at once, so the next change does not name that person.
-        self.put("UPDATE company SET stage_change_source = 'PERSON', stage_changed_by = 'u2', stage_change_reason = 'Stale' WHERE id = 'c1'")
+        self.put("UPDATE property SET stage_change_source = 'PERSON', stage_changed_by = 'u2', stage_change_reason = 'Stale' WHERE id = 'p-c1'")
         self.assertEqual(self.handoff(), (None, None, None))
-        self.put("UPDATE company SET stage = 'CUSTOMER' WHERE id = 'c1'")
+        self.put("UPDATE property SET stage = 'CUSTOMER' WHERE id = 'p-c1'")
         self.assertEqual(self.history()[-1], ("LEAD", "CUSTOMER", "AUTOMATIC", None, None))
         # A person is named only for the source PERSON.
-        self.put("UPDATE company SET stage = 'FORMER', stage_changed_by = 'u2' WHERE id = 'c1'")
+        self.put("UPDATE property SET stage = 'FORMER', stage_changed_by = 'u2' WHERE id = 'p-c1'")
         self.assertEqual(self.history()[-1], ("CUSTOMER", "FORMER", "AUTOMATIC", None, None))
-        # A stage that is retired later does not stop a company from leaving it.
-        self.put("UPDATE srt SET active = 0 WHERE domain = 'COMPANY_STAGE' AND code = 'FORMER'")
-        self.put("UPDATE company SET stage = 'LEAD' WHERE id = 'c1'")
+        # A stage that is retired later does not stop a property from leaving it.
+        self.put("UPDATE srt SET active = 0 WHERE domain = 'PROPERTY_STAGE' AND code = 'FORMER'")
+        self.put("UPDATE property SET stage = 'LEAD' WHERE id = 'p-c1'")
         self.assertEqual(self.history()[-1][:2], ("FORMER", "LEAD"))
 
     def test_two_changes_at_the_same_moment_leave_a_chain_that_reads_from_one_to_the_next(self):
-        self.later("UPDATE company SET stage = 'DISQUALIFIED' WHERE id = 'c1'")
+        self.later("UPDATE property SET stage = 'DISQUALIFIED' WHERE id = 'p-c1'")
         self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "PROSPECT", "stage_change_reason": "A call"})[0], 200)
         self.assertEqual([row[:3] for row in self.history()], [(None, "LEAD", "AUTOMATIC"), ("LEAD", "DISQUALIFIED", "AUTOMATIC"), ("DISQUALIFIED", "PROSPECT", "PERSON")])
-        self.assertEqual(self.entries()[-1], "The stage of the company Acme has changed from DISQUALIFIED to PROSPECT.")  # from what was stored, not from what was read first
+        self.assertEqual(self.entries()[-1], "The stage of the property acme.com has changed from DISQUALIFIED to PROSPECT.")  # from what was stored, not from what was read first
 
-    def test_nobody_changes_or_deletes_a_row_and_the_rows_go_with_their_company(self):
-        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
+    def test_nobody_changes_or_deletes_a_row_and_the_rows_go_with_their_property(self):
+        self.put("UPDATE property SET stage = 'PROSPECT' WHERE id = 'p-c1'")
         for recursive in ("OFF", "ON"):  # whether or not the database runs triggers for what a foreign key deletes
             self.database.link.execute(f"PRAGMA recursive_triggers = {recursive}")
-            for sql in ("UPDATE company_stage_history SET reason = 'Other'", "DELETE FROM company_stage_history", "DELETE FROM company_stage_history WHERE company_id = 'c1'"):
+            for sql in ("UPDATE property_stage_history SET reason = 'Other'", "DELETE FROM property_stage_history", "DELETE FROM property_stage_history WHERE property_id = 'p-c1'"):
                 with self.assertRaisesRegex(sqlite3.Error, "append-only", msg=sql):
                     self.database.link.execute(sql)
                 self.database.link.rollback()
@@ -2676,14 +2745,16 @@ class StageHistory(Harness):
         line = next(json.loads(text.split(":", 2)[2]) for text in logged.output if "stage_history" in text)
         self.assertEqual([(row["from_stage"], row["to_stage"]) for row in line["stage_history"]], [("LEAD", "PROSPECT"), (None, "LEAD")])
         self.assertEqual((self.history(), len(self.history("c2"))), ([], 1))
-        self.database.link.execute("PRAGMA recursive_triggers = ON")
-        self.put("DELETE FROM company WHERE id = 'c2'")
-        self.assertEqual(self.get("SELECT COUNT(*) FROM company_stage_history"), [0])
+        # So is the delete of a property, by a person.
+        with self.assertLogs(core.logger, "INFO") as logged:
+            self.assertEqual(self.call(properties.delete_property, property_id="p-c2")[0], 204)
+        self.assertTrue(any("stage_history" in text for text in logged.output))
+        self.assertEqual(self.get("SELECT COUNT(*) FROM property_stage_history"), [0])
 
     def test_the_lists_are_newest_first_with_a_total_and_their_filters(self):
-        self.put("UPDATE company SET stage = 'DISQUALIFIED' WHERE id = 'c1'")
+        self.put("UPDATE property SET stage = 'DISQUALIFIED' WHERE id = 'p-c1'")
         self.call(api.update_company, company_id="c1", body={"stage": "LEAD"})
-        self.put("UPDATE company SET stage = 'DISQUALIFIED' WHERE id = 'c2'")
+        self.put("UPDATE property SET stage = 'DISQUALIFIED' WHERE id = 'p-c2'")
         self.call(api.update_company, company_id="c2", body={"stage": "LEAD"})
 
         def found(**filters: Any) -> tuple[int, list[tuple[Any, ...]]]:
@@ -2697,6 +2768,7 @@ class StageHistory(Harness):
         self.assertEqual(found(from_stage="DISQUALIFIED", to_stage="LEAD"), (2, back))
         self.assertEqual(found(source="PERSON"), (2, back))
         self.assertEqual(found(source="PERSON", company_id="c1"), (1, back[1:]))
+        self.assertEqual(found(property_id="p-c2")[0], 3)
         self.assertEqual(found(since="2020-01-01")[0], 6)
         self.assertEqual((found(until="2020-01-01"), found(since="2999-01-01"), found(company_id="no-such-company")), ((0, []), (0, []), (0, [])))
         status, page = self.call(stages.list_stage_changes, limit=1, cursor=0, from_stage="DISQUALIFIED")
@@ -2708,9 +2780,9 @@ class StageHistory(Harness):
     def test_the_undo_of_an_import_keeps_a_company_whose_stage_has_moved(self):
         self.put("INSERT INTO import_batch (id, source) VALUES ('i1', 'CSV')")
         self.put("UPDATE company SET import_batch_id = 'i1' WHERE id IN ('c1', 'c2')")
-        # c1 left LEAD and came back, by a writer that left no other trace. c2 only has the row of its creation.
-        self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
-        self.put("UPDATE company SET stage = 'LEAD' WHERE id = 'c1'")
+        # c1's property left LEAD and came back, by a writer that left no other trace. c2 only has the row of its creation.
+        self.put("UPDATE property SET stage = 'PROSPECT' WHERE id = 'p-c1'")
+        self.put("UPDATE property SET stage = 'LEAD' WHERE id = 'p-c1'")
         self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["c2"])
 
 
@@ -2992,7 +3064,7 @@ class AutoRuns(Harness):
         for website in ("https://www.test-12345.example.com/about", "shop.example", "acme.invalid", "acme.test", "example.org", "http://10.0.0.7", "printer.local"):
             status, company = self.call(api.create_company, body={"name": website, "website": website})
             self.assertEqual((status, self.runs(company["id"])), (201, []), website)
-        lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "website": "https://test-99.example.com", "contact": {"name": "Spam"}}))
+        lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "website": "https://spam-99.invalid", "contact": {"name": "Spam"}}))
         self.assertEqual((lead["created"], self.runs(lead["company_id"]), self.sent), (True, [], []))
         # The scheduler leaves them too, and they do not hold up the companies behind them.
         self.put("UPDATE setting SET value = '1' WHERE key = 'auto_run.per_run'")
@@ -3085,11 +3157,11 @@ class PrimaryProperty(Harness):
         self.assertEqual(self.properties(lead["company_id"]), [("https://www.facebook.com/joes", None, "SHARED_PAGE", "LEAD", 1, None)])
 
     def test_what_a_company_held_before_its_first_property_becomes_the_property_s(self):
-        self.put("UPDATE company SET fit_score = 70, need_score = 40, stage = 'PROSPECT' WHERE id = 'c1'")
+        self.put("UPDATE company SET fit_score = 70, need_score = 40 WHERE id = 'c1'")
         self.put("INSERT INTO ai_run (id, company_id, run_trigger, kind, ai_model_id) SELECT 'r1', 'c1', 'MANUAL', 'RESEARCH', id FROM ai_model LIMIT 1")
         self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'https', 'YES', 'MANUAL')")
         self.assertEqual(self.call(api.update_company, company_id="c1", body={"website": "https://acme.com"})[0], 200)
-        self.assertEqual(self.get("SELECT fit_score || ' ' || need_score || ' ' || stage FROM property WHERE company_id = 'c1'"), ["70 40 PROSPECT"])
+        self.assertEqual(self.get("SELECT fit_score || ' ' || need_score || ' ' || stage FROM property WHERE company_id = 'c1'"), ["70 40 LEAD"])  # a company with no property was a LEAD
         primary = self.get("SELECT id FROM property WHERE company_id = 'c1'")
         self.assertEqual((self.get("SELECT property_id FROM ai_run"), self.get("SELECT property_id FROM enrichment_fact")), (primary, primary))
 
@@ -3097,8 +3169,9 @@ class PrimaryProperty(Harness):
         """Decision 16: companies are never merged, so a site that another company holds is a conflict."""
         self.assertEqual(self.call(api.update_company, company_id="c1", body={"website": "https://acme.com"})[0], 200)
         self.put("UPDATE company SET archived_at = '2026-12-01T00:00:00Z' WHERE id = 'c1'")
+        # A name under the registrable domain of c1's property would be c1's subdomain: refused, naming c1 (FR-006, FR-007).
         status, body = self.call(api.create_company, body={"name": "Acme again", "website": "https://shop.acme.com"})
-        self.assertEqual(status, 201)  # another name is another site until matching by registrable domain comes
+        self.assertEqual((status, body["company_id"]), (409, "c1"))
         status, body = self.call(api.create_company, body={"name": "Acme again", "website": "https://www.acme.com"})
         self.assertEqual((status, body["company_id"]), (409, "c1"))  # named, also when it is archived
         status, body = self.call(api.update_company, company_id="c2", body={"website": "acme.com"})
@@ -3113,7 +3186,7 @@ class PrimaryProperty(Harness):
         again = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Joe", "website": "https://www.facebook.com/joes"}))
         self.assertEqual((again["company_id"], again["created"]), (first["company_id"], False))
 
-    def test_the_primary_property_follows_the_stage_of_its_company(self):
+    def test_the_stage_of_a_company_s_edit_is_its_primary_property_s(self):
         self.assertEqual(self.call(api.update_company, company_id="c1", body={"website": "https://acme.com"})[0], 200)
         self.assertEqual(self.call(api.update_company, company_id="c1", body={"stage": "PROSPECT", "stage_change_reason": "We talked."})[0], 200)
         sql = "SELECT h.from_stage || ' ' || h.to_stage || ' ' || h.source || ' ' || COALESCE(h.reason, '') FROM property_stage_history h JOIN property p ON p.id = h.property_id ORDER BY h.rowid"
@@ -3131,6 +3204,108 @@ class PrimaryProperty(Harness):
         self.assertEqual([(item["row"], item.get("company_id"), item.get("of_row")) for item in result["duplicates"]], [(3, "c1", None), (5, None, 4)])
         sql = "SELECT c.name, p.kind FROM property p JOIN company c ON c.id = p.company_id WHERE c.import_batch_id = 'i1' ORDER BY c.name"
         self.assertEqual(self.database.link.execute(sql).fetchall(), [("Page", "SHARED_PAGE"), ("Zed", "DOMAIN")])
+
+
+class Properties(Harness):
+    """specs/126-properties/spec.md: matching a website to a property, the property routes, and stage per property."""
+
+    def make(self, name: str, website: str) -> tuple[int, Any]:
+        return self.call(api.create_company, body={"name": name, "website": website})
+
+    def add(self, company: str, website: str, **more: Any) -> tuple[int, Any]:
+        return self.call(properties.create_property, company_id=company, body={"website": website, **more})
+
+    def test_hosted_sites_are_two_companies_and_a_subdomain_joins_its_domain(self):
+        # SC-003: the private section of the Public Suffix List and the PLATFORM_HOST rules keep the customers of one
+        # platform apart, and a name under a company's registrable domain is that company's.
+        for one, two in (("https://acme.myshopify.com", "https://xyz.myshopify.com"), ("https://alpha.wordpress.com", "https://beta.wordpress.com")):
+            first, second = self.make("One", one), self.make("Two", two)
+            self.assertEqual((first[0], second[0]), (201, 201), one)
+            self.assertNotEqual(first[1]["id"], second[1]["id"])
+            self.assertEqual(self.get("SELECT kind FROM property WHERE company_id = ?", first[1]["id"]), ["HOSTED"])
+        status, acme = self.make("Acme", "https://acme.com")
+        self.assertEqual(status, 201)
+        status, shop = self.add(acme["id"], "https://shop.acme.com")
+        self.assertEqual((status, shop["kind"], shop["domain"], shop["is_primary"]), (201, "SUBDOMAIN", "shop.acme.com", 0))
+        # Another company may not take a name under it, and the same site is refused, naming its property.
+        status, body = self.make("Other", "https://blog.acme.com")
+        self.assertEqual((status, body["company_id"]), (409, acme["id"]))
+        status, body = self.add(acme["id"], "shop.acme.com")
+        self.assertEqual((status, body["company_id"], body["property_id"]), (409, acme["id"], shop["id"]))
+        status, body = self.add("c2", "https://www.acme.com/about")
+        self.assertEqual((status, body["company_id"]), (409, acme["id"]))
+        # The company answers its properties, its primary one first.
+        status, detail = self.call(api.get_company, company_id=acme["id"])
+        self.assertEqual((status, [row["domain"] for row in detail["properties"]]), (200, ["acme.com", "shop.acme.com"]))
+        status, listed = self.call(properties.list_properties, company_id=acme["id"], limit=50, cursor=0)
+        self.assertEqual((status, listed["total"]), (200, 2))
+        self.assertEqual(self.call(properties.list_properties, company_id="nobody", limit=50, cursor=0)[0], 404)
+
+    def test_disqualifying_one_property_leaves_the_other_and_its_runs(self):
+        # SC-002 and decision 4: nothing rolls up from one property to another.
+        status, acme = self.make("Acme", "https://acme.com")
+        status, shop = self.add(acme["id"], "https://acme-shop.com")
+        self.assertEqual(status, 201)
+        status, row = self.call(properties.update_property, property_id=shop["id"], body={"stage": "DISQUALIFIED", "disqualified_reason": "A parked page", "stage_change_reason": "Parked"})
+        self.assertEqual((status, row["stage"], row["disqualified_reason"]), (200, "DISQUALIFIED", "A parked page"))
+        found = self.get("SELECT domain || ' ' || stage FROM property WHERE company_id = ? ORDER BY domain", acme["id"])
+        self.assertEqual(found, ["acme-shop.com DISQUALIFIED", "acme.com LEAD"])
+        # The company shows DISQUALIFIED, with the reason, because one property is (decision 5).
+        status, company = self.call(api.get_company, company_id=acme["id"])
+        self.assertEqual((company["stage"], company["disqualified_reason"]), ("DISQUALIFIED", "A parked page"))
+        self.assertEqual([item["name"] for item in self.call(api.list_companies, limit=50, cursor=0, stage=["DISQUALIFIED"])[1]["items"]], ["Acme"])
+        # The RESEARCH rules hold the disqualified property and let the other one run, in both forms.
+        rules = asyncio.run(screens.rules(self.database, "RESEARCH"))
+        for domain, stage, held in (("acme.com", "LEAD", False), ("acme-shop.com", "DISQUALIFIED", True)):
+            self.assertEqual(screening.blocked("RESEARCH", {"DOMAIN": domain, "PROPERTY_STAGE": stage}, rules), held, domain)
+        blocked = screens.blocked("RESEARCH", {"DOMAIN": "p.domain", "PROPERTY_STAGE": "p.stage"})
+        self.assertEqual(self.get(f"SELECT domain FROM property p WHERE company_id = ? AND NOT {blocked}", acme["id"]), ["acme.com"])
+        self.assertIn("The stage of the property acme-shop.com has changed from LEAD to DISQUALIFIED.", self.entries(acme["id"]))
+
+    def test_a_whole_business_is_disqualified_at_once(self):
+        status, acme = self.make("Acme", "https://acme.com")
+        self.add(acme["id"], "https://acme-shop.com", stage="DISQUALIFIED", disqualified_reason="Its own reason")
+        status, answer = self.call(properties.disqualify_company, company_id=acme["id"], body={"reason": "Out of business"})
+        self.assertEqual((status, answer["total"]), (200, 2))
+        found = self.get("SELECT domain || ' ' || stage || ' ' || disqualified_reason FROM property WHERE company_id = ? ORDER BY domain", acme["id"])
+        self.assertEqual(found, ["acme-shop.com DISQUALIFIED Its own reason", "acme.com DISQUALIFIED Out of business"])
+        for body in ({}, {"reason": " "}, {"reason": "x" * 2001}):
+            self.assertEqual(self.call(properties.disqualify_company, company_id=acme["id"], body=body)[0], 400, body)
+        self.assertEqual(self.call(properties.disqualify_company, company_id="nobody", body={"reason": "Gone"})[0], 404)
+
+    def test_the_primary_property_moves_and_a_removed_host_is_kept(self):
+        status, acme = self.make("Acme", "https://acme.com")
+        primary = self.get("SELECT id FROM property WHERE company_id = ?", acme["id"])[0]
+        status, shop = self.add(acme["id"], "https://shop.acme.com", is_primary=True)
+        self.assertEqual((status, shop["is_primary"]), (201, 1))
+        self.assertEqual(self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", acme["id"]), [shop["id"]])
+        # A company keeps a primary property: it is moved by naming another, not by clearing the mark.
+        self.assertEqual(self.call(properties.update_property, property_id=shop["id"], body={"is_primary": False})[0], 400)
+        self.assertEqual(self.call(properties.update_property, property_id=primary, body={"is_primary": True})[0], 200)
+        self.assertEqual(self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", acme["id"]), [primary])
+        # A property with a deal is not deleted; one without goes, its host is kept, and the primary mark moves on.
+        self.put("INSERT INTO deal (id, company_id, property_id, name) VALUES ('d1', ?, ?, 'Shop')", acme["id"], shop["id"])
+        self.assertEqual(self.call(properties.delete_property, property_id=shop["id"])[0], 409)
+        self.put("DELETE FROM deal WHERE id = 'd1'")
+        self.assertEqual(self.call(properties.delete_property, property_id=primary)[0], 204)
+        self.assertEqual(self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", acme["id"]), [shop["id"]])
+        self.assertEqual(self.get("SELECT host FROM property_removed WHERE company_id = ?", acme["id"]), ["acme.com"])
+        self.assertEqual(self.call(properties.get_property, property_id=primary)[0], 404)
+
+    def test_a_new_website_of_a_property_is_matched_again(self):
+        status, acme = self.make("Acme", "https://acme.com")
+        status, other = self.make("Other", "https://other.com")
+        status, shop = self.add(acme["id"], "https://acme-shop.com")
+        status, body = self.call(properties.update_property, property_id=shop["id"], body={"website": "https://www.other.com"})
+        self.assertEqual((status, body["company_id"]), (409, other["id"]))
+        status, row = self.call(properties.update_property, property_id=shop["id"], body={"website": "https://store.acme.com"})
+        self.assertEqual((status, row["domain"], row["kind"]), (200, "store.acme.com", "SUBDOMAIN"))
+        said = (
+            'The website of the property acme-shop.com has changed from "https://acme-shop.com" to "https://store.acme.com".'
+            ' The domain of the property acme-shop.com has changed from "acme-shop.com" to "store.acme.com".'
+            " The kind of the property acme-shop.com has changed from DOMAIN to SUBDOMAIN."
+        )
+        self.assertEqual(self.entries(acme["id"])[-1], said)
 
 
 class ScreenRules(Harness):

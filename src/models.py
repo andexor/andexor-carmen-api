@@ -712,6 +712,7 @@ class AgreementBody(BaseModel):
     """The fields a body may set: records.AGREEMENT_FIELDS. Which ones a route needs is checked by the code."""
 
     company_id: str | None = None
+    property_id: str | None = None
     deal_id: str | None = None
     parent_agreement_id: str | None = None
     type: str | None = Field(None, description="A code of the SRT domain AGREEMENT_TYPE")
@@ -748,7 +749,7 @@ class CompanyBody(BaseModel):
 
     name: str | None = None
     website: str | None = None
-    stage: str | None = Field(None, description="A code of the SRT domain COMPANY_STAGE")
+    stage: str | None = Field(None, description="A code of the SRT domain PROPERTY_STAGE")
     source: str | None = Field(None, description="A code of the SRT domain LEAD_SOURCE")
     source_ref: str | None = None
     phone: str | None = None
@@ -799,6 +800,7 @@ class DealBody(BaseModel):
     """The fields a body may set: records.DEAL_FIELDS. Which ones a route needs is checked by the code."""
 
     company_id: str | None = None
+    property_id: str | None = None
     name: str | None = None
     stage: str | None = Field(None, description="A code of the SRT domain DEAL_STAGE")
     engagement_model: str | None = Field(None, description="A code of the SRT domain ENGAGEMENT_MODEL")
@@ -854,6 +856,15 @@ class OfferingBody(BaseModel):
     offered: bool | None = None
     active: bool | None = None
     sort_order: int | None = None
+
+
+class PropertyBody(BaseModel):
+    """The fields a body may set: records.PROPERTY_FIELDS. Which ones a route needs is checked by the code."""
+
+    website: str | None = None
+    stage: str | None = Field(None, description="A code of the SRT domain PROPERTY_STAGE")
+    disqualified_reason: str | None = None
+    is_primary: bool | None = None
 
 
 class QuestionBody(BaseModel):

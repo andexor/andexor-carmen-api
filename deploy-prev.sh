@@ -199,6 +199,23 @@ jq -e --arg id "${ID}" '.total == 1 and .next_cursor == null and .items[0].compa
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"stage_change_reason":"A reason with no stage"}' "${BASE}/companies/${ID}"
 expect 400 '"error":"BAD_REQUEST"' "${BASE}/stage-changes?since=tomorrow"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/no-such-company/stage-changes"
+# Properties (specs/126-properties/spec.md), on a company of their own so the flow above keeps one property. A name under
+# the company's registrable domain is its subdomain and no other company's; a property's stage moves alone, and the
+# company shows the combined stage of its properties.
+expect 201 '"stage":"LEAD"' -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Property ${RUN}\",\"website\":\"https://prop-${RUN}.invalid\"}" "${BASE}/companies"
+OWNER=$(jq -r '.id' "${BODY}")
+expect 201 '"kind":"SUBDOMAIN"' -X POST "${JSON[@]}" -d "{\"website\":\"https://shop.prop-${RUN}.invalid\"}" "${BASE}/companies/${OWNER}/properties"
+PROPERTY=$(jq -r '.id' "${BODY}")
+expect 409 "\"company_id\":\"${OWNER}\"" -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"website\":\"https://blog.prop-${RUN}.invalid\"}" "${BASE}/companies"
+expect 200 '"total":2' "${BASE}/companies/${OWNER}/properties"
+expect 200 "\"id\":\"${PROPERTY}\"" "${BASE}/properties/${PROPERTY}"
+expect 200 '"stage":"PROSPECT"' -X PATCH "${JSON[@]}" -d '{"stage":"PROSPECT","stage_change_reason":"Smoke property"}' "${BASE}/properties/${PROPERTY}"
+expect 200 '"stage":"PROSPECT"' "${BASE}/companies/${OWNER}"
+jq -e '[.properties[] | .stage] == ["LEAD", "PROSPECT"]' "${BODY}" > /dev/null \
+    || { echo "FAILED: the stage of one property of company ${OWNER} moved another" >&2; exit 1; }
+expect 200 '"reason":"Smoke property"' "${BASE}/stage-changes?property_id=${PROPERTY}&source=PERSON"
+expect 200 '"total":2' -X POST "${JSON[@]}" -d '{"reason":"Smoke test of a whole business"}' "${BASE}/companies/${OWNER}/disqualify"
+expect 200 '"stage":"DISQUALIFIED"' "${BASE}/companies/${OWNER}"
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"stage":"NO_SUCH_STAGE"}' "${BASE}/companies/${ID}"
 # The database enforces foreign keys with no PRAGMA: an owner that does not exist is refused.
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"owner_id":"no-such-user"}' "${BASE}/companies/${ID}"

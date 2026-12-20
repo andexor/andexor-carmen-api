@@ -181,21 +181,43 @@ class CompanyEdit(models.CompanyBody):
     stage_change_reason: str | None = Field(None, description="Why the stage changes, at most 2000 characters. It is kept in the stage history, and is refused in an edit that names no stage. The column of the same name in an answer is always empty")
 
 
-class StageChange(models.CompanyStageHistory):
-    """One change of a company's stage, with the company's scores at that moment. from_stage is null in
-    the first row of a company, which is its creation. The names are read when the list is answered."""
+class StageChange(models.PropertyStageHistory):
+    """One change of a property's stage, with the property's scores at that moment. from_stage is null in
+    the first row of a property, which is its creation. The names are read when the list is answered."""
 
-    from_stage: str | None = Field(description="A code of the SRT domain COMPANY_STAGE")
-    to_stage: str = Field(description="A code of the SRT domain COMPANY_STAGE")
+    from_stage: str | None = Field(description="A code of the SRT domain PROPERTY_STAGE")
+    to_stage: str = Field(description="A code of the SRT domain PROPERTY_STAGE")
     source: str = Field(description="A code of the SRT domain STAGE_CHANGE_SOURCE: PERSON or AUTOMATIC")
     changed_by: str | None = Field(description="The user who changed it. Null for AUTOMATIC, and for a caller with no user")
-    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION: the company's, when the stage changed")
+    recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION: the property's, when the stage changed")
+    company_id: str
+    website: str | None = Field(description="The property's website as it is now")
+    domain: str | None = Field(description="The property's domain as it is now")
     company_name: str | None
     lead_service_name: str | None
     changed_by_name: str | None
 
 
+class PropertyCreateBody(models.PropertyBody):
+    """A new property of a company. website is required; its domain and kind come from it (specs/126-properties/spec.md, FR-006)."""
+
+    stage_change_reason: str | None = Field(None, description="Why the property starts in its stage, at most 2000 characters. It is kept in the stage history")
+
+
+class PropertyEdit(models.PropertyBody):
+    """The fields of a property that an edit may change, and the reason for a change of stage."""
+
+    stage_change_reason: str | None = Field(None, description="Why the stage changes, at most 2000 characters. It is kept in the stage history, and is refused in an edit that names no stage. The column of the same name in an answer is always empty")
+
+
+class DisqualifyBody(BaseModel):
+    """Disqualify every property of a company at once (specs/126-properties/spec.md, decision 12)."""
+
+    reason: str = Field(description="Why the business is disqualified, 1 to 2000 characters. Each property keeps it as its disqualified_reason and in its stage history")
+
+
 class CompanyDetail(models.Company):
+    properties: list[models.Property] = Field(description="The company's properties, its primary property first. The company's stage is their combined stage")
     contacts: list[models.Contact]
     open_tasks: list[models.Task]
     services: list[ServiceScore]

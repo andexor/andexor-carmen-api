@@ -3,29 +3,181 @@
 # Author: Ed Jenkins <ed@andexor.net>
 
 """The properties of a company (specs/126-properties/spec.md): its domains, subdomains, hosted sites, and pages on shared
-sites, each with its own research, facts, scores, and stage.
+sites, each with its own stage, research, facts, and scores.
 
 A company's primary property is written with the company's website: when a company is made with one (a person, a lead,
 an import) and when an edit gives it one or changes it. Everything the company held before its first property (its
 runs, facts, answers, scores, deals, agreements, uptime checks) becomes that property's, as migration 0079 did for
-the companies it found. Nothing here writes company columns."""
+the companies it found. One function, match, tells which property a website is (FR-006), for every door that writes
+one. Nothing here writes company columns."""
 
+import json
 import uuid
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
-from core import NOW
+from fastapi import Query, Request
+from fastapi.responses import JSONResponse, Response
 
-# The kind of a primary property: a page of a shared site has no domain (records.derive_domain).
-SHARED_PAGE, DOMAIN = "SHARED_PAGE", "DOMAIN"
+import auto_runs
+import contract
+import logos
+import models
+import screening
+import screens
+import stages
+from contract import Page, takes
+from core import (
+    NOW,
+    Cursor,
+    app,
+    audit,
+    company_label,
+    db,
+    db_status,
+    edit_guard,
+    error,
+    failed,
+    failed_delete,
+    held,
+    held_by,
+    insert,
+    log_change,
+    page,
+    read_page,
+    reread,
+    unknown_code,
+    update,
+)
+from records import PROPERTY_CODES, PROPERTY_FIELDS, BadBody, clean, derive_domain
+from roles import DELETE, READ, WRITE, action
+from scoring import Row
 
-# The first property of a company takes the company's stage and scores, so the company reads the same. Nothing is made
-# when the company already has its primary property. Binds: the property, the website, the domain, the kind, the
-# caller (none for automation), the company.
+# The kinds of a property: the codes of the SRT domain PROPERTY_KIND.
+DOMAIN, SUBDOMAIN, HOSTED, SHARED_PAGE = "DOMAIN", "SUBDOMAIN", "HOSTED", "SHARED_PAGE"
+FIRST_STAGE = "LEAD"  # a new property's stage, unless a person names another
+
+# ---- Matching a website to a property (FR-006) ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Site:
+    """What a website is, before any property is read: its kind, its domain (its host; none for a page of a shared
+    site), and the registrable domain under which a property of the same company becomes a SUBDOMAIN (none for a
+    HOSTED site and a shared page, which are matched by themselves alone)."""
+
+    website: str | None
+    kind: str
+    domain: str | None
+    registrable: str | None
+
+
+@dataclass(frozen=True)
+class Match:
+    """The site, and the property that already is it (property_id) or the company that holds its registrable domain
+    (company_id). Both are none for a site that no property holds."""
+
+    site: Site
+    property_id: str | None = None
+    company_id: str | None = None
+
+
+def site_of(website: str | None, rules: Iterable[screening.Rule], suffixes: Mapping[str, int]) -> Site:
+    """The kind and the domain of a website, by the steps of FR-006. rules holds the SHARED_HOST and PLATFORM_HOST
+    screening rules, suffixes the rows of the Public Suffix List for the host (screens.suffixes). Pure."""
+    rules = list(rules)
+    domain = derive_domain(website, [rule for rule in rules if rule["purpose"] == "SHARED_HOST"])
+    if domain is None:
+        return Site(website, SHARED_PAGE, None, None)
+    found, private = screening.registrable(domain, suffixes)
+    if (private and found == domain) or screening.blocked("PLATFORM_HOST", {"DOMAIN": domain}, rules):
+        return Site(website, HOSTED, domain, None)
+    registrable = found or domain
+    return Site(website, DOMAIN if domain == registrable else SUBDOMAIN, domain, registrable)
+
+
+def under(domain: str | None, registrable: str) -> bool:
+    """Whether a domain is the registrable domain or a name below it."""
+    return domain is not None and (domain == registrable or domain.endswith("." + registrable))
+
+
+def holder(site: Site, rows: Iterable[Row]) -> Match:
+    """Which of the properties in rows the site is, or which company holds its registrable domain. Pure; rows need
+    only hold the candidates (HOLDERS), primary properties and older ones first."""
+    rows = list(rows)
+    if site.kind == SHARED_PAGE:
+        same = [row for row in rows if row["kind"] == SHARED_PAGE and row["website"] == site.website]
+    else:
+        same = [row for row in rows if row["domain"] == site.domain]
+    if same:
+        return Match(site, same[0]["id"], same[0]["company_id"])
+    if site.registrable:
+        near = [row for row in rows if row["kind"] != HOSTED and under(row["domain"], site.registrable)]
+        if near:
+            return Match(site, None, near[0]["company_id"])
+    return Match(site, None, None)
+
+
+# The properties that could hold one of the sites: the same domain, a domain under one of the registrable domains, or the
+# same page of a shared site. Binds: the domains, the registrable domains, the pages, each one JSON list.
+HOLDERS = (
+    "SELECT id, company_id, website, domain, kind FROM property WHERE domain IN (SELECT value FROM json_each(?1))"
+    " OR EXISTS (SELECT 1 FROM json_each(?2) r WHERE domain = r.value OR substr(domain, -length(r.value) - 1) = '.' || r.value)"
+    " OR (kind = 'SHARED_PAGE' AND website IN (SELECT value FROM json_each(?3)))"
+    " ORDER BY is_primary DESC, created_at, id"
+)
+
+
+async def matcher(database: Any, websites: Iterable[str | None]) -> Callable[[str | None], Match]:
+    """match for many websites with three reads: the rules, the Public Suffix List rows of their hosts, and the
+    properties that could hold them. For an import, and through match for one website. Raises when the database fails."""
+    websites = [website for website in websites if website]
+    rules = await screens.rules(database, "SHARED_HOST", "PLATFORM_HOST")
+    shared = [rule for rule in rules if rule["purpose"] == "SHARED_HOST"]
+    hosts = [host for host in (derive_domain(website, shared) for website in websites) if host]
+    suffixes = await screens.suffixes(database, hosts)
+    sites = {website: site_of(website, rules, suffixes) for website in websites}
+    domains = sorted({site.domain for site in sites.values() if site.domain})
+    registrables = sorted({site.registrable for site in sites.values() if site.registrable})
+    pages = sorted({website for website, site in sites.items() if site.kind == SHARED_PAGE})
+    rows: list[Row] = []
+    if sites:
+        found = await database.prepare(HOLDERS).bind(json.dumps(domains), json.dumps(registrables), json.dumps(pages)).all()
+        rows = found["results"]
+
+    def match_one(website: str | None) -> Match:
+        site = sites.get(website) if website else None
+        return holder(site, rows) if site else Match(Site(website, SHARED_PAGE, None, None))
+
+    return match_one
+
+
+async def match(database: Any, website: str | None) -> Match:
+    """Which property a website is (specs/126-properties/spec.md, FR-006): the property that is the site, or the
+    company whose property holds its registrable domain, or neither. Raises when the database fails."""
+    return (await matcher(database, [website]))(website)
+
+
+def other_company(found: Match, company_id: str | None) -> str | None:
+    """The company that holds the site when it is not the one being written: the write is refused with 409 naming it,
+    and that is the end of it, because two companies are never merged (decision 8)."""
+    return found.company_id if found.company_id and found.company_id != company_id else None
+
+
+# ---- The primary property ---------------------------------------------------------------------------
+
+# A company's first property is its primary property, and takes the company's scores and logo, so the company reads the
+# same. Nothing is made when the company already has its primary property. Binds: the property, the website, the
+# domain, the kind, the caller (none for automation), the company, the stage, its reason. A person's property starts
+# its history as theirs.
 PRIMARY_INSERT = (
     "INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason, is_primary, fit_score, need_score,"
-    " confidence, recommendation, lead_service_id, scored_at, score_token, logo_website, logo_at, logo_key, created_by)"
-    " SELECT ?1, c.id, ?2, ?3, ?4, c.stage, c.disqualified_reason, 1, c.fit_score, c.need_score, c.confidence, c.recommendation,"
-    " c.lead_service_id, c.scored_at, c.score_token, c.logo_website, c.logo_at, c.logo_key, ?5 FROM company c"
+    " confidence, recommendation, lead_service_id, scored_at, score_token, logo_website, logo_at, logo_key,"
+    " stage_change_source, stage_changed_by, created_by)"
+    " SELECT ?1, c.id, ?2, ?3, ?4, ?7, ?8, 1, c.fit_score, c.need_score, c.confidence, c.recommendation,"
+    " c.lead_service_id, c.scored_at, c.score_token, c.logo_website, c.logo_at, c.logo_key,"
+    " CASE WHEN ?5 IS NOT NULL THEN 'PERSON' ELSE 'AUTOMATIC' END, ?5, ?5 FROM company c"
     " WHERE c.id = ?6 AND NOT EXISTS (SELECT 1 FROM property p WHERE p.company_id = c.id AND p.is_primary = 1)"
 )
 # A new website of a company is its primary property's. Binds: the company, the website, the domain, the kind.
@@ -45,21 +197,309 @@ ADOPT_SCORES = [
 ]
 
 
-def kind_of(domain: str | None) -> str:
-    return SHARED_PAGE if domain is None else DOMAIN
-
-
-def primary_writes(database: Any, company_id: str, website: str | None, domain: str | None, by: str | None) -> list[Any]:
+def primary_writes(database: Any, company_id: str, site: Site | None, by: str | None, stage: str | None = None, reason: str | None = None) -> list[Any]:
     """The statements that make the company's primary property for its website, or give the primary property a new
-    website, and that make what the company held before the property's. None for a company with neither a website nor a
-    domain: a property is a site, and the company waits for one (specs/126-properties/spec.md, decision 25). Each goes in
-    the batch of the company's own write, after it. A domain or a shared page that another company's property holds
-    fails the batch with a unique index: companies are never merged (decision 16)."""
-    if website is None and domain is None:
+    website, and that make what the company held before the property's. None for a company with no website: a property
+    is a site, and the company is a LEAD that waits for one (decision 25). Each goes in the batch of the company's own
+    write, after it. A site that another company's property holds fails the batch with a unique index, also when the
+    read that matched it is old: companies are never merged (decision 8). stage and reason are the new property's (LEAD
+    unless a person named another); a property that exists keeps its own."""
+    if site is None or (site.website is None and site.domain is None):
         return []
-    kind = kind_of(domain)
     return [
-        database.prepare(PRIMARY_UPDATE).bind(company_id, website, domain, kind),
-        database.prepare(PRIMARY_INSERT).bind(str(uuid.uuid4()), website, domain, kind, by, company_id),
+        database.prepare(PRIMARY_UPDATE).bind(company_id, site.website, site.domain, site.kind),
+        database.prepare(PRIMARY_INSERT).bind(str(uuid.uuid4()), site.website, site.domain, site.kind, by, company_id, stage or FIRST_STAGE, reason),
         *(database.prepare(sql).bind(company_id) for sql in [*ADOPT, *ADOPT_SCORES]),
     ]
+
+
+# The property a deal or an agreement is for (decision 11): the one named, or the company's only property. Binds: the
+# company. A company with several properties names one; a company with none has none, and nothing moves its stage.
+PROPERTIES_OF_COMPANY = "SELECT id FROM property WHERE company_id = ? ORDER BY is_primary DESC, created_at, id LIMIT 2"
+
+
+async def property_for(database: Any, company_id: str, given: str | None) -> str | None:
+    """The property a deal or an agreement of the company is for. Raises BadBody when the company has more than one
+    property and none is named; a property of another company is refused by the database (deal_property_company_ins)."""
+    if given:
+        return given
+    found = await database.prepare(PROPERTIES_OF_COMPANY).bind(company_id).all()
+    rows: list[Row] = found["results"]
+    if len(rows) > 1:
+        raise BadBody("property_id is required: the company has more than one property")
+    return rows[0]["id"] if rows else None
+
+
+# ---- The routes (FR-010, FR-013) --------------------------------------------------------------------
+
+PROPERTY = "SELECT * FROM property WHERE id = ?"
+OF_COMPANY = "SELECT * FROM property WHERE company_id = ? ORDER BY is_primary DESC, created_at DESC, id"
+COMPANY_OF = "SELECT * FROM company WHERE id = ?"
+# A property is a customer, or was one, while it has an agreement: it is then not deleted. A deal holds it too.
+BLOCKERS = "(SELECT COUNT(*) FROM deal WHERE property_id = ?1) + (SELECT COUNT(*) FROM agreement WHERE property_id = ?1)"
+
+
+def primary_moves(database: Any, property_id: str, company_id: str, chosen: bool) -> list[Any]:
+    """Make the property the company's primary one: when chosen, the old primary property gives way first, because the
+    unique index of one primary property is checked at every row; otherwise only when the company has none."""
+    give_way = f"UPDATE property SET is_primary = 0, updated_at = {NOW} WHERE company_id = ?2 AND is_primary = 1 AND id != ?1"
+    take = f"UPDATE property SET is_primary = 1, updated_at = {NOW} WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM property WHERE company_id = ?2 AND is_primary = 1)"
+    return [*([database.prepare(give_way).bind(property_id, company_id)] if chosen else []), database.prepare(take).bind(property_id, company_id)]
+
+
+@app.get("/api/v1/companies/{company_id}/properties", response_model=Page[models.Property])
+@action(READ)
+async def list_properties(request: Request, company_id: str, limit: int = Query(50, ge=1, le=200), cursor: Cursor = 0) -> JSONResponse:
+    """The properties of a company, its primary property first and then the newest."""
+    try:
+        company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
+        result = await read_page(db(request), OF_COMPANY, [company_id], limit, cursor)
+    except Exception as e:
+        return failed(request, "list_properties", e)
+    if not company:
+        return error(request, 404)
+    return page(result, limit, cursor)
+
+
+@app.post("/api/v1/companies/{company_id}/properties", response_model=models.Property, status_code=201)
+@action(WRITE)
+@takes(contract.PropertyCreateBody)
+async def create_property(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
+    """Add a site to a company. A site that another company holds, or whose registrable domain another company holds,
+    is refused with 409 naming that company. A company's first property is its primary property."""
+    try:
+        values = clean(body, PROPERTY_FIELDS)
+        if not values.get("website"):
+            raise BadBody("website is required")
+        if not values.get("is_primary"):
+            values.pop("is_primary", None)
+        reason = stages.reason_of(body)
+    except BadBody as e:
+        return failed(request, "read_property", e)
+    database = db(request)
+    try:
+        company = await database.prepare(COMPANY_OF).bind(company_id).first()
+        column = await unknown_code(database, values, PROPERTY_CODES)
+        found = await match(database, values["website"])
+    except Exception as e:
+        return failed(request, "check_property", e)
+    if not company:
+        return error(request, 404)
+    if column:
+        return error(request, 400)
+    if other := other_company(found, company_id):
+        return held_by(request, other)
+    if found.property_id:
+        return held_by(request, company_id, found.property_id)
+    site = found.site
+    new_id = str(uuid.uuid4())
+    row = {
+        "id": new_id,
+        "company_id": company_id,
+        "website": site.website,
+        "domain": site.domain,
+        "kind": site.kind,
+        "stage": values.get("stage") or FIRST_STAGE,
+        "disqualified_reason": values.get("disqualified_reason"),
+        "stage_change_source": stages.PERSON,
+        "stage_changed_by": request.state.identity["id"],
+        "stage_change_reason": reason,
+        "created_by": request.state.identity["id"],
+    }
+    added = f"{stages.property_label(row)[:1].upper()}{stages.property_label(row)[1:]} was added to {company_label(company)}."
+    log_change(request, added, company_id)
+    entry = {"id": str(uuid.uuid4()), "company_id": company_id, "kind": "SYSTEM", "body": added, "created_by": request.state.identity["id"]}
+    # The first property of a company is its primary one; a person may name a new one as primary, and the old one then
+    # gives way in the same batch.
+    primary = primary_moves(database, new_id, company_id, bool(values.get("is_primary")))
+    try:
+        results = await database.batch(
+            [
+                insert(database, "activity", entry),
+                insert(database, "property", row),
+                *primary,
+                database.prepare(PROPERTY).bind(new_id),
+            ]
+        )
+        made = results[-1]["results"][0]
+    except Exception as e:
+        if db_status(e) == 409:
+            again = await match(database, values["website"])
+            return held_by(request, again.company_id or company_id, again.property_id)
+        return failed(request, "insert_property", e)
+    await auto_runs.after_write(request.scope["env"], company_id)  # a property with no score is started; never raises
+    return JSONResponse(made, status_code=201)
+
+
+@app.get("/api/v1/properties/{property_id}", response_model=models.Property)
+@action(READ)
+async def get_property(request: Request, property_id: str) -> JSONResponse:
+    try:
+        row = await db(request).prepare(PROPERTY).bind(property_id).first()
+    except Exception as e:
+        return failed(request, "load_property", e)
+    return JSONResponse(row) if row else error(request, 404)
+
+
+@app.patch("/api/v1/properties/{property_id}", response_model=models.Property)
+@action(WRITE)
+@takes(contract.PropertyEdit)
+@reread
+async def update_property(request: Request, property_id: str, body: dict[str, Any]) -> JSONResponse:
+    """Change a property's website, its stage (DISQUALIFIED with a reason disqualifies this property alone, FR-010), its
+    reason, or make it the primary property. Only what changed is written."""
+    try:
+        values = clean(body, PROPERTY_FIELDS)
+        reason = stages.reason_of(body)
+    except BadBody as e:
+        return failed(request, "read_property", e)
+    database = db(request)
+    try:
+        current = await database.prepare(PROPERTY).bind(property_id).first()
+        column = await unknown_code(database, values, PROPERTY_CODES)
+    except Exception as e:
+        return failed(request, "load_property", e)
+    if not current:
+        return error(request, 404)
+    if column:
+        return error(request, 400)
+    if "is_primary" in values and not values["is_primary"] and current["is_primary"]:
+        return failed(request, "read_property", BadBody("a company keeps a primary property: make another one primary instead"))
+    changed = {column: value for column, value in values.items() if value != current[column] and not (column == "is_primary" and bool(value) == bool(current[column]))}
+    if not changed:
+        return JSONResponse(current)
+    company_id: str = current["company_id"]
+    if "website" in changed:
+        try:
+            found = await match(database, changed["website"])
+        except Exception as e:
+            return failed(request, "match_property", e)
+        if other := other_company(found, company_id):
+            return held_by(request, other)
+        if found.property_id and found.property_id != property_id:
+            return held_by(request, company_id, found.property_id)
+        changed.update({"domain": found.site.domain, "kind": found.site.kind})
+    label = stages.property_label(current)
+    edits = {column: value for column, value in changed.items() if column not in ("stage", "is_primary")}
+    statements = await audit(request, label, company_id, current, edits, guard=("property", property_id)) if edits else []
+    if edits:
+        statements.append(update(database, "property", edits, property_id))
+    if "is_primary" in changed:
+        statements.append(edit_guard(database, "property", property_id, current, {"is_primary": None}))
+        made = f"{label[:1].upper()}{label[1:]} is now the primary property of this company."
+        log_change(request, made, company_id)
+        statements += [
+            insert(database, "activity", {"id": str(uuid.uuid4()), "company_id": company_id, "kind": "SYSTEM", "body": made, "created_by": request.state.identity["id"]}),
+            *primary_moves(database, property_id, company_id, True),
+        ]
+    if "stage" in changed:
+        statements += stage_statements(request, current, changed["stage"], reason)
+    statements.append(database.prepare(PROPERTY).bind(property_id))
+    try:
+        results = await database.batch(statements)
+        row = results[-1]["results"][0]
+    except Exception as e:
+        if db_status(e) == 409 and "website" in changed:
+            again = await match(database, changed["website"])
+            return held_by(request, again.company_id or company_id, again.property_id)
+        return failed(request, "update_property", e)
+    if "website" in changed:
+        await auto_runs.after_write(request.scope["env"], company_id)  # never raises: the edit is stored
+    return JSONResponse(row)
+
+
+def stage_statements(request: Request, current: Row, new: str, reason: str | None) -> list[Any]:
+    """A person's change of one property's stage: a guard on the stage that was read, the timeline entry, and set_stage.
+    No other property of the company moves (decision 4)."""
+    database = db(request)
+    label = stages.property_label(current)
+    moved = f"The stage of {label} has changed from {current['stage']} to {new}."
+    log_change(request, moved, current["company_id"])
+    entry = {"id": str(uuid.uuid4()), "company_id": current["company_id"], "kind": "STAGE_CHANGE", "body": moved, "created_by": request.state.identity["id"]}
+    return [
+        edit_guard(database, "property", current["id"], current, {"stage": new}),
+        insert(database, "activity", entry),
+        *stages.set_stage(database, current["id"], new, stages.PERSON, request.state.identity["id"], reason),
+    ]
+
+
+@app.delete("/api/v1/properties/{property_id}", status_code=204)
+@action(DELETE)
+@reread
+async def delete_property(request: Request, property_id: str) -> Response:
+    """Delete a property and everything about it: its runs, facts, answers, scores, uptime checks, and stage history.
+    Refused with 409 while a deal or an agreement names it. Its host is kept in property_removed, so automation never
+    adds it to the company again (decision 9). A company's primary property goes to its oldest other property."""
+    database = db(request)
+    try:
+        row = await database.prepare(f"SELECT *, {BLOCKERS} AS blocked FROM property WHERE id = ?1").bind(property_id).first()
+    except Exception as e:
+        return failed(request, "load_property", e)
+    if not row:
+        return error(request, 404)
+    if row["blocked"]:
+        return error(request, 409)
+    company_id: str = row["company_id"]
+    label = stages.property_label(row)
+    try:
+        await stages.log_history(request, company_id, label, property_id)  # the rows go with the property
+    except Exception as e:
+        return failed(request, "load_stage_history", e)
+    fields = {**PROPERTY_FIELDS, "domain": str, "kind": str}
+    host = row["domain"] or row["website"]
+    removed = "INSERT OR IGNORE INTO property_removed (company_id, host, removed_by) SELECT company_id, ?2, ?3 FROM property WHERE id = ?1"
+    successor = (
+        f"UPDATE property SET is_primary = 1, updated_at = {NOW} WHERE id = (SELECT id FROM property WHERE company_id = ?1 ORDER BY created_at, id LIMIT 1)"
+        " AND NOT EXISTS (SELECT 1 FROM property WHERE company_id = ?1 AND is_primary = 1)"
+    )
+    try:
+        guard = await audit(request, label, company_id, {"id": property_id, **held(row, fields)}, None, guard=("property", property_id))
+        results = await database.batch(
+            [
+                *guard,
+                database.prepare(removed).bind(property_id, (host or "").lower(), request.state.identity["id"]),
+                database.prepare("DELETE FROM property WHERE id = ? RETURNING logo_key").bind(property_id),
+                database.prepare(successor).bind(company_id),
+            ]
+        )
+        gone: list[Row] = results[-2]["results"]
+    except Exception as e:
+        return failed_delete(request, "delete_property", e)
+    await logos.remove(request.scope["env"], [one["logo_key"] for one in gone])  # the row first, then the object; never raises
+    return Response(status_code=204)
+
+
+@app.post("/api/v1/companies/{company_id}/disqualify", response_model=Page[models.Property])
+@action(WRITE)
+@takes(contract.DisqualifyBody)
+@reread
+async def disqualify_company(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
+    """Disqualify a whole business at once (FR-010, decision 12): every property of the company becomes DISQUALIFIED,
+    with the same reason, in one batch. A property that is already disqualified keeps its own reason."""
+    given: object = body.get("reason")
+    if not isinstance(given, str) or not given.strip() or len(given.strip()) > stages.MAX_REASON:
+        return failed(request, "read_disqualify", BadBody(f"reason is text of 1 to {stages.MAX_REASON} characters"))
+    reason = given.strip()
+    database = db(request)
+    try:
+        company = await database.prepare(COMPANY_OF).bind(company_id).first()
+        found = await database.prepare(OF_COMPANY).bind(company_id).all()
+    except Exception as e:
+        return failed(request, "load_properties", e)
+    if not company:
+        return error(request, 404)
+    statements: list[Any] = []
+    for current in found["results"]:
+        if current["stage"] == "DISQUALIFIED":
+            continue
+        statements += [
+            *stage_statements(request, current, "DISQUALIFIED", reason),
+            database.prepare(f"UPDATE property SET disqualified_reason = ?, updated_at = {NOW} WHERE id = ? AND stage = 'DISQUALIFIED'").bind(reason, current["id"]),
+        ]
+    statements.append(database.prepare(OF_COMPANY).bind(company_id))
+    try:
+        results = await database.batch(statements)
+    except Exception as e:
+        return failed(request, "disqualify_company", e)
+    rows: list[Row] = results[-1]["results"]
+    return JSONResponse({"items": rows, "next_cursor": None, "total": len(rows)})  # every property of the company, on one page
