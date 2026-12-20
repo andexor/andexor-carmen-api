@@ -13,7 +13,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
@@ -637,8 +637,8 @@ def insert(database: Any, table: str, values: Values) -> Any:
 def update(database: Any, table: str, values: Values, row_id: str, stamp: bool = True) -> Any:
     """An UPDATE statement for one row. It also sets updated_at, unless the table has none (stamp=False).
     The stage of a company is not written here: stages.set_stage is its one writer (specs/111-stage-history/spec.md)."""
-    if table == "company" and "stage" in values:
-        raise ValueError("company.stage is written by stages.set_stage alone")
+    if table in ("company", "property") and "stage" in values:
+        raise ValueError(f"{table}.stage is written by stages.set_stage alone")
     sets = ", ".join(f"{column} = ?" for column in values) + (f", updated_at = {NOW}" if stamp else "")
     sql = f"UPDATE {table} SET {sets} WHERE id = ? RETURNING *"
     return database.prepare(sql).bind(*values.values(), row_id)
@@ -716,6 +716,15 @@ async def duplicate(request: Request, condition: str, value: str | None, archive
     )
 
 
+def held_by(request: Request, company_id: str | None, property_id: str | None = None) -> JSONResponse:
+    """409 for a site that a property already holds (specs/126-properties/spec.md, FR-007), naming the company that holds
+    it and, when the site is that property, the property. Two companies are never merged: this is the end of it."""
+    answer: dict[str, Any] = {"ok": False, "error": "CONFLICT", "request_id": request.state.request_id, "company_id": company_id}
+    if property_id:
+        answer["property_id"] = property_id
+    return JSONResponse(answer, status_code=409)
+
+
 def screened(request: Request, rule: screens.Rule) -> JSONResponse:
     """409 for a request that a screening rule blocks (specs/125-run-rules/spec.md, FR-011), naming the rule."""
     log_error(request, "screened", ValueError(f"blocked by the screening rule {rule['id']}: {rule['purpose']} {rule['subject']} {rule['match_type']} {rule['value']}"))
@@ -731,6 +740,39 @@ async def shared_host_rules(database: Any) -> list[screens.Rule]:
     """The SHARED_HOST screening rules: the sites whose pages do not say which business they are, so that they give a
     company no domain (records.derive_domain; specs/125-run-rules/spec.md, FR-006). Raises when the database fails."""
     return await screens.rules(database, "SHARED_HOST")
+
+
+# ---- The combined stage of a company (specs/126-properties/spec.md, decision 5) ---------------------
+
+# The stage is a property's. A company shows DISQUALIFIED when any property is, and otherwise the most advanced stage of
+# its properties, in this order; a company with no property is a LEAD. It is computed when it is read, never stored.
+# Two forms, held equal by a Hypothesis rule in tests/test_properties.py: combined_stage for pure code, stage_of in SQL.
+STAGE_ORDER = ("DISQUALIFIED", "CUSTOMER", "PROSPECT", "FORMER")
+NO_PROPERTY_STAGE = "LEAD"
+
+
+def combined_stage(stages: Iterable[str]) -> str:
+    """The stage a company shows, from the stages of its properties."""
+    held = set(stages)
+    return next((stage for stage in STAGE_ORDER if stage in held), NO_PROPERTY_STAGE)
+
+
+def stage_of(alias: str) -> str:
+    """The combined stage of the company row named alias, in SQL: the same rule as combined_stage. An aggregate with no
+    property row gives NULL to every MAX, so the CASE ends in LEAD."""
+    cases = " ".join(f"WHEN MAX(stage = '{stage}') THEN '{stage}'" for stage in STAGE_ORDER)
+    return f"(SELECT CASE {cases} ELSE '{NO_PROPERTY_STAGE}' END FROM property WHERE company_id = {alias}.id)"
+
+
+# A company as it is answered: its columns, then its combined stage under the name stage, and the reason of its
+# disqualified property (the primary one first). company.stage and company.disqualified_reason are no longer written and
+# go in Part 3 of specs/126-properties/spec.md; until then the later column of the same name is the one a row holds, in
+# D1 and in the tests (both keep the last value of a name).
+DISQUALIFIED_REASON = (
+    "(SELECT disqualified_reason FROM property WHERE company_id = company.id AND stage = 'DISQUALIFIED'"
+    " ORDER BY is_primary DESC, created_at, id LIMIT 1)"
+)
+COMPANY_ROW = f"company.*, {stage_of('company')} AS stage, {DISQUALIFIED_REASON} AS disqualified_reason"
 
 
 def company_label(company: Row) -> str:
@@ -941,7 +983,7 @@ TODAY_TASKS = (
 )
 
 
-TODAY_LEADS = "SELECT * FROM company WHERE stage = 'LEAD' AND archived_at IS NULL AND {}"
+TODAY_LEADS = f"SELECT {COMPANY_ROW} FROM company WHERE {stage_of('company')} = 'LEAD' AND archived_at IS NULL AND {{}}"
 
 
 TODAY_UNSCORED = TODAY_LEADS.format("fit_score IS NULL AND need_score IS NULL ORDER BY created_at DESC, id")

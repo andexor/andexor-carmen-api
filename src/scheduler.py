@@ -19,7 +19,7 @@ import models
 import notify
 from contract import Page
 import auto_runs
-from stages import company_stage_move
+from stages import property_stage_move
 from core import (
     ListQuery,
     read_lists,
@@ -129,10 +129,15 @@ async def end_agreements(env: Any, date: str, pipeline: bool = False) -> dict[st
         own = [
             database.prepare(entry).bind(str(uuid.uuid4()), agreement["company_id"], change, agreement["id"], *read),
             database.prepare(ending).bind(status, agreement["id"], *read),
-            # The last active agreement of a customer ended: the company is a former customer. The two
-            # statements decide that themselves (specs/064-audit3-scheduler-runs/spec.md).
-            *company_stage_move(
-                job_request(env, "scheduler"), agreement["company_id"], "CUSTOMER", "FORMER", "the last active agreement ended", sure=False
+            # The last active agreement of a customer property ended: the property is a former customer. The two
+            # statements decide that themselves (specs/064-audit3-scheduler-runs/spec.md). No other property moves.
+            *(
+                property_stage_move(
+                    job_request(env, "scheduler"), agreement["company_id"], agreement["property_id"], "CUSTOMER", "FORMER",
+                    "the last active agreement of the property ended", sure=False,
+                )
+                if agreement["property_id"]
+                else []
             ),
         ]
         places.append(len(statements) + 1)  # the update is the second statement of each agreement

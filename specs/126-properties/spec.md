@@ -8,7 +8,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-19
 
-**Status**: Specified.
+**Status**: Part 1 (PR 349) and Part 2a (PR 350) merged; Part 2b implemented: the property routes, matching, and stage per property.
 
 **Input**: Ed, 2026-12-19, in the design doc "Carmen run rules: properties, screening, and run triggers", with every question answered. It ships with `specs/125-run-rules/spec.md`, in the same four parts. It changes `specs/111-stage-history/spec.md` (a stage is a property's), `specs/110-service-scores/spec.md` (scores are a property's, the company's are combined), `specs/102-company-logo/spec.md` and `specs/026-uptime-checker/spec.md` (a property's site), and `specs/112-first-scores/spec.md` (a property is started).
 
@@ -71,6 +71,16 @@ Author: Ed Jenkins
 | `PATCH /api/v1/properties/{id}` | `WRITE` |
 | `DELETE /api/v1/properties/{id}` | `DELETE` |
 | `POST /api/v1/companies/{id}/disqualify` | `WRITE` |
+
+## How Part 2b reads what was not asked (2026-12-20)
+
+- A company's create and edit keep `stage` and `disqualified_reason` as the door to its primary property, as `website` is (FR-014), so a form with one stage field works as before. A company with no website has no property and is a `LEAD`: a create with another stage is refused with 400, and an edit of its stage with 409.
+- A deal names its property, or gets the company's only one. An agreement names its property, or gets its deal's, or the company's only one. A company with more than one property and none named is refused with 400. A deal or an agreement of a company with no property has none, and moves no stage.
+- `company.stage`, `company.disqualified_reason`, and `company_stage_history` are no longer written; Part 3 removes them. Until then a company is answered with `core.COMPANY_ROW`, whose computed `stage` and `disqualified_reason` (the reason of its disqualified property, the primary one first) follow the stored columns of the same name and replace them in the row.
+- `GET /api/v1/stage-changes` and `GET /api/v1/companies/{id}/stage-changes` read `property_stage_history`; each row names its property, its company, and the property's website and domain, and `property_id` filters by one property.
+- A lead joins the company whose property is its site or holds its registrable domain, archived or not. An import reports such a row as a duplicate, and so a row under the registrable domain of an earlier row.
+- Deleting the primary property makes the oldest other property primary. `POST /companies/{id}/disqualify` leaves a property that is already `DISQUALIFIED` with its own reason.
+- A site that research finds (FR-007, second sentence; decision 9) comes with the runs of a property, in Part 2c.
 
 ## How this breaks
 

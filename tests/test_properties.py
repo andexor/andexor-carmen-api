@@ -23,9 +23,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import ai  # noqa: E402
+import core  # noqa: E402
 import imports  # noqa: E402
 import notify  # noqa: E402
 import pages  # noqa: E402
+import properties  # noqa: E402
 import records  # noqa: E402
 import scoring  # noqa: E402
 import screening  # noqa: E402
@@ -392,6 +394,56 @@ class Screening(unittest.TestCase):
     def test_a_registrable_domain_ends_the_host(self, host: str) -> None:
         domain, _ = screening.registrable(host, {"com": 0, "co.uk": 0, "uk": 0, "myshopify.com": 1, "*.ck": 0, "!www.ck": 0})
         self.assertTrue(domain is None or screening.clean(host) == domain or screening.clean(host).endswith("." + domain), domain)
+
+    @CARMEN
+    @given(st.one_of(hosts, st.text(max_size=60)), st.booleans())
+    @example("shop.acme.myshopify.com", False)
+    @example("acme.wordpress.com", True)
+    def test_a_site_has_one_kind_and_a_subdomain_rests_under_its_registrable_domain(self, website: str, platform: bool) -> None:
+        """properties.site_of reads a website from outside: it never raises, and its kind holds what FR-006 says."""
+        rules = [{"purpose": "PLATFORM_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": "wordpress.com", "effect": "BLOCK", "active": 1}] if platform else []
+        suffixes = {"com": 0, "co.uk": 0, "uk": 0, "myshopify.com": 1}
+        site = properties.site_of(website, rules, suffixes)
+        self.assertEqual(site.domain, records.derive_domain(website))
+        if site.kind == "SHARED_PAGE":
+            self.assertIsNone(site.domain)
+        elif site.kind == "HOSTED":
+            self.assertIsNone(site.registrable)
+        elif site.kind == "DOMAIN":
+            self.assertEqual(site.domain, site.registrable)
+        else:
+            self.assertEqual(site.kind, "SUBDOMAIN")
+            self.assertTrue(str(site.domain).endswith("." + str(site.registrable)))
+
+
+class CombinedStage(unittest.TestCase):
+    """The stage a company shows has one rule in two forms, core.combined_stage and core.stage_of, which agree for any set
+    of properties (specs/126-properties/spec.md, decision 5)."""
+
+    STAGES = ["LEAD", "PROSPECT", "CUSTOMER", "FORMER", "DISQUALIFIED"]
+
+    @CARMEN
+    @given(st.lists(st.sampled_from(STAGES), max_size=6))
+    @example([])
+    @example(["CUSTOMER", "DISQUALIFIED"])
+    @example(["FORMER", "LEAD"])
+    def test_sql_and_python_agree(self, stages: list[str]) -> None:
+        database = sqlite3.connect(":memory:")
+        try:
+            database.executescript("CREATE TABLE company (id TEXT); CREATE TABLE property (company_id TEXT, stage TEXT); INSERT INTO company VALUES ('c');")
+            database.executemany("INSERT INTO property VALUES ('c', ?)", [(stage,) for stage in stages])
+            (found,) = database.execute(f"SELECT {core.stage_of('company')} FROM company").fetchone()
+        finally:
+            database.close()
+        wanted = core.combined_stage(stages)
+        self.assertEqual(found, wanted)
+        # DISQUALIFIED when any property is; a company with no property is a LEAD; else the most advanced stage.
+        if "DISQUALIFIED" in stages:
+            self.assertEqual(wanted, "DISQUALIFIED")
+        elif not stages:
+            self.assertEqual(wanted, "LEAD")
+        else:
+            self.assertIn(wanted, stages)
 
 
 if __name__ == "__main__":

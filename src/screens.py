@@ -63,3 +63,13 @@ async def registrable(database: Any, host: str) -> tuple[str | None, bool]:
     rows of the Public Suffix List that could apply to it."""
     found = await database.prepare(SUFFIXES).bind(json.dumps(screening.suffix_candidates(host))).all()
     return screening.registrable(host, {row["rule"]: row["private"] for row in found["results"]})
+
+
+async def suffixes(database: Any, hosts: list[str]) -> dict[str, int]:
+    """The rows of the Public Suffix List that could apply to any of the hosts, as screening.registrable takes them: one
+    read for many hosts (an import). The candidates are one JSON value, because D1 takes at most 100 bound values."""
+    if not hosts:
+        return {}
+    wanted = sorted({rule for host in hosts for rule in screening.suffix_candidates(host)})
+    found = await database.prepare(SUFFIXES).bind(json.dumps(wanted)).all()
+    return {row["rule"]: row["private"] for row in found["results"]}

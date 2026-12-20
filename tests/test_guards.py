@@ -254,18 +254,21 @@ class AuditSix(unittest.TestCase):
         between = SCRIPTS["deploy-prod.sh"].split("\n./deploy-prev.sh\n")[1].split("migrate.py prod")[0]
         self.assertIn("\nonly_main\n", between)
 
-    def test_only_set_stage_writes_the_stage_of_a_company(self):
-        # specs/111-stage-history/spec.md, FR-003: the history needs to be told who changed a stage and why.
+    def test_only_set_stage_writes_the_stage_of_a_property(self):
+        # specs/111-stage-history/spec.md, FR-003: the history needs to be told who changed a stage and why. A stage is a
+        # property's, and company.stage is written by nothing (specs/126-properties/spec.md, decision 5).
         # Any update of the table that names the stage before its WHERE, however it is spaced or cased, and an upsert.
-        writes = re.compile(r"UPDATE\s+company\b(?:(?!\bWHERE\b).)*?\bstage\s*=|DO\s+UPDATE\s+SET\b[^;]*?\bstage\s*=", re.IGNORECASE | re.DOTALL)
-        for other in ("update company\n set name = ?, stage = ?", "UPDATE  company AS c SET stage = ?", "ON CONFLICT (id) DO UPDATE SET stage = excluded.stage"):
+        writes = re.compile(r"UPDATE\s+(company|property)\b(?:(?!\bWHERE\b).)*?\bstage\s*=|DO\s+UPDATE\s+SET\b[^;]*?\bstage\s*=", re.IGNORECASE | re.DOTALL)
+        for other in ("update company\n set name = ?, stage = ?", "UPDATE  property AS p SET stage = ?", "ON CONFLICT (id) DO UPDATE SET stage = excluded.stage"):
             self.assertRegex(other, writes)
-        self.assertNotRegex("UPDATE company SET stage_change_reason = NULL WHERE id = ?", writes)
+        self.assertNotRegex("UPDATE property SET stage_change_reason = NULL WHERE id = ?", writes)
         found = [name for name, text in SOURCES.items() if name != "stages.py" and writes.search(text)]
-        self.assertEqual(found, [], "company.stage is written by stages.set_stage alone")
+        self.assertEqual(found, [], "property.stage is written by stages.set_stage alone")
         self.assertRegex(SOURCES["stages.py"], writes)  # the check finds the one writer, so it can find another
-        with self.assertRaisesRegex(ValueError, "set_stage"):
-            core.update(None, "company", {"name": "Acme", "stage": "LEAD"}, "c1")
+        self.assertNotRegex(SOURCES["stages.py"], r"UPDATE\s+company\b")  # and it writes no company
+        for table in ("company", "property"):
+            with self.assertRaisesRegex(ValueError, "set_stage"):
+                core.update(None, table, {"name": "Acme", "stage": "LEAD"}, "c1")
 
     def test_every_company_a_script_makes_carries_the_pipeline_mark(self):
         # specs/112-first-scores/spec.md: a company with no mark is researched and scored by Carmen itself, with paid models.

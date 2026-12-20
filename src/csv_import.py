@@ -45,7 +45,7 @@ PREVIEW_ROWS = 10
 # A contact or a fact added later leaves no other trace (no timeline entry, no change of the company),
 # so each is looked at itself: a fact or a contact that the file did not bring.
 UNTOUCHED = (
-    "import_batch_id = ?1 AND stage = 'LEAD' AND archived_at IS NULL AND updated_at = created_at"
+    "import_batch_id = ?1 AND archived_at IS NULL AND updated_at = created_at"
     + "".join(
         f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE company_id = company.id)"
         for table in ("activity", "company_note", "qna", "task", "deal", "agreement", "document", "ai_run", "rubric_answer", "rubric_cleared", "fact_cleared")
@@ -53,8 +53,10 @@ UNTOUCHED = (
     # A fact that the importer or the uptime checker wrote is no person's work (RESERVED_SOURCES).
     + f" AND NOT EXISTS (SELECT 1 FROM enrichment_fact WHERE company_id = company.id AND source NOT IN {RESERVED_SOURCES})"
     + " AND NOT EXISTS (SELECT 1 FROM contact WHERE company_id = company.id AND import_batch_id IS NOT ?1)"
-    # Its stage never moved: the history holds the row of its creation alone (specs/111-stage-history/spec.md).
-    + " AND NOT EXISTS (SELECT 1 FROM company_stage_history WHERE company_id = company.id AND from_stage IS NOT NULL)"
+    # No property of it is in another stage than LEAD, or ever moved: the history of each holds the row of its creation
+    # alone (specs/111-stage-history/spec.md, specs/126-properties/spec.md), and no property was added after the import.
+    + " AND NOT EXISTS (SELECT 1 FROM property p WHERE p.company_id = company.id AND (p.stage != 'LEAD' OR p.is_primary = 0"
+    + " OR EXISTS (SELECT 1 FROM property_stage_history h WHERE h.property_id = p.id AND h.from_stage IS NOT NULL)))"
 )
 
 
@@ -189,30 +191,42 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int
     mapping: dict[str, str] = given["mapping"]
     known = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
     types: dict[str, str] = {row["key"]: row["value_type"] for row in known["results"]}
-    # A domain is taken by an unarchived company, as for a company made by hand, by any company's property, or by an
-    # earlier row; so is a page of a shared site, which is a property of its own (specs/126-properties/spec.md).
-    existing = await database.prepare(TAKEN).all()
-    taken: dict[str, Row] = {row["site"]: {"company_id": row["id"]} for row in existing["results"]}
     duplicates: list[Row] = result["duplicates"]
     errors: list[Row] = result["errors"]
     shared = await shared_host_rules(database)
 
-    ready: list[tuple[int, str | None, list[Any]]] = []
+    read: list[tuple[int, Row, Row, list[tuple[str, str]]]] = []
     for number, cells in rows:
         try:
             company, contact, facts = imports.row_values(headers, cells, mapping, types, shared)
+            if not company.get("website") and (company.get("stage") not in (None, "LEAD") or company.get("disqualified_reason")):
+                raise BadBody("A stage other than LEAD needs a website: a company with no property is a lead")
         except BadBody as e:
             errors.append({"row": number, "error": str(e)})
             continue
-        domain: str | None = company["domain"]
-        site: str | None = domain or company.get("website")
-        if site and site in taken:
-            duplicates.append({"row": number, "domain": domain, **taken[site]})
+        read.append((number, company, contact, facts))
+    # A site is taken by the company whose property is it or holds its registrable domain, as for a company made by
+    # hand (properties.match), or by an earlier row of the file (specs/126-properties/spec.md).
+    match = await properties.matcher(database, [company.get("website") for _, company, _, _ in read])
+    taken: dict[str, Row] = {}
+
+    ready: list[tuple[int, str | None, list[Any]]] = []
+    for number, company, contact, facts in read:
+        found = match(company.get("website")) if company.get("website") else None
+        site = found.site if found else None
+        keys = [key for key in (site.domain or site.website, site.registrable) if key] if site else []
+        domain: str | None = site.domain if site else None
+        if found and found.company_id:
+            duplicates.append({"row": number, "domain": domain, "company_id": found.company_id})
             continue
-        if site:
-            taken[site] = {"of_row": number}
-        company.update(id=str(uuid.uuid4()), source="CSV", import_batch_id=import_id, pipeline_test=1 if batch["pipeline_test"] else None)
-        statements = [insert(database, "company", company), *properties.primary_writes(database, company["id"], company.get("website"), domain, None)]
+        if earlier := next((taken[key] for key in keys if key in taken), None):
+            duplicates.append({"row": number, "domain": domain, **earlier})
+            continue
+        for key in keys:
+            taken[key] = {"of_row": number}
+        stage, reason = company.pop("stage", None), company.pop("disqualified_reason", None)
+        company.update(id=str(uuid.uuid4()), domain=domain, source="CSV", import_batch_id=import_id, pipeline_test=1 if batch["pipeline_test"] else None)
+        statements = [insert(database, "company", company), *properties.primary_writes(database, company["id"], site, None, stage, reason)]
         if contact:
             contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1, import_batch_id=import_id)
             statements.append(insert(database, "contact", contact))
@@ -292,10 +306,6 @@ async def process_import(env: Any, import_id: str) -> None:
         import_log(import_id, "auto_runs_failed", f"{type(e).__name__}: {e}")
 
 
-TAKEN = (
-    "SELECT domain AS site, id FROM company WHERE domain IS NOT NULL AND archived_at IS NULL"
-    " UNION ALL SELECT COALESCE(domain, website) AS site, company_id AS id FROM property"
-)
 IMPORT_FINISHED = f"UPDATE import_batch SET finished_at = {NOW}, status = ? WHERE id = ? AND finished_at IS NULL"
 
 
