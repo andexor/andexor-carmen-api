@@ -226,14 +226,16 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int
             taken[key] = {"of_row": number}
         stage, reason = company.pop("stage", None), company.pop("disqualified_reason", None)
         company.update(id=str(uuid.uuid4()), domain=domain, source="CSV", import_batch_id=import_id, pipeline_test=1 if batch["pipeline_test"] else None)
-        statements = [insert(database, "company", company), *properties.primary_writes(database, company["id"], site, None, stage, reason)]
-        if contact:
-            contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1, import_batch_id=import_id)
-            statements.append(insert(database, "contact", contact))
+        statements = [insert(database, "company", company)]
+        # The facts come before the company's property, which takes them as its own (properties.ADOPT).
         for key, value in facts:
             fact = {"id": str(uuid.uuid4()), "company_id": company["id"], "key": key, "value": value}
             fact.update(source="CSV", source_detail=batch["file_name"])
             statements.append(insert(database, "enrichment_fact", fact))
+        statements += properties.primary_writes(database, company["id"], site, None, stage, reason)
+        if contact:
+            contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1, import_batch_id=import_id)
+            statements.append(insert(database, "contact", contact))
         ready.append((number, domain, statements))
 
     created = 0

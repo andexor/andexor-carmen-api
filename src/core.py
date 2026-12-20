@@ -823,24 +823,54 @@ _CHECKER_SQL = ", ".join(f"'{key}'" for key in sorted(CHECKER_FACTS))
 CURRENT_FACT_ORDER = f"(source = 'MANUAL' AND key NOT IN ({_CHECKER_SQL})) DESC, {NEWEST_FACT}"
 CURRENT_FACT_FILTER = (
     f"(source = 'MANUAL' OR key IN ({_CHECKER_SQL}) OR NOT EXISTS (SELECT 1 FROM fact_cleared x"
-    " WHERE x.company_id = enrichment_fact.company_id AND x.key = enrichment_fact.key))"
+    " WHERE x.property_id = enrichment_fact.property_id AND x.key = enrichment_fact.key))"
 )
 
 
-def current_facts(columns: str, where: str = "company_id = ?") -> str:
-    """The current fact of each key among the rows that match, one row a key, in no order."""
+def current_facts(columns: str, where: str = "property_id = ?") -> str:
+    """The current fact of each key among the rows that match, one row a key, in no order. A fact is a property's
+    (specs/126-properties/spec.md), so where names one property."""
     return (
         f"SELECT {columns} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY key ORDER BY {CURRENT_FACT_ORDER}) AS place"
         f" FROM enrichment_fact WHERE {where} AND {CURRENT_FACT_FILTER}) WHERE place = 1"
     )
 
 
-# The company's current fact for each key.
+# The property's current fact for each key. Binds: the property.
 LATEST_FACTS = current_facts("key, value") + " ORDER BY key"
 
 
 # The same among the facts that a person entered or changed.
-OWN_FACTS = current_facts("key, value", "company_id = ? AND source = 'MANUAL'") + " ORDER BY key"
+OWN_FACTS = current_facts("key, value", "property_id = ? AND source = 'MANUAL'") + " ORDER BY key"
+
+
+# The property of a company that a request is about: the one it names, else the company's primary property
+# (specs/126-properties/spec.md). Binds: the company, and the property named or None. No row: there is no such company.
+# property_id None: the company has no such property, or none at all.
+PROPERTY_OF = (
+    "SELECT c.id, p.id AS property_id FROM company c"
+    " LEFT JOIN property p ON p.company_id = c.id AND (p.id = ?2 OR (?2 IS NULL AND p.is_primary = 1)) WHERE c.id = ?1"
+)
+ForProperty = Annotated[
+    str | None, Query(max_length=40, description="The property of the company that this is about. Default: the company's primary property.")
+]
+
+
+def named_property(body: Values) -> str | None:
+    """The property_id of a body, or None. Raises BadBody for one that is no text."""
+    given = body.get("property_id")
+    if given is not None and not isinstance(given, str):
+        raise BadBody("property_id is the id of a property")
+    return given
+
+
+async def property_of(database: Any, company_id: str, given: str | None) -> tuple[bool, str | None]:
+    """(whether the company exists, the property the request is about or None). Raises BadBody for a property that is
+    not the company's."""
+    found = await database.prepare(PROPERTY_OF).bind(company_id, given).first()
+    if found and given is not None and not found["property_id"]:
+        raise BadBody("property_id names no property of the company")
+    return bool(found), found["property_id"] if found else None
 
 
 def move_score_mark(database: Any, company_id: str) -> Any:

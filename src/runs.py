@@ -47,6 +47,7 @@ from core import (
     log_error,
     logger,
     move_score_mark,
+    named_property,
     page,
     reread,
     screened,
@@ -57,8 +58,8 @@ from core import (
 from budget import RUN_COST
 from records import BadBody, RUN_FIELDS, clean, id_list, whole_setting
 from roles import READ, WRITE, action
-from scores import SCORED_COMPANY, SCORE_TRIES, load_rubric, read_for_scoring, score_writes, scores_body, scores_moved
-from scoring import Row, fact_answer, from_fact, measured, points, score, in_use as scoring_in_use
+from scores import COMPANY_ANSWERS, SCORED_COMPANY, SCORED_PROPERTIES, SCORE_TRIES, answers_by_property, load_rubric, read_for_scoring, score_writes, scores_body, scores_moved
+from scoring import Row, fact_answer, from_fact, measured, points, score, score_company, in_use as scoring_in_use
 
 # ---- AI runs: starting them ----------------------------------------------------------------------
 
@@ -155,12 +156,35 @@ def wants_apply(body: dict[str, Any]) -> bool:
     return given is not False
 
 
-# The company of a run that a caller asks for, with its primary property: a run is of that property, and the screening
-# rules read its domain and stage.
+# The company of a run that a caller asks for, with the property the run is of: the one named (?2), else the primary
+# one. The screening rules read its domain and stage. Binds: the company, and the property named or None.
 RUN_COMPANY = (
     "SELECT c.id, p.id AS property_id, p.domain, p.stage FROM company c"
-    " LEFT JOIN property p ON p.company_id = c.id AND p.is_primary = 1 WHERE c.id = ?"
+    " LEFT JOIN property p ON p.company_id = c.id AND (p.id = ?2 OR (?2 IS NULL AND p.is_primary = 1)) WHERE c.id = ?1"
 )
+
+
+# What a run reads of its company: the company, with the website and the domain of the run's property in place of the
+# company's own (specs/126-properties/spec.md). The later columns of the same name are the ones read.
+RUN_SUBJECT = (
+    "SELECT c.*, p.website AS website, p.domain AS domain FROM ai_run r JOIN company c ON c.id = r.company_id"
+    " LEFT JOIN property p ON p.id = r.property_id WHERE r.id = ?"
+)
+
+
+def run_property_problem(request: Request, company: Row | None, body: dict[str, Any]) -> JSONResponse | None:
+    """The answer for a run that has no property to be of, or None. A run is the run of one property: one that the
+    body names (property_id) must be the company's, and a company with no property has no run yet
+    (specs/126-properties/spec.md, decision 13)."""
+    if not company:
+        return error(request, 404)
+    if body.get("property_id") is not None and not company["property_id"]:
+        return failed(request, "read_runs", BadBody("property_id names no property of the company"))
+    if not company["property_id"]:
+        log_error(request, "read_runs", RuntimeError("the company has no property, so there is nothing to research yet"))
+        return error(request, 409)
+    return None
+
 
 
 def screening_rule(company: Row, models: list[Row], rules: list[screening.Rule]) -> screening.Rule | None:
@@ -186,7 +210,7 @@ def trigger_of(request: Request) -> str:
 
 
 def new_run(request: Request, company: Row, kind: str, model: Row, input_run_id: str | None, auto_apply: bool = False) -> Row:
-    """A run that a caller asks for, of the company's primary property (none when the company has no property)."""
+    """A run that a caller asks for, of the property that RUN_COMPANY found."""
     return {
         "id": str(uuid.uuid4()),
         "company_id": company["id"],
@@ -263,29 +287,30 @@ async def start_runs(request: Request, company_id: str, body: dict[str, Any]) ->
             raise BadBody("kind and ai_model_ids are required")
         if input_run_id is not None and (kind != "SCORING" or not isinstance(input_run_id, str)):
             raise BadBody("input_run_id is for a scoring run")
+        property_id = named_property(body)
     except BadBody as e:
         return failed(request, "read_runs", e)
 
     database = db(request)
     try:
-        company = await database.prepare(RUN_COMPANY).bind(company_id).first()
+        company = await database.prepare(RUN_COMPANY).bind(company_id, property_id).first()
         rules = await screens.rules(database, "RESEARCH")
         models = await usable_models(database, model_ids, "can_research" if kind == "RESEARCH" else "can_score")
         input_ok = True
         if input_run_id is not None:
-            # Only a finished research run of the same company can be scored.
+            # Only a finished research run of the same property can be scored.
             sql = (
                 "SELECT m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
-                " WHERE r.id = ? AND r.company_id = ? AND r.kind = 'RESEARCH' AND r.status = 'SUCCEEDED'"
+                " WHERE r.id = ? AND r.company_id = ? AND r.property_id IS ? AND r.kind = 'RESEARCH' AND r.status = 'SUCCEEDED'"
             )
-            source = await database.prepare(sql).bind(input_run_id, company_id).first()
+            source = await database.prepare(sql).bind(input_run_id, company_id, company["property_id"] if company else None).first()
             # The stub is never mixed with a real model, in either direction.
             input_ok = bool(source) and all((model["provider"] == "STUB") == (source["provider"] == "STUB") for model in models or [])
         real_scorer, stub_scorer = await automatic_scorers(database) if kind == "RESEARCH" else (None, None)
     except Exception as e:
         return failed(request, "check_runs", e)
-    if not company:
-        return error(request, 404)
+    if problem := run_property_problem(request, company, body):
+        return problem
     if models is None or not input_ok:
         return error(request, 400)
     if rule := screening_rule(company, models, rules):
@@ -329,19 +354,20 @@ async def research_and_score(request: Request, company_id: str, body: dict[str, 
         scoring_ids = id_list(body, "scoring_model_ids")
         if not isinstance(research_id, str) or not scoring_ids:
             raise BadBody("research_model_id and scoring_model_ids are required")
+        property_id = named_property(body)
     except BadBody as e:
         return failed(request, "read_runs", e)
 
     database = db(request)
     try:
-        company = await database.prepare(RUN_COMPANY).bind(company_id).first()
+        company = await database.prepare(RUN_COMPANY).bind(company_id, property_id).first()
         rules = await screens.rules(database, "RESEARCH")
         researchers = await usable_models(database, [research_id], "can_research")
         scorers = await usable_models(database, scoring_ids, "can_score")
     except Exception as e:
         return failed(request, "check_runs", e)
-    if not company:
-        return error(request, 404)
+    if problem := run_property_problem(request, company, body):
+        return problem
     if researchers is None or scorers is None:
         return error(request, 400)
     if len({model["provider"] == "STUB" for model in [*researchers, *scorers]}) > 1:
@@ -377,23 +403,24 @@ def run_entry(run: Row, body: str) -> Row:
     }
 
 
-# A fact a run proposed becomes the company's fact only while it is still PROPOSED, and by automation not for a key
+# A fact a run proposed becomes its property's fact only while it is still PROPOSED, and by automation not for a key
 # whose delete a person made. It is as old as its run, so research that finishes late does not become current. Each
 # rule is in the statements themselves, which one batch holds.
-_CLEARED = "EXISTS (SELECT 1 FROM fact_cleared x WHERE x.company_id = ? AND x.key = ai_run_fact.key)"
+_CLEARED = "EXISTS (SELECT 1 FROM fact_cleared x WHERE x.property_id = ? AND x.key = ai_run_fact.key)"
 _MINE = (
-    "(SELECT e.value FROM enrichment_fact e WHERE e.company_id = ? AND e.key = ai_run_fact.key AND e.source = 'MANUAL'"
+    "(SELECT e.value FROM enrichment_fact e WHERE e.property_id = ? AND e.key = ai_run_fact.key AND e.source = 'MANUAL'"
     " ORDER BY julianday(e.observed_at) DESC, julianday(e.created_at) DESC, e.id LIMIT 1)"
 )
 
 
-def accept_statements(database: Any, company_id: str, fact_ids: list[str]) -> list[Any]:
-    """The statements that accept these proposed facts of one run, and record where each differs from what a person decided."""
+def accept_statements(database: Any, property_id: str, fact_ids: list[str]) -> list[Any]:
+    """The statements that accept these proposed facts of one run, of the property property_id, and record where each
+    differs from what a person decided."""
     statements: list[Any] = []
     for fact_id in fact_ids:
         copy = (
-            "INSERT INTO enrichment_fact (id, company_id, key, value, source, source_detail, notes, ai_run_id, observed_at)"
-            " SELECT ?, r.company_id, ai_run_fact.key, ai_run_fact.value, 'AI', ai_run_fact.source_url, ai_run_fact.notes, r.id, r.created_at"
+            "INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source, source_detail, notes, ai_run_id, observed_at)"
+            " SELECT ?, r.company_id, r.property_id, ai_run_fact.key, ai_run_fact.value, 'AI', ai_run_fact.source_url, ai_run_fact.notes, r.id, r.created_at"
             " FROM ai_run_fact JOIN ai_run r ON r.id = ai_run_fact.ai_run_id"
             f" WHERE ai_run_fact.id = ? AND ai_run_fact.decision = 'PROPOSED' AND NOT {_CLEARED}"
         )
@@ -402,8 +429,8 @@ def accept_statements(database: Any, company_id: str, fact_ids: list[str]) -> li
             f" kept_value = CASE WHEN NOT {_CLEARED} AND upper({_MINE}) <> upper(value) THEN {_MINE} END,"
             f" decision = CASE WHEN {_CLEARED} THEN 'PROPOSED' ELSE 'ACCEPTED' END WHERE id = ? AND decision = 'PROPOSED'"
         )
-        statements.append(database.prepare(copy).bind(str(uuid.uuid4()), fact_id, company_id))
-        statements.append(database.prepare(mark).bind(*[company_id] * 6, fact_id))
+        statements.append(database.prepare(copy).bind(str(uuid.uuid4()), fact_id, property_id))
+        statements.append(database.prepare(mark).bind(*[property_id] * 6, fact_id))
     return statements
 
 
@@ -443,7 +470,7 @@ async def call_twice(run: Row, call: Callable[[], Awaitable[Row]]) -> Row:
 
 async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
     database = env.DB
-    company = await database.prepare("SELECT * FROM company WHERE id = ?").bind(run["company_id"]).first()
+    company = await database.prepare(RUN_SUBJECT).bind(run["id"]).first()
     known = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
     output = await call_twice(run, lambda: ai.ADAPTERS[model["provider"]].research(env, model, company))
     facts = ai.clean_facts(output.get("facts"), {row["key"]: row["value_type"] for row in known["results"]})
@@ -459,7 +486,7 @@ async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any]
     said = f"{len(facts)} facts proposed"
     if run.get("auto_apply"):
         accepted = undisputed(rows)
-        statements += accept_statements(database, run["company_id"], accepted)
+        statements += accept_statements(database, run["property_id"], accepted)
         statements.append(fact_differences_entry(database, run))
         left = len(rows) - len(accepted)
         said = f"{len(facts)} facts, accepted by themselves" + (f" but {left} whose keys have two values" if left else "")
@@ -500,7 +527,7 @@ def what_carmen_knows(criterion: Row, research: str, facts: list[Row]) -> str:
 
 async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
     database = env.DB
-    company = await database.prepare("SELECT * FROM company WHERE id = ?").bind(run["company_id"]).first()
+    company = await database.prepare(RUN_SUBJECT).bind(run["id"]).first()
     own_facts: list[Row] = []
     if run["input_run_id"]:
         # The dossier of one research run and all of its facts, accepted or not.
@@ -514,14 +541,14 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         research, given = research_words(source), facts["results"]
         # A measured question is answered from a stored fact that no research run holds (uptime_percent
         # is written by the checker), so the company's own facts are read as well.
-        stored = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
-        entered = await database.prepare(OWN_FACTS).bind(run["company_id"]).all()
+        stored = await database.prepare(LATEST_FACTS).bind(run["property_id"]).all()
+        entered = await database.prepare(OWN_FACTS).bind(run["property_id"]).all()
         own_facts = entered["results"]
         known = facts_for_measuring(stored["results"], facts["results"], own_facts)
         of_run = [fact for fact in facts["results"] if fact["key"] not in CHECKER_FACTS]
     else:
-        # The company's latest fact for each key.
-        facts = await database.prepare(LATEST_FACTS).bind(run["company_id"]).all()
+        # The property's latest fact for each key.
+        facts = await database.prepare(LATEST_FACTS).bind(run["property_id"]).all()
         text = ai.material(company, facts["results"])
         research, given = "No research report was scored, only the company's own facts.", facts["results"]
         known = facts_for_measuring(facts["results"], [])
@@ -536,7 +563,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     disputed = {fact["key"] for fact in of_run if len({other["value"] for other in of_run if other["key"] == fact["key"]}) > 1}
     owned = {fact["key"] for fact in own_facts if fact["key"] not in CHECKER_FACTS}
     # A key whose delete a person made states nothing either, unless a person has entered it again.
-    gone = await database.prepare("SELECT key FROM fact_cleared WHERE company_id = ?").bind(run["company_id"]).all()
+    gone = await database.prepare("SELECT key FROM fact_cleared WHERE property_id = ?").bind(run["property_id"]).all()
     deleted = {row["key"] for row in gone["results"]} - owned
     known = {key: value for key, value in known.items() if key not in deleted}
     usable = {key: value for key, value in known.items() if key not in disputed - owned}
@@ -1020,7 +1047,7 @@ async def decide_facts(request: Request, run_id: str, body: dict[str, Any]) -> J
         for fact_id in accepted:
             sql = "DELETE FROM fact_cleared WHERE company_id = ? AND key = ?"
             statements.append(database.prepare(sql).bind(run["company_id"], open_facts[fact_id]["key"]))
-        statements += accept_statements(database, run["company_id"], accepted)
+        statements += accept_statements(database, run["property_id"], accepted)
         if accepted:
             statements.append(move_score_mark(database, run["company_id"]))
         for fact_id, decision in decisions.items():
@@ -1046,18 +1073,18 @@ MOMENT = (
 )
 # Why an automatic apply of the run ?1 is skipped, as conditions on the database as it is. Each is part of the write.
 NEWER_APPLIED = (
-    "EXISTS (SELECT 1 FROM ai_run me JOIN ai_run o ON o.company_id = me.company_id AND o.id <> me.id AND o.applied_at IS NOT NULL"
+    "EXISTS (SELECT 1 FROM ai_run me JOIN ai_run o ON o.property_id = me.property_id AND o.id <> me.id AND o.applied_at IS NOT NULL"
     f" WHERE me.id = ?1 AND ({MOMENT.format('o')}) > ({MOMENT.format('me')}))"
 )
 PERSON_APPLIED = (
-    "EXISTS (SELECT 1 FROM ai_run me JOIN ai_run o ON o.company_id = me.company_id AND o.applied_manually = 1"
+    "EXISTS (SELECT 1 FROM ai_run me JOIN ai_run o ON o.property_id = me.property_id AND o.applied_manually = 1"
     " WHERE me.id = ?1 AND julianday(o.applied_at) > julianday(CASE WHEN me.run_trigger = 'AGREEMENT_COMPLETED'"
     # A proposals job makes its scoring run only after its research, so it was asked for when the research was.
     " THEN COALESCE((SELECT i.created_at FROM ai_run i WHERE i.id = me.input_run_id), me.created_at) ELSE me.created_at END))"
 )
-# A guard of a chosen result's apply: it fails when a person has applied a result to the company at or after the moment
+# A guard of a chosen result's apply: it fails when a person has applied a result to the property at or after the moment
 # of the choice, so that a message delivered again never undoes what was applied since.
-NOT_APPLIED_SINCE = "NOT EXISTS (SELECT 1 FROM ai_run WHERE company_id = ?1 AND applied_manually = 1 AND julianday(applied_at) >= julianday(?2))"
+NOT_APPLIED_SINCE = "NOT EXISTS (SELECT 1 FROM ai_run WHERE property_id = ?1 AND applied_manually = 1 AND julianday(applied_at) >= julianday(?2))"
 SKIPS = {"NEWER_APPLIED": NEWER_APPLIED, "PERSON_APPLIED": PERSON_APPLIED}
 SKIP_WORDS = {
     "NEWER_APPLIED": "a newer result is already applied",
@@ -1100,16 +1127,21 @@ async def record_skip(env: Any, run: Row, code: str) -> None:
 
 async def read_to_apply(database: Any, run: Row) -> tuple[list[Row], list[Row], dict[str, float], list[list[Row]]]:
     """Everything an apply decides from, in one batch, which is one moment of the database."""
-    company_id, run_id = run["company_id"], run["id"]
+    company_id, property_id, run_id = run["company_id"], run["property_id"], run["id"]
+    if not property_id:
+        raise RuntimeError("the run names no property, so its answers have nowhere to go")
     return await read_for_scoring(
         database,
         database.prepare(f"{SCORED_COMPANY} WHERE id = ?").bind(company_id),
-        database.prepare("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = ?").bind(company_id),
+        database.prepare("SELECT criterion_id, value, source FROM rubric_answer WHERE property_id = ?").bind(property_id),
         database.prepare("SELECT criterion_id, value, basis FROM ai_run_answer WHERE ai_run_id = ?").bind(run_id),
-        database.prepare("SELECT criterion_id FROM rubric_cleared WHERE company_id = ?").bind(company_id),
-        database.prepare(OWN_FACTS).bind(company_id),
-        database.prepare("SELECT key FROM fact_cleared WHERE company_id = ?").bind(company_id),
+        database.prepare("SELECT criterion_id FROM rubric_cleared WHERE property_id = ?").bind(property_id),
+        database.prepare(OWN_FACTS).bind(property_id),
+        database.prepare("SELECT key FROM fact_cleared WHERE property_id = ?").bind(property_id),
         database.prepare("SELECT key, value_type FROM enrichment_key"),
+        # The answers of the company's other properties, and its properties: the company's scores combine them all.
+        database.prepare(COMPANY_ANSWERS).bind(company_id),
+        database.prepare(f"{SCORED_PROPERTIES} WHERE company_id = ?").bind(company_id),
     )
 
 
@@ -1140,7 +1172,7 @@ def plan_apply(criteria: list[Row], rows: list[list[Row]]) -> tuple[Row, Row, Ro
     what is stored, with the reason and the stored value). Pure.
 
     What a person decided stays: an answer they gave, a question they cleared, and what a fact of theirs states."""
-    stored, given, cleared_rows, own_rows, gone_rows, key_rows = rows[1:]
+    stored, given, cleared_rows, own_rows, gone_rows, key_rows = rows[1:7]
     by_id = {criterion["id"]: criterion for criterion in criteria}
     now: Row = {row["criterion_id"]: row["value"] for row in stored}
     entered = {row["criterion_id"] for row in stored if row["source"] == "MANUAL"}
@@ -1178,14 +1210,14 @@ def plan_apply(criteria: list[Row], rows: list[list[Row]]) -> tuple[Row, Row, Ro
 CHANGE_QUESTION = (
     "INSERT INTO qna (id, company_id, kind, ai_run_id, previous_run_id, from_recommendation, to_recommendation)"
     " SELECT ?1, me.company_id, 'RECOMMENDATION_CHANGE', me.id, p.id, p.recommendation, me.recommendation FROM ai_run me"
-    " JOIN ai_run p ON p.id = (SELECT id FROM ai_run WHERE company_id = me.company_id AND id <> me.id AND kind = 'SCORING'"
+    " JOIN ai_run p ON p.id = (SELECT id FROM ai_run WHERE property_id = me.property_id AND id <> me.id AND kind = 'SCORING'"
     " AND applied_at IS NOT NULL AND recommendation IS NOT NULL ORDER BY julianday(applied_at) DESC, id LIMIT 1)"
     " WHERE me.id = ?2 AND me.applied_at IS NOT NULL AND p.recommendation <> me.recommendation ON CONFLICT DO NOTHING"
 )
 
 
-async def applied_since(database: Any, company_id: str, moment: str) -> bool:
-    found = await database.prepare(f"SELECT {NOT_APPLIED_SINCE} AS none").bind(company_id, moment).first()
+async def applied_since(database: Any, property_id: str, moment: str) -> bool:
+    found = await database.prepare(f"SELECT {NOT_APPLIED_SINCE} AS none").bind(property_id, moment).first()
     return bool(found) and not found["none"]
 
 
@@ -1207,7 +1239,7 @@ async def apply_scoring(
                 applied, reason = await skip_reason(database, run_id)
                 if applied or reason:
                     return scores_unchanged(criteria, rows, services, thresholds), services, reason or "APPLIED"
-            if unless_since and await applied_since(database, company_id, unless_since):
+            if unless_since and await applied_since(database, run["property_id"], unless_since):
                 return scores_unchanged(criteria, rows, services, thresholds), services, "APPLIED"
         except Exception as e:
             raise StepFailed("load_run", e) from e
@@ -1216,24 +1248,24 @@ async def apply_scoring(
         try:
             old, new, final, kept = plan_apply(criteria, rows)
             sql = (
-                "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, ai_run_id, answered_by)"
-                " VALUES (?, ?, ?, ?, 'AI', ?, ?)"
+                "INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source, ai_run_id, answered_by)"
+                " VALUES (?, ?, ?, ?, ?, 'AI', ?, ?)"
             )
             caller = request.state.identity["id"]
             # An answer that changes is an edit, and is recorded first. A first answer is not.
             before = {key: value for key, value in old.items() if final[key] != value}
             after = {key: final[key] for key in before}
-            scores = score(criteria, final, services, thresholds)
+            scores = property_scores(criteria, rows, services, thresholds, run["property_id"], final)
             prompts = {key: by_id[key]["prompt"] for key in before}
             statements: list[Any] = [] if manual else [database.prepare(STILL_TO_APPLY).bind(run_id)]
             if unless_since:
                 guard = f"SELECT json_extract(CASE WHEN {NOT_APPLIED_SINCE} THEN '{{}}' ELSE '{{' END, '$')"
-                statements.append(database.prepare(guard).bind(company_id, unless_since))
+                statements.append(database.prepare(guard).bind(run["property_id"], unless_since))
             statements += await audit(request, "the answers", company_id, before, after, answer_subject(prompts, run["model_label"])) if after else []
             # The write holds the rule itself: it removes only the answers that this run replaces.
-            removed = "DELETE FROM rubric_answer WHERE company_id = ? AND criterion_id IN (SELECT value FROM json_each(?))"
-            statements.append(database.prepare(removed).bind(company_id, json.dumps(list(new))))
-            statements += [database.prepare(sql).bind(company_id, key, value, earned, run_id, caller) for key, (value, earned) in new.items()]
+            removed = "DELETE FROM rubric_answer WHERE property_id = ? AND criterion_id IN (SELECT value FROM json_each(?))"
+            statements.append(database.prepare(removed).bind(run["property_id"], json.dumps(list(new))))
+            statements += [database.prepare(sql).bind(company_id, run["property_id"], key, value, earned, run_id, caller) for key, (value, earned) in new.items()]
             statements += score_writes(request, company, scores)
             # Every apply writes the findings afresh, so that none stays after a question is handed back.
             statements.append(database.prepare("UPDATE ai_run_answer SET kept_reason = NULL, kept_value = NULL WHERE ai_run_id = ?").bind(run_id))
@@ -1258,7 +1290,7 @@ async def apply_scoring(
                     applied, reason = await skip_reason(database, run_id)
                     if applied or reason:
                         return scores_unchanged(criteria, rows, services, thresholds), services, reason or "APPLIED"
-                if unless_since and await applied_since(database, company_id, unless_since):
+                if unless_since and await applied_since(database, run["property_id"], unless_since):
                     return scores_unchanged(criteria, rows, services, thresholds), services, "APPLIED"
             except Exception as inner:
                 raise StepFailed("apply_run", inner) from e
@@ -1272,7 +1304,12 @@ async def apply_scoring(
 
 
 def scores_unchanged(criteria: list[Row], rows: list[list[Row]], services: list[Row], thresholds: dict[str, float]) -> Row:
-    return score(criteria, {row["criterion_id"]: row["value"] for row in rows[1]}, services, thresholds)
+    return score_company(criteria, answers_by_property(rows[7]), services, thresholds, rows[8])
+
+
+def property_scores(criteria: list[Row], rows: list[list[Row]], services: list[Row], thresholds: dict[str, float], property_id: str, answers: Row) -> Row:
+    """The company's scores once one property has these answers, from what read_to_apply read (rows)."""
+    return score_company(criteria, {**answers_by_property(rows[7]), property_id: answers}, services, thresholds, rows[8])
 
 
 async def apply_automatically(env: Any, run_id: str) -> str:
@@ -1326,6 +1363,9 @@ async def apply_run(request: Request, run_id: str) -> JSONResponse:
         return error(request, 404)
     if run["kind"] != "SCORING" or run["status"] != "SUCCEEDED":
         return error(request, 409)  # only a finished scoring run can be applied
+    if not run["property_id"]:  # a run from before properties, of a company that had none: its answers have nowhere to go
+        log_error(request, "apply_run", RuntimeError("the run names no property, so its answers have nowhere to go"))
+        return error(request, 409)
     try:
         scores, services, _ = await apply_scoring(request, run, manual=True)
     except StepFailed as e:

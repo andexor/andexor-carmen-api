@@ -192,13 +192,18 @@ class Harness(unittest.TestCase):
         the combined stage of its properties (specs/126-properties/spec.md). Answers the property's id."""
         found = self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", company)
         if found:
-            self.put("UPDATE property SET stage = ? WHERE id = ?", stage, found[0][0])
-            return found[0][0]
+            self.put("UPDATE property SET stage = ? WHERE id = ?", stage, found[0])
+            return found[0]
         self.put(
             "INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES (?, ?, ?, 'DOMAIN', ?, 1)",
             f"p-{company}", company, domain or f"{company}.com", stage,
         )
         return f"p-{company}"
+
+    def primary(self, company: str) -> str:
+        """The company's primary property, made as a LEAD when it has none. Answers its id."""
+        found = self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", company)
+        return found[0] if found else self.stage(company, "LEAD")
 
     def put(self, sql: str, *values: object) -> None:
         self.database.link.execute(sql, values)
@@ -764,6 +769,7 @@ class Handlers(Harness):
     def test_a_fresh_proposals_job_delivered_again_pays_nothing_more_and_sends_nothing_more(self):
         self.put("INSERT INTO agreement (id, company_id, type, pipeline_test) VALUES ('a1', 'c1', 'SOW', 1)")
         self.put("UPDATE company SET website = 'https://acme.example' WHERE id = 'c1'")
+        self.stage("c1", "LEAD", "acme.example")
 
         class Sends:
             async def send(self, message: Any) -> None:
@@ -1134,8 +1140,9 @@ class Handlers(Harness):
         for number in range(30):  # enough companies for several batches
             company = f"p{number:02}"
             self.put("INSERT INTO company (id, name) VALUES (?, ?)", company, company)
+            own = self.primary(company)
             self.put("INSERT INTO rubric_criterion (id, section, prompt) SELECT 'qx', 'FIT', 'x?' WHERE NOT EXISTS (SELECT 1 FROM rubric_criterion WHERE id = 'qx')")
-            self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points) VALUES (?, 'qx', 'YES', 0.5)", company)
+            self.put("INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points) VALUES (?, ?, 'qx', 'YES', 0.5)", company, own)
         batches: list[list[Any]] = []
         real = self.database.batch
 
@@ -1150,7 +1157,7 @@ class Handlers(Harness):
         for batch in writes:
             guarded = {s.values[1] for s in batch if s.sql == scores.SCORE_GUARD}
             pointed = {s.values[1] for s in batch if s.sql.startswith("UPDATE rubric_answer SET points")}
-            self.assertEqual(pointed, guarded)
+            self.assertEqual(pointed, {f"p-{company}" for company in guarded})  # each company's one property
 
     def test_the_digest_names_failed_messages_until_a_delivered_digest_has_them(self):
         def message(row: str, kind: str, status: str, hours: int) -> None:
@@ -1182,8 +1189,9 @@ class Handlers(Harness):
 
     def queued(self, run: str, kind: str = "RESEARCH", provider: str = "STUB") -> Any:
         column = "can_research" if kind == "RESEARCH" else "can_score"
-        sql = f"INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT ?, 'c1', ?, id, 'QUEUED' FROM ai_model WHERE provider = ? AND {column} = 1 ORDER BY sort_order LIMIT 1"
-        self.put(sql, run, kind, provider)
+        own = self.primary("c1")  # a run is the run of one property (specs/126-properties/spec.md)
+        sql = f"INSERT INTO ai_run (id, company_id, property_id, kind, ai_model_id, status) SELECT ?, 'c1', ?, ?, id, 'QUEUED' FROM ai_model WHERE provider = ? AND {column} = 1 ORDER BY sort_order LIMIT 1"
+        self.put(sql, run, own, kind, provider)
         return type("Env", (), {"DB": self.database})()
 
     def said(self, run: str) -> str:
@@ -1246,7 +1254,7 @@ class Handlers(Harness):
                 return {"answers": [{"criterion_id": one, "value": "YES", "basis": "FACT"}, {"criterion_id": two, "value": "YES"}], "marks": marks}
 
         env = self.queued("r1", "SCORING", "CLAUDE")
-        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'uptime_percent', '100', 'UPTIME_CHECK')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source) VALUES ('f1', 'c1', 'p-c1', 'uptime_percent', '100', 'UPTIME_CHECK')")
         with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Judge()}):
             self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
         self.assertEqual(self.get("SELECT basis FROM ai_run_answer WHERE ai_run_id = 'r1' ORDER BY basis"), ["FACT", "STRONG", "WEAK"])
@@ -1269,9 +1277,9 @@ class Handlers(Harness):
         self.put("UPDATE ai_run SET status = 'SUCCEEDED' WHERE id = 'r0'")
         for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("website_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"), ("pagespeed_mobile", "40"), ("pagespeed_mobile", "97"))):
             self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES (?, 'r0', ?, ?)", f"fact{number}", key, value)
-        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'mobile_friendly', 'NO', 'MANUAL')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source) VALUES ('f1', 'c1', 'p-c1', 'mobile_friendly', 'NO', 'MANUAL')")
         # What a person entered beats what the research says.
-        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f2', 'c1', 'has_website', 'NO', 'MANUAL')")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source) VALUES ('f2', 'c1', 'p-c1', 'has_website', 'NO', 'MANUAL')")
         env = self.queued("r1", "SCORING", "CLAUDE")
         self.put("UPDATE ai_run SET input_run_id = 'r0' WHERE id = 'r1'")
         with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Notes()}):
@@ -1305,20 +1313,21 @@ class Handlers(Harness):
     def test_a_proposals_job_uses_again_only_the_runs_that_a_proposals_job_made(self):
         stub = self.get("SELECT id FROM ai_model WHERE provider = 'STUB' LIMIT 1")[0]
         # A comparison that was asked for a moment ago, with no requester, as a service token leaves it.
-        done = "INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, input_run_id, finished_at) VALUES (?, 'c1', ?, ?, 'SUCCEEDED', ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+        self.primary("c1")
+        done = "INSERT INTO ai_run (id, company_id, property_id, kind, ai_model_id, status, input_run_id, finished_at) VALUES (?, 'c1', 'p-c1', ?, ?, 'SUCCEEDED', ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
         self.put(done, "asked-r", "RESEARCH", stub, None)
         self.put(done, "asked-s", "SCORING", stub, "asked-r")
         env = type("Env", (), {"DB": self.database})()
         settings = {"proposal.reuse_minutes": "60"}
 
-        problem, first, _ = asyncio.run(proposals.fresh_scores(env, "a1", "c1", settings, stub=True))
+        problem, first, _ = asyncio.run(proposals.fresh_scores(env, "a1", "c1", "p-c1", settings, stub=True))
         self.assertIsNone(problem)
         made = {run["id"] for run in first}
         self.assertEqual(made & {"asked-r", "asked-s"}, set())
         self.assertEqual([(run["kind"], run["run_trigger"], run.get("reused")) for run in first], [("RESEARCH", "AGREEMENT_COMPLETED", None), ("SCORING", "AGREEMENT_COMPLETED", None)])
         self.assertEqual(self.get("SELECT applied_at FROM ai_run WHERE id = 'asked-s'"), [None])
         # A second delivery uses the job's own runs, and pays for none.
-        _, second, _ = asyncio.run(proposals.fresh_scores(env, "a1", "c1", settings, stub=True))
+        _, second, _ = asyncio.run(proposals.fresh_scores(env, "a1", "c1", "p-c1", settings, stub=True))
         self.assertEqual(({run["id"] for run in second}, [run["reused"] for run in second]), (made, [True, True]))
 
     def test_what_carmen_knows_names_the_research_and_a_tied_fact(self):
@@ -1332,10 +1341,11 @@ class Handlers(Harness):
 
     def test_applying_a_run_keeps_every_current_answer_that_the_run_does_not_replace(self):
         one, two, three = self.get("SELECT id FROM rubric_criterion WHERE answer_type = 'YES_NO' AND active = 1 ORDER BY id LIMIT 3")
-        mine = "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, answered_by) VALUES ('c1', ?, 'NO', 0, 'MANUAL', 'u1')"
+        self.primary("c1")
+        mine = "INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source, answered_by) VALUES ('c1', 'p-c1', ?, 'NO', 0, 'MANUAL', 'u1')"
         self.put(mine, one)
         self.put(mine, two)
-        self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points, source) VALUES ('c1', ?, 'YES', 1, 'AI')", three)
+        self.put("INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source) VALUES ('c1', 'p-c1', ?, 'YES', 1, 'AI')", three)
 
         class OnlyTwo:
             async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
@@ -1375,7 +1385,7 @@ class Handlers(Harness):
     def test_a_job_with_no_time_left_tries_no_model(self):
         models = [{"id": "x", "label": "X"}]
         with unittest.mock.patch.object(proposals, "proposal_log") as log:
-            found = asyncio.run(proposals.first_success(None, "a1", "c1", "RESEARCH", models, [], proposals.time.monotonic() + 10))
+            found = asyncio.run(proposals.first_success(None, "a1", "c1", "p-c1", "RESEARCH", models, [], proposals.time.monotonic() + 10))
         self.assertIsNone(found)
         self.assertEqual(log.call_args.args[1], "out_of_time")
 
@@ -1426,6 +1436,7 @@ class Patterns(Harness):
     def pipeline_agreement(self) -> None:
         self.put("INSERT INTO agreement (id, company_id, type, pipeline_test) VALUES ('a1', 'c1', 'SOW', 1)")
         self.put("UPDATE company SET website = 'https://acme.example' WHERE id = 'c1'")
+        self.stage("c1", "LEAD", "acme.example")
 
     def job(self, *given: Any, **named: Any) -> None:
         with unittest.mock.patch.object(proposals.logger, "disabled", True):
@@ -1637,7 +1648,8 @@ class Patterns(Harness):
             self.assertEqual(sorted((set(fields) & columns) - held - {"company_id"}), [], table)
 
     def test_a_fact_renamed_while_it_is_deleted_is_read_again(self):
-        self.put("INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'cms', 'x', 'MANUAL')")
+        self.primary("c1")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source) VALUES ('f1', 'c1', 'p-c1', 'cms', 'x', 'MANUAL')")
         self.later("UPDATE enrichment_fact SET key = 'host' WHERE id = 'f1'")
         self.assertEqual(self.call(api.delete_fact, "u1", fact_id="f1")[0], 204)
         self.assertEqual(self.get("SELECT key FROM fact_cleared"), ["host"])
@@ -1983,8 +1995,10 @@ class Questions(Harness):
     """specs/107-questions/spec.md."""
 
     def report(self, run: str, recommendation: str | None, company: str = "c1", apply: bool = True) -> None:
-        sql = "INSERT INTO ai_run (id, company_id, kind, ai_model_id, status, recommendation) SELECT ?, ?, 'SCORING', id, 'SUCCEEDED', ? FROM ai_model LIMIT 1"
-        self.put(sql, run, company, recommendation)
+        # A report is a run of the company's primary property (specs/126-properties/spec.md).
+        own = self.primary(company)
+        sql = "INSERT INTO ai_run (id, company_id, property_id, kind, ai_model_id, status, recommendation) SELECT ?, ?, ?, 'SCORING', id, 'SUCCEEDED', ? FROM ai_model LIMIT 1"
+        self.put(sql, run, company, own, recommendation)
         if apply:
             self.apply(run)
 
@@ -2203,7 +2217,10 @@ class CompanyList(Harness):
         self.stage("c2", "PROSPECT")
         self.stage("c4", "CUSTOMER")
         for company, criterion, value, earned in (("c1", self.WEBSITE, "NO", 0), ("c1", self.DECIDER, "YES", 1), ("c1", self.METRO, "NO", 0), ("c2", self.METRO, "NO", 0), ("c2", self.DECIDER, "NO", 0), ("c2", self.WEBSITE, "YES", 1)):  # METRO is asked and is in no score
-            self.put("INSERT INTO rubric_answer (company_id, criterion_id, value, points) VALUES (?, ?, ?, ?)", company, criterion, value, earned)
+            self.put(
+                "INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points) VALUES (?1, (SELECT id FROM property WHERE company_id = ?1 AND is_primary = 1), ?2, ?3, ?4)",
+                company, criterion, value, earned,
+            )
 
     def names(self, **given: Any) -> list[str]:
         status, answer = self.call(api.list_companies, limit=50, cursor=0, **given)
@@ -2323,6 +2340,7 @@ class ServiceScores(Harness):
         self.fast = self.make("Is the site fast?", service_ids=["technical-seo"])
         self.leads = self.make("Do they have enough leads?", service_ids=["lead-generation"])
         self.put("UPDATE company SET stage = 'PROSPECT' WHERE id = 'c1'")
+        self.stage("c1", "PROSPECT")  # answers and scores are its primary property's (specs/126-properties/spec.md)
 
     def make(self, prompt: str, **body: Any) -> str:
         status, question = self.call(api.create_criterion, body={"prompt": prompt, "weight": 3, **body})
@@ -2377,11 +2395,11 @@ class ServiceScores(Harness):
     def test_a_service_that_is_a_skip_is_not_proposed_however_high_its_need(self):
         self.answer(marketing="NO", technology="YES", fast="NO", leads="NO")
         self.assertEqual(self.stored("lead-generation"), [(0, 100, 100, "SKIP")])  # every need, and no budget for it
-        found = asyncio.run(proposals.proposals_of(self.database, "c1"))
+        found = asyncio.run(proposals.proposals_of(self.database, "c1", "p-c1"))
         assert found is not None
         self.assertEqual([item["service_id"] for item in found["items"]], ["technical-seo"])
         self.answer(marketing="YES")
-        found = asyncio.run(proposals.proposals_of(self.database, "c1"))
+        found = asyncio.run(proposals.proposals_of(self.database, "c1", "p-c1"))
         assert found is not None
         self.assertEqual(sorted(item["service_id"] for item in found["items"]), ["lead-generation", "technical-seo"])
 
@@ -2424,7 +2442,7 @@ class ServiceScores(Harness):
         self.answer(marketing="NO", technology="YES", fast="NO")
         self.assertEqual(self.company()[:3], ("PROSPECT", "technical-seo", "REACH_OUT"))
         # A run that is applied.
-        self.put("INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'SCORING', id, 'SUCCEEDED' FROM ai_model LIMIT 1")
+        self.put("INSERT INTO ai_run (id, company_id, property_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'p-c1', 'SCORING', id, 'SUCCEEDED' FROM ai_model LIMIT 1")
         self.put("INSERT INTO ai_run_answer (ai_run_id, criterion_id, value, points, basis) VALUES ('r1', ?, 'NO', 0, 'STRONG')", self.leads)
         self.assertEqual(self.call(runs.apply_run, run_id="r1")[0], 200)
         self.assertEqual((self.company()[0], self.stored("lead-generation")), ("PROSPECT", [(0, 100, 100, "SKIP")]))
@@ -2449,7 +2467,7 @@ class ServiceScores(Harness):
         self.assertEqual((services["technical-seo"], detail["technical-seo"]), ("Search Engine Work", "Search Engine Work"))
         self.assertEqual(self.answer(fast="YES", marketing="YES")["lead_service"]["id"], "lead-generation")  # a Maybe before a Skip
         self.assertEqual(self.answer(fast="NO", marketing="NO")["lead_service"], named)
-        self.put("UPDATE company SET stage = 'LEAD' WHERE id = 'c1'")
+        self.stage("c1", "LEAD")
         lead = self.call(api.today, limit=50, cursor=0)[1]["top_leads"][0]
         self.assertEqual(lead["need_service"], {"service_id": "technical-seo", "name": "Search Engine Work", "need_score": 100})
         self.assertIn("to Search Engine Work.", " ".join(self.entries()))
@@ -3349,6 +3367,7 @@ class ScreenRules(Harness):
             self.assertEqual(self.call(api.create_screen_rule, body={**self.RULE, **right})[0], 201, right)
 
     def test_a_service_token_starts_no_more_research_runs_at_once_than_auto_run_per_run(self):
+        self.primary("c1")
         models = self.get("SELECT id FROM ai_model WHERE active = 1 AND can_research = 1 AND provider <> 'STUB' ORDER BY sort_order LIMIT 2")
         self.assertEqual(len(models), 2)
         self.put("UPDATE setting SET value = '1' WHERE key = 'auto_run.per_run'")
@@ -3429,6 +3448,7 @@ class DailyBudget(Harness):
         self.assertEqual(self.claim("r3"), "HELD")  # r1 began today and counts
 
     def test_a_person_s_run_the_stub_and_a_scoring_run_that_waited_for_its_research_never_wait(self):
+        self.primary("c1")
         self.budget("0")
         status, answer = self.call(runs.start_runs, company_id="c1", body={"kind": "RESEARCH", "ai_model_ids": [self.claude]})
         self.assertEqual((status, answer["held_run_ids"], answer["resume_at"]), (202, [], None))
@@ -3447,6 +3467,7 @@ class DailyBudget(Harness):
         self.assertEqual(len(self.emails()), 1)  # one a day
 
     def test_a_request_that_is_not_a_person_s_is_held_at_once_and_says_when_runs_resume(self):
+        self.primary("c1")
         self.budget("0")
         status, answer = self.call(runs.start_runs, user=None, company_id="c1", body={"kind": "RESEARCH", "ai_model_ids": [self.claude]})
         self.assertEqual((status, len(answer["held_run_ids"]), self.sent), (202, 1, []))
@@ -3465,21 +3486,22 @@ class DailyBudget(Harness):
         self.assertEqual(figures["resume_at"], budget.resume_at())
 
     def test_a_proposals_run_makes_no_run_when_the_day_has_no_room(self):
+        self.primary("c1")
         self.budget("0")
         row = dict(zip([c[1] for c in self.database.link.execute("PRAGMA table_info(ai_model)")], self.database.link.execute("SELECT * FROM ai_model WHERE id = ?", (self.claude,)).fetchone()))
         # While auto_run.switch is OFF, as in this harness, the job waits with no email (specs/125-run-rules/spec.md, FR-013).
         with self.assertRaisesRegex(proposals.BudgetWait, "auto_run.switch is OFF"):
-            asyncio.run(proposals.proposal_run(self.worker, "c1", "RESEARCH", row, None, 60, None, 0.02))
+            asyncio.run(proposals.proposal_run(self.worker, "c1", "p-c1", "RESEARCH", row, None, 60, None, 0.02))
         self.assertEqual((self.get("SELECT COUNT(*) FROM ai_run"), len(self.emails())), ([0], 0))
         self.put("UPDATE setting SET value = 'ON' WHERE key = 'auto_run.switch'")
         with self.assertRaises(proposals.BudgetWait):
-            asyncio.run(proposals.proposal_run(self.worker, "c1", "RESEARCH", row, None, 60, None, 0.02))
+            asyncio.run(proposals.proposal_run(self.worker, "c1", "p-c1", "RESEARCH", row, None, 60, None, 0.02))
         self.assertEqual((self.get("SELECT COUNT(*) FROM ai_run"), len(self.emails())), ([0], 1))
         # The cap holds a proposals job's research too.
         self.budget("100")
         self.put("UPDATE setting SET value = '0' WHERE key = 'auto_run.daily_cap'")
         with self.assertRaisesRegex(proposals.BudgetWait, "daily_cap"):
-            asyncio.run(proposals.proposal_run(self.worker, "c1", "RESEARCH", row, None, 60, None, 0.02))
+            asyncio.run(proposals.proposal_run(self.worker, "c1", "p-c1", "RESEARCH", row, None, 60, None, 0.02))
 
     def test_the_setting_is_dollars_and_the_old_one_is_gone(self):
         self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'ai.daily_budget_usd'"), ["2"])

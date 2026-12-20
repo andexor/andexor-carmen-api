@@ -28,6 +28,20 @@ entity company {
   * id : TEXT <<PK>>
 }
 
+entity company_offering {
+  * company_id : TEXT <<PK>> <<FK>>
+  * offering_id : TEXT <<PK>> <<FK>>
+  --
+    property_id : TEXT <<FK>>
+}
+
+entity company_service {
+  * company_id : TEXT <<PK>> <<FK>>
+  * service_id : TEXT <<PK>> <<FK>>
+  --
+    property_id : TEXT <<FK>>
+}
+
 entity deal {
   * id : TEXT <<PK>>
   --
@@ -117,6 +131,8 @@ entity uptime_check {
 
 agreement }o--o| property : property_id
 ai_run }o--o| property : property_id
+company_offering }o--o| property : property_id
+company_service }o--o| property : property_id
 deal }o--o| property : property_id
 enrichment_fact }o--o| property : property_id
 fact_cleared }o--o| property : property_id

@@ -8,7 +8,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-19
 
-**Status**: Part 1 (PR 349) and Part 2a (PR 350) merged; Part 2b implemented: the property routes, matching, and stage per property.
+**Status**: Part 1 (PR 349), Part 2a (PR 350), and Part 2b (PR 351) merged; Part 2c implemented: runs, facts, answers, and scores per property, and the combined scores of a company.
 
 **Input**: Ed, 2026-12-19, in the design doc "Carmen run rules: properties, screening, and run triggers", with every question answered. It ships with `specs/125-run-rules/spec.md`, in the same four parts. It changes `specs/111-stage-history/spec.md` (a stage is a property's), `specs/110-service-scores/spec.md` (scores are a property's, the company's are combined), `specs/102-company-logo/spec.md` and `specs/026-uptime-checker/spec.md` (a property's site), and `specs/112-first-scores/spec.md` (a property is started).
 
@@ -81,6 +81,19 @@ Author: Ed Jenkins
 - A lead joins the company whose property is its site or holds its registrable domain, archived or not. An import reports such a row as a duplicate, and so a row under the registrable domain of an earlier row.
 - Deleting the primary property makes the oldest other property primary. `POST /companies/{id}/disqualify` leaves a property that is already `DISQUALIFIED` with its own reason.
 - A site that research finds (FR-007, second sentence; decision 9) comes with the runs of a property, in Part 2c.
+
+## How Part 2c reads what was not asked (2026-12-20)
+
+- Migration `0081` gives every run, fact, cleared fact, answer, and cleared question of a company its primary property, copies the company's scores to its primary property (`property_service`, `property_offering`, and the score columns of `property`), and adds `property_id` to `company_service` and `company_offering`: the property each combined score is from (decision 6). A row of a company with no property keeps no property.
+- Every route that reads or writes a run, a fact, an answer, a cleared fact or question, or proposals takes `property_id` (a query parameter for a read, a body field for a write). Without it, it is the company's primary property. A `property_id` that is not one of the company's is refused with 400.
+- A company with no property has no run, fact, or answer that a person enters: a start of runs, a fact, and an answer are refused with 409 (decision 13). A fact that comes with a lead (`create_lead`, `add_facts`) or an import is stored all the same, and its company's first property takes it over when it is made (`properties.primary_writes`). A scoring run of such a company from before properties has no property and cannot be applied (409).
+- A writer of scores scores every property of the company and the combined scores in one batch (`scoring.score_company`), under the company's mark (`company.score_token`), so `specs/039-score-version-mark/spec.md` holds unchanged: a change to any property's answers moves the one mark that every writer reads. `property.score_token` is not used, and Part 3 removes it (this replaces "under the property's `score_token`" in FR-003).
+- `GET /api/v1/companies/{id}/services` answers the combined scores, each with the `property_id` it is from; with `property_id`, that property's own scores. A reason is read from the answers of the property the score is from. The quick reason of the company list is read from the property its lead service's score is from, else the primary.
+- The proposals job of an agreement researches and scores the agreement's property, else the primary property, and proposes the services that property has no agreement for. `GET /api/v1/companies/{id}/proposals` takes `property_id`.
+- Deleting a property rescores its company at once (`scores.rescore_company`), so no combined score stays from a property that is gone.
+- The uptime fact (`uptime_percent`) is stored on the primary property, the one whose site is checked, until Part 2d checks each property.
+- Until a migration-only pull request makes the primary keys of `rubric_answer` and `rubric_cleared` (`company_id`, `criterion_id`) and of `fact_cleared` (`company_id`, `key`) the property's, two properties of one company cannot both answer one question or both clear one fact: the second write is refused with 409. The unique indexes by property already exist, and the code writes by them.
+- A site that research finds (FR-007, second sentence; decision 9) is its own pull request after this one.
 
 ## How this breaks
 

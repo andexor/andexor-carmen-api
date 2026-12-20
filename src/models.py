@@ -266,6 +266,7 @@ class CompanyOffering(Row):
     offering_id: str
     need_score: int
     confidence: int
+    property_id: str | None
 
 
 class CompanyService(Row):
@@ -277,6 +278,7 @@ class CompanyService(Row):
     confidence: int | None
     fit_score: int | None
     recommendation: str | None = Field(description="A code of the SRT domain RECOMMENDATION")
+    property_id: str | None
 
 
 class CompanyStageHistory(Row):

@@ -259,16 +259,12 @@ def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thr
     same Fit. Once it is scored, all of its questions are in play, so a half-examined service has a
     low confidence.
 
-    The lead service is the best of the offered ones: by its recommendation, then the lower of its Fit
-    and Need (a missing one counts as -1), then their sum, then the order of the services. A service
-    that is not offered is scored and is never the lead.
+    The lead service is chosen by with_lead.
     """
     active = [criterion for criterion in in_use(criteria, services) if criterion.get("scored", 1)]
     limits = {**DEFAULT_THRESHOLDS, **thresholds}
     per_service: dict[str, Row] = {}
     per_offering: dict[str, Row] = {}
-    offered: list[tuple[int, int, int, float, str]] = []
-    names: dict[str, Any] = {}
     for service in services:
         service_id = service["id"]
         if not service.get("active", 1):
@@ -294,13 +290,61 @@ def score(criteria: list[Row], answers: dict[str, Any], services: list[Row], thr
         need = _percent(need_done - earned, need_done) if need_done else None
         confidence = _percent(fit_done + need_done, fit_all + need_all)
         per_service[service_id] = {"fit_score": fit, "need_score": need, "confidence": confidence, "recommendation": recommend(fit, need, confidence, limits)}
-        names[service_id] = service.get("name")
+    return with_lead(per_service, per_offering, services)
+
+
+NO_SCORES: Row = {"fit_score": None, "need_score": None, "confidence": None, "recommendation": None}
+
+
+def with_lead(per_service: dict[str, Row], per_offering: dict[str, Row], services: list[Row]) -> Row:
+    """The scores of each service and offering, with the lead service and its numbers as the scores of the whole.
+
+    The lead service is the best of the offered ones: by its recommendation, then the lower of its Fit
+    and Need (a missing one counts as -1), then their sum, then the order of the services. A service
+    that is not offered is scored and is never the lead."""
+    offered: list[tuple[int, int, int, float, str]] = []
+    names: dict[str, Any] = {}
+    for service in services:
+        own = per_service.get(service["id"])
+        if own is None:
+            continue
+        names[service["id"]] = service.get("name")
         if service.get("offered", 1):
-            low, high = sorted(-1 if number is None else number for number in (fit, need))
-            offered.append((RANK[per_service[service_id]["recommendation"]], -low, -(low + high), _number(service.get("sort_order")) or 0, service_id))
+            low, high = sorted(-1 if number is None else number for number in (own["fit_score"], own["need_score"]))
+            offered.append((RANK[own["recommendation"]], -low, -(low + high), _number(service.get("sort_order")) or 0, service["id"]))
     lead = min(offered)[4] if offered else None
-    none: Row = {"fit_score": None, "need_score": None, "confidence": None, "recommendation": None}
-    return {**(per_service[lead] if lead else none), "services": per_service, "offerings": per_offering, "lead_service_id": lead, "lead_service_name": names.get(lead or "")}
+    return {**(per_service[lead] if lead else NO_SCORES), "services": per_service, "offerings": per_offering, "lead_service_id": lead, "lead_service_name": names.get(lead or "")}
+
+
+def combine(properties: list[Row], scored: dict[str, Row], services: list[Row]) -> Row:
+    """The scores of a company, from the scores of its properties (specs/126-properties/spec.md, decision 6).
+
+    properties are the company's property rows (id, is_primary, created_at), and scored maps a property's id to
+    its score. For each service, and each offering, the company takes the numbers of its property with the
+    highest Need; on a tie the primary property, then the oldest. A Need that is missing counts as lower than
+    any. Each combined score names the property it is from (property_id), and so do the company's own scores, which
+    are its lead service's. The lead service is then chosen from those, as it is for one property (with_lead). A
+    company with one property has that property's scores, each naming it."""
+    ordered = sorted(properties, key=lambda row: (not row.get("is_primary"), row.get("created_at") or "", row["id"]))
+    per_service: dict[str, Row] = {}
+    per_offering: dict[str, Row] = {}
+    for kind, combined in (("services", per_service), ("offerings", per_offering)):
+        for row in ordered:
+            for key, own in cast(dict[str, Row], scored.get(row["id"], {}).get(kind, {})).items():
+                held = combined.get(key)
+                if held is None or (-1 if own["need_score"] is None else own["need_score"]) > (-1 if held["need_score"] is None else held["need_score"]):
+                    combined[key] = {**own, "property_id": row["id"]}
+    return with_lead(per_service, per_offering, services)
+
+
+def score_company(criteria: list[Row], answers: dict[str, dict[str, Any]], services: list[Row], thresholds: dict[str, float], properties: list[Row]) -> Row:
+    """The scores of each property of a company and the company's combined scores (specs/126-properties/spec.md).
+
+    answers maps a property's id to its answers, as score takes them; properties are the company's property rows.
+    The answer is combine's, with the score of each property under "properties". A company with no property has
+    no score."""
+    own = {row["id"]: score(criteria, answers.get(row["id"], {}), services, thresholds) for row in properties}
+    return {**combine(properties, own, services), "properties": own}
 
 
 def notable(old: Row, new: Row) -> bool:

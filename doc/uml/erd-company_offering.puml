@@ -18,12 +18,18 @@ entity company_offering {
   --
   * need_score : INTEGER
   * confidence : INTEGER
+    property_id : TEXT <<FK>>
+}
+
+entity property {
+  * id : TEXT <<PK>>
 }
 
 entity service_offering {
   * id : TEXT <<PK>>
 }
 
+company_offering }o--o| property : property_id
 company_offering }o--|| service_offering : offering_id
 company_offering }o--|| company : company_id
 @enduml

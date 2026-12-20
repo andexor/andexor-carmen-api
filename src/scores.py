@@ -8,7 +8,7 @@
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from fastapi import Request
 
@@ -16,14 +16,14 @@ import notify
 from core import NOW, RUBRIC_OFFERINGS, RUBRIC_SERVICES, claim_job, db, finish_job, insert, job_request, log_change, log_error, logger, with_links
 from outbox import notification
 from records import whole_setting
-from scoring import Row, notable, points, score
+from scoring import Row, notable, points, score_company
 
 # ---- Scores --------------------------------------------------------------------------------------
 
 # The arithmetic is in scoring.py. Here the rubric is read, and the scores are written.
 
 SERVICE_SCORES_OF = (
-    "SELECT cs.service_id, s.name, s.offered, cs.fit_score, cs.need_score, cs.confidence, cs.recommendation FROM company_service cs"
+    "SELECT cs.service_id, s.name, s.offered, cs.fit_score, cs.need_score, cs.confidence, cs.recommendation, cs.property_id FROM company_service cs"
     " JOIN service s ON s.id = cs.service_id WHERE cs.company_id = ? ORDER BY cs.need_score DESC, s.sort_order, s.id"
 )
 
@@ -83,6 +83,37 @@ SCORED_COMPANY = (
 )
 
 
+# The scores of one property, written by score_writes alone. A property that was deleted since the read gets none.
+PROPERTY_SERVICE = (
+    "INSERT INTO property_service (property_id, service_id, fit_score, need_score, confidence, recommendation)"
+    " SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM property WHERE id = ?1)"
+)
+PROPERTY_OFFERING = (
+    "INSERT INTO property_offering (property_id, offering_id, need_score, confidence)"
+    " SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM property WHERE id = ?1)"
+)
+PROPERTY_SCORES = (
+    "UPDATE property SET fit_score = ?, need_score = ?, confidence = ?, recommendation = ?, lead_service_id = ?,"
+    f" scored_at = {NOW}, updated_at = {NOW} WHERE id = ? AND company_id = ?"
+)
+
+
+# What a writer of scores reads of a company's properties: what scoring.combine needs.
+SCORED_PROPERTIES = "SELECT id, company_id, is_primary, created_at FROM property"
+
+
+# The answers of every property of a company, which a writer of its scores reads with SCORED_COMPANY.
+COMPANY_ANSWERS = "SELECT property_id, criterion_id, value FROM rubric_answer WHERE company_id = ? AND property_id IS NOT NULL"
+
+
+def answers_by_property(rows: list[Row]) -> dict[str, dict[str, Any]]:
+    """The answers of COMPANY_ANSWERS (or rows with the same columns), by property and then by question."""
+    answers: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        answers.setdefault(row["property_id"], {})[row["criterion_id"]] = row["value"]
+    return answers
+
+
 async def scores_moved(database: Any, companies: list[Row]) -> bool:
     """Whether another writer wrote the scores of one of these companies, or deleted one, since they
     were read, in one query. A batch that failed is
@@ -99,18 +130,33 @@ async def scores_moved(database: Any, companies: list[Row]) -> bool:
 
 
 def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
-    """The statements that store a company's scores, with a timeline entry when the change is notable:
-    the scores of each service, the lead service, and the company's own, which are the lead's. Nothing
-    else writes company.lead_service_id or a row of company_service (specs/110-service-scores/spec.md).
+    """The statements that store a company's scores, with a timeline entry when the change is notable: the
+    scores of each of its properties, for each service and offering (specs/126-properties/spec.md), and the
+    company's combined scores, for each service and offering, the lead service, and the company's own, which are
+    the lead's. Nothing else writes property_service, property_offering, company.lead_service_id, or a row of
+    company_service (specs/110-service-scores/spec.md).
 
-    company is a row of SCORED_COMPANY: the id, the scores before the change, and the mark that was
-    read with the answers. The statements go through only while that mark is still the stored one.
+    company is a row of SCORED_COMPANY: the id, the scores before the change, and the mark that was read with the
+    answers. scores is what scoring.score_company gives, with the scores of every property under "properties".
+    The statements go through only while the company's mark is still the stored one: one mark holds the scores of
+    all its properties, because each of them can change the combined scores.
     """
     database, company_id = db(request), company["id"]
     statements = [
         database.prepare(SCORE_GUARD).bind(company["score_token"], company_id),
-        database.prepare("DELETE FROM company_service WHERE company_id = ?").bind(company_id),
+        database.prepare("DELETE FROM property_service WHERE property_id IN (SELECT id FROM property WHERE company_id = ?)").bind(company_id),
+        database.prepare("DELETE FROM property_offering WHERE property_id IN (SELECT id FROM property WHERE company_id = ?)").bind(company_id),
     ]
+    for property_id, own_scores in cast(dict[str, Row], scores.get("properties", {})).items():
+        # A property deleted since the read has no row to hold its scores, and is left out.
+        for service_id, own in own_scores["services"].items():
+            values = [own[key] for key in ("fit_score", "need_score", "confidence", "recommendation")]
+            statements.append(database.prepare(PROPERTY_SERVICE).bind(property_id, service_id, *values))
+        for offering_id, own in own_scores.get("offerings", {}).items():
+            statements.append(database.prepare(PROPERTY_OFFERING).bind(property_id, offering_id, own["need_score"], own["confidence"]))
+        values = [own_scores[key] for key in ("fit_score", "need_score", "confidence", "recommendation", "lead_service_id")]
+        statements.append(database.prepare(PROPERTY_SCORES).bind(*values, property_id, company_id))
+    statements.append(database.prepare("DELETE FROM company_service WHERE company_id = ?").bind(company_id))
     for service_id, own in scores["services"].items():
         row = {"company_id": company_id, "service_id": service_id, **own}
         statements.append(insert(database, "company_service", row))
@@ -148,6 +194,32 @@ def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
         }
         statements.append(insert(database, "activity", entry))
     return statements
+
+
+async def rescore_company(request: Request, company_id: str) -> None:
+    """Recompute and store one company's scores from what is stored: after a change that moves its combined scores and
+    no answer, such as the removal of a property (specs/126-properties/spec.md). A company with no property has no
+    score. It never raises: the change is stored, and a failure is in the Worker log, until the next rescoring."""
+    database = db(request)
+    for attempt in range(SCORE_TRIES):
+        company: Row | None = None
+        try:
+            criteria, services, thresholds, (found, rows, holdings) = await read_for_scoring(
+                database,
+                database.prepare(f"{SCORED_COMPANY} WHERE id = ?").bind(company_id),
+                database.prepare(COMPANY_ANSWERS).bind(company_id),
+                database.prepare(f"{SCORED_PROPERTIES} WHERE company_id = ?").bind(company_id),
+            )
+            if not found:
+                return
+            company = found[0]
+            await database.batch(score_writes(request, company, score_company(criteria, answers_by_property(rows), services, thresholds, holdings)))
+            return
+        except Exception as e:
+            if company and attempt + 1 < SCORE_TRIES and await scores_moved(database, [company]):
+                continue
+            log_error(request, "rescore_company", e)
+            return
 
 
 # The setting that says every score must be recomputed (specs/034-rescore-retry/spec.md). Empty: nothing waits.
@@ -428,7 +500,8 @@ async def rescore_failed(env: Any, job: str, error: Exception, settings: dict[st
 
 
 async def rescore_all(request: Request) -> int:
-    """Recompute and store the scores of every company that has answers. Returns how many.
+    """Recompute and store the scores of every company that has answers, for each of its properties and combined.
+    Returns how many companies.
 
     Called only by rescore_job, on the queue. Stored points are brought up to date too.
     """
@@ -447,21 +520,24 @@ async def rescore_all(request: Request) -> int:
         return [{"id": company_id, "name": name} for company_id, name in names.items() if company_id in ids]
 
     for _ in range(SCORE_TRIES):
-        criteria, services, thresholds, (rows, found) = await read_for_scoring(
+        criteria, services, thresholds, (rows, found, holdings) = await read_for_scoring(
             database,
-            database.prepare("SELECT company_id, criterion_id, value, points FROM rubric_answer"),
-            database.prepare(f"{SCORED_COMPANY} WHERE id IN (SELECT company_id FROM rubric_answer)"),
+            database.prepare("SELECT company_id, property_id, criterion_id, value, points FROM rubric_answer WHERE property_id IS NOT NULL"),
+            database.prepare(f"{SCORED_COMPANY} WHERE id IN (SELECT company_id FROM rubric_answer WHERE property_id IS NOT NULL)"),
+            database.prepare(f"{SCORED_PROPERTIES} WHERE company_id IN (SELECT company_id FROM rubric_answer WHERE property_id IS NOT NULL)"),
         )
         by_id = {criterion["id"]: criterion for criterion in criteria}
-        answers: dict[str, Row] = {}
+        answers = answers_by_property(rows)
+        properties: dict[str, list[Row]] = {}  # by company: every property, so one that lost its answers loses its scores
+        for row in holdings:
+            properties.setdefault(row["company_id"], []).append(row)
         pending: list[Any] = []
         new_points: dict[str, list[Any]] = {}  # by company: they go in the batch that holds its scores
         for row in rows:
-            answers.setdefault(row["company_id"], {})[row["criterion_id"]] = row["value"]
             earned = points(by_id[row["criterion_id"]], row["value"])
             if earned is not None and abs(earned - row["points"]) > 1e-9:
-                sql = "UPDATE rubric_answer SET points = ? WHERE company_id = ? AND criterion_id = ?"
-                new_points.setdefault(row["company_id"], []).append(database.prepare(sql).bind(earned, row["company_id"], row["criterion_id"]))
+                sql = "UPDATE rubric_answer SET points = ? WHERE property_id = ? AND criterion_id = ?"
+                new_points.setdefault(row["company_id"], []).append(database.prepare(sql).bind(earned, row["property_id"], row["criterion_id"]))
         companies: list[Row] = [company for company in found if waiting is None or company["id"] in waiting]
         if waiting is None:
             count = len(companies)
@@ -471,7 +547,8 @@ async def rescore_all(request: Request) -> int:
         for company in [*companies, None]:  # None: the end, where what is left is written
             if company:
                 pending += new_points.get(company["id"], [])
-                pending += score_writes(request, company, score(criteria, answers.get(company["id"], {}), services, thresholds))
+                scores = score_company(criteria, answers, services, thresholds, properties.get(company["id"], []))
+                pending += score_writes(request, company, scores)
                 ids.append(company["id"])
             if pending and (company is None or len(pending) >= 50):  # each batch is one transaction; a company's statements stay together
                 try:
@@ -530,5 +607,5 @@ def scores_body(scores: Row, services: list[Row]) -> Row:
     ]
     per_service.sort(key=lambda row: (row["need_score"] is None, -(row["need_score"] or 0)))  # the highest Need first, none last
     lead = scores["lead_service_id"]
-    body = {key: value for key, value in scores.items() if not key.startswith("lead_service") and key != "offerings"}
+    body = {key: value for key, value in scores.items() if not key.startswith("lead_service") and key not in ("offerings", "properties")}
     return {**body, "services": per_service, "lead_service": {"id": lead, "name": named[lead]["name"]} if lead else None}

@@ -69,7 +69,11 @@ from core import (
     held_by,
     OWN_FACTS,
     NEWEST_FACT,
+    ForProperty,
+    PROPERTY_OF,
     current_facts,
+    named_property,
+    property_of,
     move_score_mark,
     pipeline_mark,
     NOW,
@@ -160,6 +164,9 @@ from records import (
 )
 from roles import DELETE, MACHINE, MANAGE, READ, WRITE, action
 from scores import (
+    COMPANY_ANSWERS,
+    SCORED_PROPERTIES,
+    answers_by_property,
     RESCORE,
     RESCORE_AUTO,
     RESCORE_FAILURES,
@@ -176,7 +183,7 @@ from scores import (
 )
 from runs import RUN_COUNTS, by_the_facts, decided_facts
 from stages import property_stage_move
-from scoring import DEFAULT_THRESHOLDS, Row, about, effect, in_use as questions_in_use, need_reason, points, quick_reason, score, valid_config
+from scoring import DEFAULT_THRESHOLDS, Row, about, effect, in_use as questions_in_use, need_reason, points, quick_reason, score_company, valid_config
 
 # ---- Reference codes -----------------------------------------------------------------------------
 
@@ -379,12 +386,16 @@ SortOrder = Annotated[
 ]
 
 # The answers that a quick reason is made from: those of the questions that are in the scores of the
-# company's lead service (specs/106-company-list-filters/spec.md, specs/110-service-scores/spec.md).
+# company's lead service, of the property those scores are from (specs/106-company-list-filters/spec.md,
+# specs/110-service-scores/spec.md, specs/126-properties/spec.md).
 # Binds: the ids of the companies, as one JSON list.
 REASON_ANSWERS = (
     "SELECT a.company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json"
     " FROM rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id JOIN company o ON o.id = a.company_id"
     " WHERE a.company_id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND c.scored = 1"
+    # the answers of the property the company's scores are from, else of its primary property (specs/126-properties/spec.md)
+    " AND a.property_id = COALESCE((SELECT property_id FROM company_service WHERE company_id = o.id AND service_id = o.lead_service_id),"
+    " (SELECT id FROM property WHERE company_id = o.id AND is_primary = 1))"
     # as scoring.about for the lead service: a general FIT question, or a question that names it while it is active
     " AND ((c.section = 'FIT' AND NOT EXISTS (SELECT 1 FROM rubric_criterion_service WHERE criterion_id = c.id)) OR EXISTS (SELECT 1 FROM rubric_criterion_service l"
     " JOIN service s ON s.id = l.service_id WHERE l.criterion_id = c.id AND l.service_id = o.lead_service_id AND s.active = 1))"
@@ -1765,21 +1776,33 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
 
 # ---- Answers -------------------------------------------------------------------------------------
 
-# Every active question, with the company's answer beside it. An unanswered one has a null value. Binds: the company, twice.
-ANSWERS_OF = (
-    f"SELECT c.*, {RUBRIC_SERVICES}, a.value, a.points, a.source, a.ai_run_id, a.answered_by, a.answered_at, x.cleared_by, x.cleared_at"
-    f" {RUBRIC_FROM} LEFT JOIN rubric_answer a ON a.criterion_id = c.id AND a.company_id = ?"
-    " LEFT JOIN rubric_cleared x ON x.criterion_id = c.id AND x.company_id = ?"
+# Every active question, with a property's answer beside it (specs/126-properties/spec.md). An unanswered one has a null
+# value. {properties} joins the properties p whose answers are read: ANSWERS_OF reads one, the property ?1 (none, and
+# every question with no answer, when ?1 is null), and COMPANY_ANSWERS_OF every property of the company ?1, each
+# question once for each.
+_ANSWERS = (
+    f"SELECT c.*, {RUBRIC_SERVICES}, p.id AS property_id, a.value, a.points, a.source, a.ai_run_id, a.answered_by, a.answered_at, x.cleared_by, x.cleared_at"
+    f" {RUBRIC_FROM} {{properties}} LEFT JOIN rubric_answer a ON a.criterion_id = c.id AND a.property_id = p.id"
+    " LEFT JOIN rubric_cleared x ON x.criterion_id = c.id AND x.property_id = p.id"
     f" WHERE c.active = 1 {RUBRIC_ORDER}"
+)
+ANSWERS_OF = _ANSWERS.format(properties="LEFT JOIN property p ON p.id = ?1")
+COMPANY_ANSWERS_OF = _ANSWERS.format(properties="JOIN property p ON p.company_id = ?1")
+# The answers behind one service's scores: of the property named (?2), else of the property the company's combined
+# scores of the service ?3 are from, else of its primary property.
+SERVICE_ANSWERS_OF = _ANSWERS.format(
+    properties="LEFT JOIN property p ON p.company_id = ?1 AND p.id = COALESCE(?2, (SELECT property_id FROM company_service"
+    " WHERE company_id = ?1 AND service_id = ?3), (SELECT id FROM property WHERE company_id = ?1 AND is_primary = 1))"
 )
 
 
 @app.get("/api/v1/companies/{company_id}/answers", response_model=Items[contract.Answer])
 @action(READ)
-async def list_answers(request: Request, company_id: str) -> JSONResponse:
+async def list_answers(request: Request, company_id: str, property_id: ForProperty = None) -> JSONResponse:
+    """Every active question with the answer of one property of the company (specs/126-properties/spec.md)."""
     try:
-        company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
-        result = await db(request).prepare(ANSWERS_OF).bind(company_id, company_id).all()
+        company, own = await property_of(db(request), company_id, property_id)
+        result = await db(request).prepare(ANSWERS_OF).bind(own).all()
     except Exception as e:
         return failed(request, "list_answers", e)
     if not company:
@@ -1794,24 +1817,45 @@ async def list_answers(request: Request, company_id: str) -> JSONResponse:
 # ---- The scores of each service (specs/110-service-scores/spec.md) -------------------------------
 
 
+# What company_services reads, for the company's combined scores or for one property's (specs/126-properties/spec.md).
+# Binds: the company, and for one property's scores the property too.
+SCORES_OF = {
+    False: (
+        "SELECT id, lead_service_id FROM company WHERE id = ?1",
+        "SELECT * FROM company_service WHERE company_id = ?1",
+        "SELECT * FROM company_offering WHERE company_id = ?1",
+    ),
+    True: (
+        "SELECT c.id, p.lead_service_id FROM company c JOIN property p ON p.company_id = c.id AND p.id = ?2 WHERE c.id = ?1",
+        "SELECT service_id, fit_score, need_score, confidence, recommendation, property_id FROM property_service WHERE property_id = ?2",
+        "SELECT offering_id, need_score, confidence, property_id FROM property_offering WHERE property_id = ?2",
+    ),
+}
+
+
 @app.get("/api/v1/companies/{company_id}/services", response_model=contract.Counted[contract.CompanyService])
 @action(READ)
-async def company_services(request: Request, company_id: str) -> JSONResponse:
-    """Every active service with the company's stored scores for it, in the order of the services, also
-    one with no score yet. The reason of each is made now, from the answers in effect, as in the list."""
+async def company_services(request: Request, company_id: str, property_id: Annotated[str | None, Query(max_length=40, description="One property of the company: its own scores. Default: the company's combined scores, each from the property with the highest Need for the service.")] = None) -> JSONResponse:
+    """Every active service with the company's stored scores for it, in the order of the services, also one with no
+    score yet. The scores are the company's combined ones, each from one of its properties, or one property's with
+    property_id (specs/126-properties/spec.md). The reason of each is made now, as in the list, from the answers in
+    effect of the property the scores are from."""
     database = db(request)
+    own = property_id is not None
+    head, service_sql, offering_sql = SCORES_OF[own]
+    binds = (company_id, property_id) if own else (company_id,)
     try:
         # One batch, so the scores, the lead service, and the answers are of one moment.
         company, services, stored, found, settings, offerings, needed, links = await database.batch(
             [
-                database.prepare("SELECT id, lead_service_id FROM company WHERE id = ?").bind(company_id),
+                database.prepare(head).bind(*binds),
                 database.prepare("SELECT * FROM service WHERE active = 1 ORDER BY sort_order, name, id"),
-                database.prepare("SELECT * FROM company_service WHERE company_id = ?").bind(company_id),
-                database.prepare(ANSWERS_OF).bind(company_id, company_id),
+                database.prepare(service_sql).bind(*binds),
+                database.prepare(ANSWERS_OF).bind(property_id) if own else database.prepare(COMPANY_ANSWERS_OF).bind(company_id),
                 database.prepare(SKIP_LIMITS),
-                # The offerings (specs/114-offerings/spec.md): all that are active, the company's Need of each, and their questions.
+                # The offerings (specs/114-offerings/spec.md): all that are active, the Need of each, and their questions.
                 database.prepare("SELECT * FROM service_offering WHERE active = 1 ORDER BY sort_order, name, id"),
-                database.prepare("SELECT * FROM company_offering WHERE company_id = ?").bind(company_id),
+                database.prepare(offering_sql).bind(*binds),
                 database.prepare("SELECT criterion_id, offering_id FROM rubric_criterion_offering"),
             ]
         )
@@ -1820,7 +1864,7 @@ async def company_services(request: Request, company_id: str) -> JSONResponse:
     if not company["results"]:
         return error(request, 404)
     try:
-        answers = [row for row in questions_in_use(with_links(found["results"]), services["results"]) if row["scored"]]
+        in_effect = [row for row in questions_in_use(with_links(found["results"]), services["results"]) if row["scored"]]
         limits = skip_limits(settings["results"])
     except Exception as e:
         return failed(request, "read_company_services", e)
@@ -1831,8 +1875,11 @@ async def company_services(request: Request, company_id: str) -> JSONResponse:
         asked.setdefault(link["offering_id"], set()).add(link["criterion_id"])
     items: list[Row] = []
     for service in services["results"]:
-        own: Row = scores.get(service["id"], {})
-        numbers: Row = {key: own.get(key) for key in ("fit_score", "need_score", "confidence", "recommendation")}
+        held: Row = scores.get(service["id"], {})
+        numbers: Row = {key: held.get(key) for key in ("fit_score", "need_score", "confidence", "recommendation")}
+        # The answers of the property these scores are from (one property's own: all that were read are its).
+        source = held.get("property_id")
+        answers = in_effect if own else [row for row in in_effect if row["property_id"] == source]
         about_it = [row for row in answers if about(row, service["id"])]
         under: list[Row] = [offering for offering in offerings["results"] if offering["service_id"] == service["id"]]
         with_need: list[Row] = [
@@ -1840,7 +1887,16 @@ async def company_services(request: Request, company_id: str) -> JSONResponse:
                 "offering_id": offering["id"],
                 **{key: offering[key] for key in ("name", "description", "offered")},
                 **{key: needs[offering["id"]][key] for key in ("need_score", "confidence")},
-                "reason": need_reason([row for row in about_it if row["id"] in asked.get(offering["id"], set()) and service["id"] in row["service_ids"]]),
+                # From the answers of the property the offering's Need is from, which can be another than the service's.
+                "reason": need_reason(
+                    [
+                        row
+                        for row in in_effect
+                        if (own or row["property_id"] == needs[offering["id"]]["property_id"])
+                        and row["id"] in asked.get(offering["id"], set())
+                        and service["id"] in row["service_ids"]
+                    ]
+                ),
             }
             for offering in under
             if offering["id"] in needs
@@ -1850,8 +1906,9 @@ async def company_services(request: Request, company_id: str) -> JSONResponse:
             {
                 "service_id": service["id"],
                 **{key: service[key] for key in ("name", "category", "offered", "sort_order")},
-                "scored": bool(own),
+                "scored": bool(held),
                 "lead": service["id"] == company["results"][0]["lead_service_id"],
+                "property_id": source,
                 **numbers,
                 "reason": quick_reason(numbers["recommendation"], numbers["fit_score"], numbers["need_score"], limits, about_it),
                 "offerings": with_need,
@@ -1863,16 +1920,18 @@ async def company_services(request: Request, company_id: str) -> JSONResponse:
 
 @app.get("/api/v1/companies/{company_id}/services/{service_id}/reasons", response_model=contract.Counted[contract.ServiceReason])
 @action(READ)
-async def service_reasons(request: Request, company_id: str, service_id: str) -> JSONResponse:
+async def service_reasons(request: Request, company_id: str, service_id: str, property_id: Annotated[str | None, Query(max_length=40, description="One property of the company: its answers. Default: the answers of the property the company's scores of the service are from, else of its primary property.")] = None) -> JSONResponse:
     """Every question that counts for one service, answered or not: the general FIT questions and those
-    that name the service. A retired service has none: it is not scored."""
+    that name the service, with the answers of one property (specs/126-properties/spec.md). A retired service has
+    none: it is not scored."""
     database = db(request)
     try:
-        company, services, found = await database.batch(
+        company, services, found, named = await database.batch(
             [
                 database.prepare("SELECT id FROM company WHERE id = ?").bind(company_id),
                 database.prepare("SELECT * FROM service"),
-                database.prepare(ANSWERS_OF).bind(company_id, company_id),
+                database.prepare(SERVICE_ANSWERS_OF).bind(company_id, property_id, service_id),
+                database.prepare("SELECT id FROM property WHERE id = ? AND company_id = ?").bind(property_id, company_id),
             ]
         )
     except Exception as e:
@@ -1880,6 +1939,8 @@ async def service_reasons(request: Request, company_id: str, service_id: str) ->
     service = next((row for row in services["results"] if row["id"] == service_id), None)
     if not company["results"] or not service:
         return error(request, 404)
+    if property_id is not None and not named["results"]:
+        return failed(request, "read_service_reasons", BadBody("property_id names no property of the company"))
     try:
         used = questions_in_use(with_links(found["results"]), services["results"]) if service["active"] else []
     except Exception as e:
@@ -1893,7 +1954,7 @@ APPLIED_ANSWERS = (
     "SELECT criterion_id, value, basis, ai_run_id FROM (SELECT a.criterion_id, a.value, a.basis, a.ai_run_id, ROW_NUMBER() OVER (PARTITION BY a.criterion_id"
     " ORDER BY julianday(COALESCE(i.created_at, r.created_at)) DESC, julianday(r.created_at) DESC, r.id DESC) AS place"
     " FROM ai_run_answer a JOIN ai_run r ON r.id = a.ai_run_id LEFT JOIN ai_run i ON i.id = r.input_run_id"
-    " WHERE r.company_id = ? AND r.applied_at IS NOT NULL) WHERE place = 1"
+    " WHERE r.property_id = ? AND r.applied_at IS NOT NULL) WHERE place = 1"
 )
 
 
@@ -1901,25 +1962,40 @@ APPLIED_ANSWERS = (
 @action(WRITE)
 @takes(contract.AnswersBody)
 async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
-    """Set, change, or clear answers, or hand questions back to automation. What a person sets, changes, or clears stays: no run
-    replaces or refills it, until it is handed back with automatic."""
+    """Set, change, or clear the answers of one property, or hand questions back to automation. What a person sets, changes, or clears
+    stays: no run replaces or refills it, until it is handed back with automatic. The answer is the company's combined scores
+    (specs/126-properties/spec.md)."""
     entries: Any = body.get("answers")
     if not isinstance(entries, list) or not entries:
         return error(request, 400)
 
     database = db(request)
+    try:
+        exists, property_id = await property_of(database, company_id, named_property(body))
+    except BadBody as e:
+        return failed(request, "read_answers", e)
+    except Exception as e:
+        return failed(request, "load_property", e)
+    if not exists:
+        return error(request, 404)
+    if not property_id:
+        log_error(request, "read_answers", RuntimeError("the company has no property, so its questions have no answers yet"))
+        return error(request, 409)
     for attempt in range(SCORE_TRIES):
         try:
             # One read, so the answers, the rubric, and the company's mark are of one moment.
-            criteria, services, thresholds, (found, stored, empty, applied, own_rows, gone_rows, key_rows) = await read_for_scoring(
+            criteria, services, thresholds, (found, stored, empty, applied, own_rows, gone_rows, key_rows, every, holdings) = await read_for_scoring(
                 database,
                 database.prepare(f"{SCORED_COMPANY} WHERE id = ?").bind(company_id),
-                database.prepare("SELECT criterion_id, value, source FROM rubric_answer WHERE company_id = ?").bind(company_id),
-                database.prepare("SELECT criterion_id FROM rubric_cleared WHERE company_id = ?").bind(company_id),
-                database.prepare(APPLIED_ANSWERS).bind(company_id),
-                database.prepare(OWN_FACTS).bind(company_id),
-                database.prepare("SELECT key FROM fact_cleared WHERE company_id = ?").bind(company_id),
+                database.prepare("SELECT criterion_id, value, source FROM rubric_answer WHERE property_id = ?").bind(property_id),
+                database.prepare("SELECT criterion_id FROM rubric_cleared WHERE property_id = ?").bind(property_id),
+                database.prepare(APPLIED_ANSWERS).bind(property_id),
+                database.prepare(OWN_FACTS).bind(property_id),
+                database.prepare("SELECT key FROM fact_cleared WHERE property_id = ?").bind(property_id),
                 database.prepare("SELECT key, value_type FROM enrichment_key"),
+                # The answers of the company's properties, and its properties: the company's scores combine them all.
+                database.prepare(COMPANY_ANSWERS).bind(company_id),
+                database.prepare(f"{SCORED_PROPERTIES} WHERE company_id = ?").bind(company_id),
             )
         except Exception as e:
             return failed(request, "load_answers", e)
@@ -1956,8 +2032,8 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                 if (clear and not blank) or (automatic and (not blank or clear)):
                     raise BadBody("an entry gives a value, clears, or hands the question back")
                 cid = criterion["id"]
-                forget = database.prepare("DELETE FROM rubric_cleared WHERE company_id = ? AND criterion_id = ?").bind(company_id, cid)
-                drop = database.prepare("DELETE FROM rubric_answer WHERE company_id = ? AND criterion_id = ?").bind(company_id, cid)
+                forget = database.prepare("DELETE FROM rubric_cleared WHERE property_id = ? AND criterion_id = ?").bind(property_id, cid)
+                drop = database.prepare("DELETE FROM rubric_answer WHERE property_id = ? AND criterion_id = ?").bind(property_id, cid)
                 caller = request.state.identity["id"]
                 if automatic:
                     if cid not in cleared and sources.get(cid) != "MANUAL":
@@ -1971,10 +2047,10 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                     if given_back and value_back is not None and earned is not None:
                         answers[cid] = value_back
                         sql = (
-                            "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, ai_run_id, answered_by)"
-                            " VALUES (?, ?, ?, ?, 'AI', ?, ?)"
+                            "INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source, ai_run_id, answered_by)"
+                            " VALUES (?, ?, ?, ?, ?, 'AI', ?, ?)"
                         )
-                        statements.append(database.prepare(sql).bind(company_id, cid, value_back, earned, given_back["ai_run_id"], caller))
+                        statements.append(database.prepare(sql).bind(company_id, property_id, cid, value_back, earned, given_back["ai_run_id"], caller))
                     if old is not None and old != answers.get(cid):
                         before[cid], after[cid] = old, answers.get(cid)
                     notes.append(f"The question {criterion['prompt']} was handed back to automation.")
@@ -1989,8 +2065,8 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                         continue
                     else:
                         notes.append(f"The question {criterion['prompt']} is to stay unanswered.")
-                    remember = "INSERT OR IGNORE INTO rubric_cleared (company_id, criterion_id, cleared_by) VALUES (?, ?, ?)"
-                    statements.append(database.prepare(remember).bind(company_id, cid, caller))
+                    remember = "INSERT OR IGNORE INTO rubric_cleared (company_id, property_id, criterion_id, cleared_by) VALUES (?, ?, ?, ?)"
+                    statements.append(database.prepare(remember).bind(company_id, property_id, cid, caller))
                     continue
                 if cid in cleared:
                     statements.append(forget)
@@ -2007,14 +2083,14 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                     before[criterion["id"]], after[criterion["id"]] = answers[criterion["id"]], text
                 answers[criterion["id"]] = text
                 sql = (
-                    "INSERT INTO rubric_answer (company_id, criterion_id, value, points, source, answered_by)"
-                    " VALUES (?, ?, ?, ?, 'MANUAL', ?) ON CONFLICT (company_id, criterion_id) DO UPDATE SET"
+                    "INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source, answered_by)"
+                    " VALUES (?, ?, ?, ?, ?, 'MANUAL', ?) ON CONFLICT (property_id, criterion_id) DO UPDATE SET"
                     " value = excluded.value, points = excluded.points, source = 'MANUAL', ai_run_id = NULL,"
                     f" answered_by = excluded.answered_by, answered_at = {NOW}"
                 )
                 caller = request.state.identity["id"]
-                statements.append(database.prepare(sql).bind(company_id, criterion["id"], text, earned, caller))
-            scores = score(criteria, answers, services, thresholds)
+                statements.append(database.prepare(sql).bind(company_id, property_id, criterion["id"], text, earned, caller))
+            scores = score_company(criteria, {**answers_by_property(every), property_id: answers}, services, thresholds, holdings)
         except BadBody as e:
             return failed(request, "read_answers", e)
 
@@ -2081,15 +2157,17 @@ async def list_facts(
     latest: bool = Query(False, description="With true, the list holds the current fact of each key: a person's before any other, and none from automation for a key a person deleted. Default false: every fact, newest first."),
     limit: int = Query(50, ge=1, le=200),
     cursor: Cursor = 0,
+    property_id: ForProperty = None,
 ) -> JSONResponse:
+    """The facts of one property of the company (specs/126-properties/spec.md). A company with no property has none."""
     if latest:
         # The current fact of each key, by key.
         sql = current_facts(FACT_COLUMNS) + " ORDER BY key"
     else:
-        sql = f"SELECT {FACT_COLUMNS} FROM enrichment_fact WHERE company_id = ? ORDER BY {NEWEST_FACT}"
+        sql = f"SELECT {FACT_COLUMNS} FROM enrichment_fact WHERE property_id = ? ORDER BY {NEWEST_FACT}"
     try:
-        company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
-        result = await read_page(db(request), sql, [company_id], limit, cursor)
+        company, own = await property_of(db(request), company_id, property_id)
+        result = await read_page(db(request), sql, [own], limit, cursor)
     except Exception as e:
         return failed(request, "list_facts", e)
     if not company:
@@ -2097,20 +2175,21 @@ async def list_facts(
     return page(result, limit, cursor)
 
 
-def remember_delete(request: Request, company_id: str, key: str, fact_id: str) -> list[Any]:
-    """The statement that remembers that a person took away the current fact of a key, so that no fact from automation
-    takes its place. The statement itself decides whether the fact is the current one, so it comes before the write
-    that takes it away. None for a key the uptime checker owns."""
+def remember_delete(request: Request, fact: Row, key: str, fact_id: str) -> list[Any]:
+    """The statement that remembers that a person took away the current fact of a key of the fact's property, so that no
+    fact from automation takes its place. The statement itself decides whether the fact is the current one, so it comes
+    before the write that takes it away. None for a key the uptime checker owns."""
     sql = (
-        "INSERT OR IGNORE INTO fact_cleared (company_id, key, cleared_by) SELECT ?, ?, ?"
-        f" WHERE ? = (SELECT id FROM ({current_facts('id', 'company_id = ? AND key = ?')}))"
+        "INSERT OR IGNORE INTO fact_cleared (company_id, property_id, key, cleared_by) SELECT ?, ?, ?, ?"
+        f" WHERE ? = (SELECT id FROM ({current_facts('id', 'property_id = ? AND key = ?')}))"
     )
     if key in CHECKER_FACTS:
         return []
-    return [db(request).prepare(sql).bind(company_id, key, request.state.identity["id"], fact_id, company_id, key)]
+    caller = request.state.identity["id"]
+    return [db(request).prepare(sql).bind(fact["company_id"], fact["property_id"], key, caller, fact_id, fact["property_id"], key)]
 
 
-def fact_inserts(database: Any, company_id: str, given: object, source: str, types: dict[str, str]) -> list[Any]:
+def fact_inserts(database: Any, company_id: str, given: object, source: str, types: dict[str, str], property_id: str | None = None) -> list[Any]:
     """One INSERT for each fact of a request. types holds the value type of each well-known key.
     Raises BadBody for anything but a list of facts that each have a key and a value."""
     if not isinstance(given, list) or not given:
@@ -2123,7 +2202,7 @@ def fact_inserts(database: Any, company_id: str, given: object, source: str, typ
             raise BadBody("a fact needs a key and a value")
         owned_fact(values["key"])
         values["value"] = fact_value(values["value"], types.get(values["key"]))
-        values.update(id=str(uuid.uuid4()), company_id=company_id, source=source)
+        values.update(id=str(uuid.uuid4()), company_id=company_id, property_id=property_id, source=source)
         statements.append(insert(database, "enrichment_fact", values))
     return statements
 
@@ -2132,26 +2211,32 @@ def fact_inserts(database: Any, company_id: str, given: object, source: str, typ
 @action(WRITE)
 @takes(contract.FactsBody)
 async def create_facts(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
+    """Add facts to one property of the company (specs/126-properties/spec.md)."""
     try:
-        company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
+        company, property_id = await property_of(db(request), company_id, named_property(body))
         known = await db(request).prepare("SELECT key, value_type FROM enrichment_key").all()
+    except BadBody as e:
+        return failed(request, "read_facts", e)
     except Exception as e:
         return failed(request, "load_fact_keys", e)
     types: dict[str, str] = {row["key"]: row["value_type"] for row in known["results"]}
 
     try:
         # Many facts under "facts", or the body is one fact.
-        listed: Any = body.get("facts", [body])
-        statements = fact_inserts(db(request), company_id, listed, "MANUAL", types)
+        listed: Any = body.get("facts", [{key: value for key, value in body.items() if key != "property_id"}])
+        statements = fact_inserts(db(request), company_id, listed, "MANUAL", types, property_id)
     except BadBody as e:
         return failed(request, "read_facts", e)
     if not company:
         return error(request, 404)
+    if not property_id:
+        log_error(request, "read_facts", RuntimeError("the company has no property, so it has no facts yet"))
+        return error(request, 409)
 
     try:
         # All of them or none: one transaction. A key a person enters is theirs again, so its remembered delete goes.
         keys = json.dumps([fact_key(str(entry.get("key") or "")) for entry in cast(list[Row], listed)])
-        forget = db(request).prepare("DELETE FROM fact_cleared WHERE company_id = ? AND key IN (SELECT value FROM json_each(?))").bind(company_id, keys)
+        forget = db(request).prepare("DELETE FROM fact_cleared WHERE property_id = ? AND key IN (SELECT value FROM json_each(?))").bind(property_id, keys)
         results = await db(request).batch([*statements, forget, move_score_mark(db(request), company_id)])
         rows = [result["results"][0] for result in results[: len(statements)]]
     except Exception as e:
@@ -2203,7 +2288,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
         renamed = "key" in changed
         statements = [
             *await audit(request, f"the fact {current['key']}", current["company_id"], current, changed, guard=("enrichment_fact", fact_id)),
-            *(remember_delete(request, current["company_id"], current["key"], fact_id) if renamed else []),
+            *(remember_delete(request, current, current["key"], fact_id) if renamed else []),
             # A value that a person changes is theirs from then on (specs/072-add-ai-models/spec.md).
             update(db(request), "enrichment_fact", {**changed, "source": "MANUAL"} if {"key", "value"} & changed.keys() else changed, fact_id, stamp=False),
         ]
@@ -2211,8 +2296,8 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
             statements.insert(0, edit_guard(db(request), "enrichment_fact", fact_id, current, {"key": None, "value": None}))
         written = len(statements) - 1  # the update
         if {"key", "value"} & changed.keys():
-            sql = "DELETE FROM fact_cleared WHERE company_id = ? AND key = ?"
-            statements.append(db(request).prepare(sql).bind(current["company_id"], changed.get("key", current["key"])))
+            sql = "DELETE FROM fact_cleared WHERE property_id = ? AND key = ?"
+            statements.append(db(request).prepare(sql).bind(current["property_id"], changed.get("key", current["key"])))
         statements.append(move_score_mark(db(request), current["company_id"]))
         results = await db(request).batch(statements)
         row = results[written]["results"][0]
@@ -2225,7 +2310,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
 @action(WRITE)
 @reread
 async def delete_fact(request: Request, fact_id: str) -> Response:
-    sql = "SELECT company_id, key, value, source, source_detail, notes, observed_at FROM enrichment_fact WHERE id = ?"
+    sql = "SELECT company_id, property_id, key, value, source, source_detail, notes, observed_at FROM enrichment_fact WHERE id = ?"
     try:
         current = await db(request).prepare(sql).bind(fact_id).first()
     except Exception as e:
@@ -2242,7 +2327,7 @@ async def delete_fact(request: Request, fact_id: str) -> Response:
         statements = [
             edit_guard(db(request), "enrichment_fact", fact_id, {"key": key}, {"key": key}),  # the sentence names it
             *await audit(request, f"the fact {key}", company_id, kept, None, guard=("enrichment_fact", fact_id)),
-            *remember_delete(request, company_id, key, fact_id),
+            *remember_delete(request, current, key, fact_id),
             db(request).prepare("DELETE FROM enrichment_fact WHERE id = ?").bind(fact_id),
             move_score_mark(db(request), company_id),
         ]
@@ -2254,11 +2339,11 @@ async def delete_fact(request: Request, fact_id: str) -> Response:
 
 @app.get("/api/v1/companies/{company_id}/facts/cleared", response_model=Items[models.FactCleared])
 @action(READ)
-async def list_cleared_facts(request: Request, company_id: str) -> JSONResponse:
-    """The fact keys whose current fact a person deleted, which automation does not fill."""
+async def list_cleared_facts(request: Request, company_id: str, property_id: ForProperty = None) -> JSONResponse:
+    """The fact keys of one property whose current fact a person deleted, which automation does not fill."""
     try:
-        company = await db(request).prepare("SELECT id FROM company WHERE id = ?").bind(company_id).first()
-        result = await db(request).prepare("SELECT * FROM fact_cleared WHERE company_id = ? ORDER BY key").bind(company_id).all()
+        company, own = await property_of(db(request), company_id, property_id)
+        result = await db(request).prepare("SELECT * FROM fact_cleared WHERE property_id = ? ORDER BY key").bind(own).all()
     except Exception as e:
         return failed(request, "list_cleared_facts", e)
     if not company:
@@ -2268,7 +2353,7 @@ async def list_cleared_facts(request: Request, company_id: str) -> JSONResponse:
 
 # Fails, like edit_guard, unless the person's facts of the key are still the ones that were read, with their values.
 SAME_OWN_FACTS = (
-    "SELECT CASE WHEN (SELECT COUNT(*) FROM enrichment_fact WHERE company_id = ?1 AND key = ?2 AND source = 'MANUAL') = ?4"
+    "SELECT CASE WHEN (SELECT COUNT(*) FROM enrichment_fact WHERE property_id = ?1 AND key = ?2 AND source = 'MANUAL') = ?4"
     " AND (SELECT COUNT(*) FROM json_each(?3) j JOIN enrichment_fact e ON e.id = json_extract(j.value, '$[0]')"
     " AND e.value = json_extract(j.value, '$[1]') AND e.source = 'MANUAL') = ?4 THEN 1 ELSE abs(-9223372036854775808) END"
 )
@@ -2280,22 +2365,25 @@ SAME_OWN_FACTS = (
 @reread
 async def hand_back_fact(request: Request, company_id: str, body: dict[str, Any]) -> JSONResponse:
     """Hand a fact key back to automation. It removes the remembered delete and every fact of the key that a person entered or changed;
-    their values stay in the timeline. The newest remaining fact is then current, and is the answer."""
+    their values stay in the timeline. The newest remaining fact is then current, and is the answer. The key is one property's
+    (specs/126-properties/spec.md)."""
     key = fact_key(str(body.get("key") or ""))
     if not key or key in CHECKER_FACTS:
         return error(request, 400)
     database = db(request)
     try:
-        company, own, gone = await database.batch(
+        exists, property_id = await property_of(database, company_id, named_property(body))
+        own, gone = await database.batch(
             [
-                database.prepare("SELECT id FROM company WHERE id = ?").bind(company_id),
-                database.prepare("SELECT id, value FROM enrichment_fact WHERE company_id = ? AND key = ? AND source = 'MANUAL' ORDER BY id").bind(company_id, key),
-                database.prepare("SELECT key FROM fact_cleared WHERE company_id = ? AND key = ?").bind(company_id, key),
+                database.prepare("SELECT id, value FROM enrichment_fact WHERE property_id = ? AND key = ? AND source = 'MANUAL' ORDER BY id").bind(property_id, key),
+                database.prepare("SELECT key FROM fact_cleared WHERE property_id = ? AND key = ?").bind(property_id, key),
             ]
         )
+    except BadBody as e:
+        return failed(request, "read_fact_hand_back", e)
     except Exception as e:
         return failed(request, "load_fact_hand_back", e)
-    if not company["results"]:
+    if not exists:
         return error(request, 404)
     mine: list[Row] = own["results"]
     if mine or gone["results"]:
@@ -2307,17 +2395,17 @@ async def hand_back_fact(request: Request, company_id: str, body: dict[str, Any]
             pairs = json.dumps([[row["id"], row["value"]] for row in mine])
             await database.batch(
                 [
-                    database.prepare(SAME_OWN_FACTS).bind(company_id, key, pairs, len(mine)),
+                    database.prepare(SAME_OWN_FACTS).bind(property_id, key, pairs, len(mine)),
                     insert(database, "activity", entry),
-                    database.prepare("DELETE FROM enrichment_fact WHERE company_id = ? AND key = ? AND source = 'MANUAL'").bind(company_id, key),
-                    database.prepare("DELETE FROM fact_cleared WHERE company_id = ? AND key = ?").bind(company_id, key),
+                    database.prepare("DELETE FROM enrichment_fact WHERE property_id = ? AND key = ? AND source = 'MANUAL'").bind(property_id, key),
+                    database.prepare("DELETE FROM fact_cleared WHERE property_id = ? AND key = ?").bind(property_id, key),
                     move_score_mark(database, company_id),
                 ]
             )
         except Exception as e:
             return failed(request, "hand_back_fact", e)
     try:
-        result = await database.prepare(current_facts(FACT_COLUMNS, "company_id = ? AND key = ?")).bind(company_id, key).all()
+        result = await database.prepare(current_facts(FACT_COLUMNS, "property_id = ? AND key = ?")).bind(property_id, key).all()
     except Exception as e:
         return failed(request, "load_current_fact", e)
     return JSONResponse({"items": result["results"]})
@@ -3181,14 +3269,14 @@ MODEL_COUNTS = "".join(
 @app.get("/api/v1/ai/models/stats", response_model=Items[contract.ModelStats])
 @action(READ)
 async def model_stats(request: Request) -> JSONResponse:
-    # agreement_rate: of a model's answers, the share that equal the company's answer where a person set it. An
+    # agreement_rate: of a model's answers, the share that equal the property's answer where a person set it. An
     # answer that was applied by itself is mostly the applied model's own, and would rate it as nearly always right.
     sql = (
         "SELECT m.id AS ai_model_id, m.label, m.provider, r.kind, COUNT(*) AS runs,"
         " SUM(r.status = 'FAILED') AS failures, AVG(r.user_rating) AS average_rating,"
         " AVG(r.duration_ms) AS average_duration_ms, AVG(r.input_tokens + r.output_tokens) AS average_tokens,"
         " (SELECT AVG(a.value = e.value) FROM ai_run_answer a JOIN ai_run x ON x.id = a.ai_run_id"
-        " JOIN rubric_answer e ON e.company_id = x.company_id AND e.criterion_id = a.criterion_id"
+        " JOIN rubric_answer e ON e.property_id = x.property_id AND e.criterion_id = a.criterion_id"
         " WHERE x.ai_model_id = m.id AND x.kind = r.kind AND e.source = 'MANUAL') AS agreement_rate"
         f"{MODEL_COUNTS}"
         " FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id GROUP BY m.id, r.kind"
@@ -3304,15 +3392,15 @@ async def fact_types(database: Any, source: str) -> tuple[dict[str, str], str]:
 # The company whose property is the site: by its domain, or for a page of a shared site by the page (specs/126-properties/spec.md).
 # A site is one company's, archived or not, so a lead never makes a second company for it (decision 16). Binds: the domain, the website.
 async def find_lead(database: Any, website: str | None, source: str, source_ref: str | None) -> tuple[Row | None, properties.Site | None]:
-    """The company a lead belongs to, and what its website is: the company whose property is the site or holds its
-    registrable domain (properties.match), archived or not, or else the one this source sent before."""
+    """The company a lead belongs to, and what its website is: the company whose property is the site (property_id) or
+    holds its registrable domain (properties.match), archived or not, or else the one this source sent before."""
     try:
         company: Row | None = None
         site: properties.Site | None = None
         if website:
             found = await properties.match(database, website)
             site = found.site
-            company = {"id": found.company_id} if found.company_id else None
+            company = {"id": found.company_id, "property_id": found.property_id} if found.company_id else None
         if not company and source_ref:
             sql = "SELECT id FROM company WHERE source = ? AND source_ref = ? ORDER BY archived_at IS NOT NULL, created_at LIMIT 1"
             company = await database.prepare(sql).bind(source, source_ref).first()
@@ -3365,6 +3453,9 @@ async def create_lead(env: Any, body: Row) -> Row:
         else:
             values = {"id": company_id, "name": name, "website": lead.get("website"), "domain": domain}
             statements.append(insert(database, "company", {**values, "source": source, "source_ref": lead.get("source_ref"), "pipeline_test": 1 if test else None}))
+            # The facts of a new company come before its property, which takes them as its own (properties.ADOPT).
+            if body.get("facts"):
+                statements += fact_inserts(database, company_id, body["facts"], fact_source, types)
             statements += properties.primary_writes(database, company_id, site, None)
 
         # The same person is not added twice: matched on the email, or on the name when there is no email.
@@ -3383,8 +3474,14 @@ async def create_lead(env: Any, body: Row) -> Row:
             # It is no company_note, which is a person's own and can be edited.
             entry = {"id": str(uuid.uuid4()), "company_id": company_id, "contact_id": contact_id, "kind": "SYSTEM", "body": f"A message came with the lead: {lead['note']}"}
             statements.append(insert(database, "activity", entry))
-        if body.get("facts"):
-            statements += fact_inserts(database, company_id, body["facts"], fact_source, types)
+        if company and body.get("facts"):
+            # The facts are the property's that is the lead's site, else the company's primary property's. A company
+            # with no property keeps them under none until it has one, which takes them (properties.ADOPT).
+            try:
+                own = company.get("property_id") or (await property_of(database, company_id, None))[1]
+            except Exception as e:
+                raise StepFailed("load_property", e) from e
+            statements += fact_inserts(database, company_id, body["facts"], fact_source, types, own)
 
         try:
             if statements:
@@ -3402,17 +3499,18 @@ async def create_lead(env: Any, body: Row) -> Row:
 
 
 async def add_facts(env: Any, body: Row) -> Row:
-    """Add facts to the company with an id, or to the unarchived company with a domain.
-    Raises BadBody, LookupError for no such company, and StepFailed when the database fails."""
+    """Add facts to the company with an id, on its primary property, or to the property with a domain of an unarchived
+    company (specs/126-properties/spec.md). A company with no property keeps them under none until it has one, which
+    takes them (properties.ADOPT). Raises BadBody, LookupError for no such company, and StepFailed when the database fails."""
     database = env.DB
     wanted = clean(body, dict.fromkeys(("company_id", "domain", "source"), str))
     if not wanted.get("source"):
         raise BadBody("source is required")
     try:
         if wanted.get("company_id"):
-            company = await database.prepare("SELECT id FROM company WHERE id = ?").bind(wanted["company_id"]).first()
+            company = await database.prepare(PROPERTY_OF).bind(wanted["company_id"], None).first()
         elif domain := derive_domain(wanted.get("domain"), await shared_host_rules(database)):
-            sql = "SELECT id FROM company WHERE domain = ? AND archived_at IS NULL"
+            sql = "SELECT c.id, p.id AS property_id FROM property p JOIN company c ON c.id = p.company_id WHERE p.domain = ? AND c.archived_at IS NULL"
             company = await database.prepare(sql).bind(domain).first()
         else:
             raise BadBody("company_id or domain is required")
@@ -3424,7 +3522,7 @@ async def add_facts(env: Any, body: Row) -> Row:
         raise LookupError("no such company")
     types, _ = await fact_types(database, wanted["source"])
     source: str = "API" if wanted["source"] in MACHINE_REFUSED else wanted["source"]
-    statements = fact_inserts(database, company["id"], body.get("facts"), source, types)
+    statements = fact_inserts(database, company["id"], body.get("facts"), source, types, company["property_id"])
     try:
         await database.batch(statements)
     except Exception as e:

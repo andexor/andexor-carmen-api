@@ -20,12 +20,18 @@ entity company_service {
     confidence : INTEGER
     fit_score : INTEGER
     recommendation : TEXT <<SRT RECOMMENDATION>>
+    property_id : TEXT <<FK>>
+}
+
+entity property {
+  * id : TEXT <<PK>>
 }
 
 entity service {
   * id : TEXT <<PK>>
 }
 
+company_service }o--o| property : property_id
 company_service }o--|| service : service_id
 company_service }o--|| company : company_id
 @enduml
