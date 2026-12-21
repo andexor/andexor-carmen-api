@@ -35,6 +35,7 @@ import logos  # noqa: E402
 import notes  # noqa: E402
 import outbox  # noqa: E402
 import preferences  # noqa: E402
+import ownership  # noqa: E402
 import properties  # noqa: E402
 import proposals  # noqa: E402
 import questions  # noqa: E402
@@ -96,6 +97,8 @@ class Database:
             between()
             self.link.commit()
         try:
+            if not self.link.in_transaction:
+                self.link.execute("BEGIN")  # one transaction from the first statement, as in D1, so a PRAGMA in it holds
             found = [statement.rows() for statement in statements]
             self.link.commit()
             return found
@@ -195,7 +198,7 @@ class Harness(unittest.TestCase):
             self.put("UPDATE property SET stage = ? WHERE id = ?", stage, found[0])
             return found[0]
         self.put(
-            "INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES (?, ?, ?, 'OWN_DOMAIN', ?, 1)",
+            "INSERT INTO property (id, company_id, domain, kind, stage, is_primary, ownership) VALUES (?, ?, ?, 'OWN_DOMAIN', ?, 1, 'CONFIRMED')",
             f"p-{company}", company, domain or f"{company}.com", stage,
         )
         return f"p-{company}"
@@ -492,7 +495,7 @@ class Handlers(Harness):
     def test_a_deal_moves_its_own_property_and_names_one_when_the_company_has_several(self):
         # specs/126-properties/spec.md, decisions 4 and 11.
         self.stage("c1", "LEAD")
-        self.put("INSERT INTO property (id, company_id, domain, kind, stage) VALUES ('shop', 'c1', 'shop.c1.com', 'OWN_SUBDOMAIN', 'LEAD')")
+        self.put("INSERT INTO property (id, company_id, domain, kind, stage, ownership) VALUES ('shop', 'c1', 'shop.c1.com', 'OWN_SUBDOMAIN', 'LEAD', 'CONFIRMED')")
         status, _ = self.call(api.create_deal, body={"company_id": "c1", "name": "Which"})
         self.assertEqual(status, 400)  # several properties and none named
         self.assertEqual(self.call(api.create_deal, body={"company_id": "c1", "name": "Shop", "property_id": "shop"})[0], 201)
@@ -1623,7 +1626,7 @@ class Patterns(Harness):
         self.put("INSERT INTO deal (id, company_id, name, stage, owner_id) VALUES ('d1', 'c1', 'Renewal', 'QUALIFYING', 'u1')")
         self.put("INSERT INTO task (id, company_id, title, owner_id) VALUES ('t1', 'c1', 'Call', 'u1')")
         self.put("INSERT INTO agreement (id, company_id, type, owner_id) VALUES ('a1', 'c1', 'SOW', 'u1')")
-        self.put("INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason) VALUES ('x1', 'c1', 'https://shop.c1.com', 'shop.c1.com', 'OWN_SUBDOMAIN', 'DISQUALIFIED', 'Closed')")
+        self.put("INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason, ownership) VALUES ('x1', 'c1', 'https://shop.c1.com', 'shop.c1.com', 'OWN_SUBDOMAIN', 'DISQUALIFIED', 'Closed', 'CONFIRMED')")
         cases = (
             (api.delete_contact, "contact_id", "p1", "contact", records.CONTACT_FIELDS),
             (api.delete_activity, "activity_id", "n1", "activity", records.ACTIVITY_FIELDS),
@@ -2388,7 +2391,7 @@ class ServiceScores(Harness):
 
     def test_two_properties_answer_one_question_and_the_company_has_the_score_with_the_highest_need(self):
         # specs/126-properties/spec.md, decision 6, with migration 0082: each property answers for itself.
-        self.put("INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES ('shop', 'c1', 'shop.c1.com', 'OWN_SUBDOMAIN', 'LEAD', 0)")
+        self.put("INSERT INTO property (id, company_id, domain, kind, stage, is_primary, ownership) VALUES ('shop', 'c1', 'shop.c1.com', 'OWN_SUBDOMAIN', 'LEAD', 0, 'CONFIRMED')")
         self.answer(technology="YES", fast="YES")  # the primary property: no Need
         entries = [{"criterion_id": self.technology, "value": "YES"}, {"criterion_id": self.fast, "value": "NO"}]
         status, _ = self.call(api.set_answers, company_id="c1", body={"property_id": "shop", "answers": entries})
@@ -2844,8 +2847,8 @@ class AutoRuns(Harness):
         self.put("UPDATE company SET website = 'https://beta.com', domain = 'beta.com' WHERE id = 'c2'")
         # p2 is the newer property.
         self.put(
-            "INSERT INTO property (id, company_id, website, domain, kind, is_primary, created_at) VALUES"
-            " ('p1', 'c1', 'https://acme.com', 'acme.com', 'OWN_DOMAIN', 1, '2020-01-01T10:00:00Z'), ('p2', 'c2', 'https://beta.com', 'beta.com', 'OWN_DOMAIN', 1, '2020-01-02T10:00:00Z')"
+            "INSERT INTO property (id, company_id, website, domain, kind, is_primary, created_at, ownership) VALUES"
+            " ('p1', 'c1', 'https://acme.com', 'acme.com', 'OWN_DOMAIN', 1, '2020-01-01T10:00:00Z', 'CONFIRMED'), ('p2', 'c2', 'https://beta.com', 'beta.com', 'OWN_DOMAIN', 1, '2020-01-02T10:00:00Z', 'CONFIRMED')"
         )
 
     def start(self, **given: Any) -> int:
@@ -3367,6 +3370,144 @@ class Properties(Harness):
             " The kind of the property acme-shop.com has changed from OWN_DOMAIN to OWN_SUBDOMAIN."
         )
         self.assertEqual(self.entries(acme["id"])[-1], said)
+
+
+class Ownership(Harness):
+    """specs/126-properties/spec.md, decisions 19 to 26: confirming, holding, and moving a property, the hosts that are
+    not related, conflicts, and Ownership to review."""
+
+    def make(self, name: str, website: str) -> Any:
+        status, company = self.call(api.create_company, body={"name": name, "website": website})
+        self.assertEqual(status, 201)
+        return company
+
+    def found(self, company: str, website: str, domain: str, created_at: str = "2026-12-20T00:00:00Z") -> str:
+        """A property as research will add it in Part 2f: UNCONFIRMED, by Carmen."""
+        made = f"p-{domain}"
+        self.put(
+            "INSERT INTO property (id, company_id, website, domain, kind, stage, is_primary, ownership, created_at) VALUES (?, ?, ?, ?, 'OWN_DOMAIN', 'LEAD', 0, 'UNCONFIRMED', ?)",
+            made, company, website, domain, created_at,
+        )
+        return made
+
+    def history(self, property_id: str) -> list[str]:
+        sql = (
+            "SELECT coalesce(from_company_id, '-') || ' ' || company_id || ' ' || coalesce(from_ownership, '-') || ' ' || to_ownership"
+            " || ' ' || held || ' ' || source || ' ' || coalesce(reason, '-') FROM property_ownership_history WHERE property_id = ? ORDER BY rowid"
+        )
+        return self.get(sql, property_id)
+
+    def test_a_person_confirms_and_unconfirms_a_property_with_a_reason(self):
+        acme = self.make("Acme", "https://acme.com")
+        shop = self.found(acme["id"], "https://acme-shop.com", "acme-shop.com")
+        status, row = self.call(ownership.set_ownership, property_id=shop, body={"ownership": "CONFIRMED", "reason": "Its footer names Acme."})
+        self.assertEqual((status, row["ownership"], row["ownership_change_reason"]), (200, "CONFIRMED", None))
+        status, row = self.call(ownership.set_ownership, property_id=shop, body={"ownership": "UNCONFIRMED"})
+        self.assertEqual((status, row["ownership"]), (200, "UNCONFIRMED"))
+        self.assertEqual(self.call(ownership.set_ownership, property_id=shop, body={"ownership": "UNCONFIRMED"})[0], 200)  # nothing changes
+        self.assertEqual(
+            self.history(shop),
+            [f"- {acme['id']} - UNCONFIRMED 0 AUTOMATIC -", f"- {acme['id']} UNCONFIRMED CONFIRMED 0 PERSON Its footer names Acme.", f"- {acme['id']} CONFIRMED UNCONFIRMED 0 PERSON -"],
+        )
+        self.assertEqual(self.entries(acme["id"])[-2:], [
+            "The ownership of the property acme-shop.com has changed from UNCONFIRMED to CONFIRMED.",
+            "The ownership of the property acme-shop.com has changed from CONFIRMED to UNCONFIRMED.",
+        ])
+        self.assertEqual(self.get("SELECT kind FROM activity WHERE company_id = ? ORDER BY rowid DESC LIMIT 1", acme["id"]), ["OWNERSHIP_CHANGE"])
+        for wrong in ({"ownership": "MAYBE"}, {}, {"ownership": "CONFIRMED", "reason": " "}, {"ownership": "CONFIRMED", "reason": "x" * 2001}):
+            self.assertEqual(self.call(ownership.set_ownership, property_id=shop, body=wrong)[0], 400, wrong)
+        self.assertEqual(self.call(ownership.set_ownership, property_id="nope", body={"ownership": "CONFIRMED"})[0], 404)
+        status, listed = self.call(ownership.ownership_history, property_id=shop, limit=50, cursor=0)
+        self.assertEqual((status, listed["total"], listed["items"][0]["to_ownership"], listed["items"][1]["changed_by_name"]), (200, 3, "UNCONFIRMED", "Ann"))
+
+    def test_an_unconfirmed_property_counts_in_no_combined_score(self):
+        # Decision 22: it is scored for itself, and the company takes its scores only once it is confirmed.
+        rows = [{"id": "a", "is_primary": 1, "created_at": "1"}, {"id": "b", "is_primary": 0, "created_at": "2", "ownership": "UNCONFIRMED"}]
+        score = {"fit_score": 50, "confidence": 80, "recommendation": "MAYBE"}
+        scored = {"a": {"services": {"s1": {**score, "need_score": 10}}, "offerings": {}}, "b": {"services": {"s1": {**score, "need_score": 90}}, "offerings": {}}}
+        services = [{"id": "s1", "offered": 1, "active": 1, "sort_order": 1}]
+        self.assertEqual(scoring.combine(rows, scored, services)["services"]["s1"]["property_id"], "a")
+        rows[1]["ownership"] = "CONFIRMED"
+        self.assertEqual(scoring.combine(rows, scored, services)["services"]["s1"]["property_id"], "b")
+
+    def test_an_unconfirmed_property_is_held_with_a_note_and_listed_for_review(self):
+        acme = self.make("Acme", "https://acme.com")
+        beta = self.make("Beta", "https://beta.com")
+        shop = self.found(acme["id"], "https://acme-shop.com", "acme-shop.com", "2026-12-19T00:00:00Z")
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source) VALUES ('o1', ?, ?, 'site_owner_name', 'Acme Inc.', 'AI')", acme["id"], shop)
+        beta_site = self.get("SELECT id FROM property WHERE company_id = ?", beta["id"])[0]
+        self.put("INSERT INTO ownership_conflict (id, company_id, property_id, website, found_at) VALUES ('k1', ?, ?, 'https://beta.com', '2026-12-20T00:00:00Z')", acme["id"], beta_site)
+        self.assertEqual(self.call(ownership.hold_property, property_id=beta_site, body={"note": "Ask Beta"})[0], 409)  # a confirmed property is not held
+        self.assertEqual(self.call(ownership.hold_property, property_id=shop, body={})[0], 400)
+        status, row = self.call(ownership.hold_property, property_id=shop, body={"note": "Ask Acme first."})
+        self.assertEqual((status, row["ownership"], row["ownership_held_at"] is not None), (200, "UNCONFIRMED", True))
+        self.assertEqual(self.history(shop)[-1], f"- {acme['id']} UNCONFIRMED UNCONFIRMED 1 PERSON Ask Acme first.")
+        status, review = self.call(ownership.ownership_review, limit=50, cursor=0)
+        self.assertEqual((status, review["total"]), (200, 2))
+        conflict, unconfirmed = review["items"]
+        self.assertEqual((conflict["item"], conflict["conflict_id"], conflict["holder_company_name"], conflict["company_name"], conflict["site_owner"]), ("CONFLICT", "k1", "Beta", "Acme", {}))
+        self.assertEqual((unconfirmed["item"], unconfirmed["domain"], unconfirmed["held_note"], unconfirmed["site_owner"]), ("UNCONFIRMED", "acme-shop.com", "Ask Acme first.", {"site_owner_name": "Acme Inc."}))
+        # Confirming ends the hold, and the property leaves the review.
+        status, row = self.call(ownership.set_ownership, property_id=shop, body={"ownership": "CONFIRMED"})
+        self.assertEqual((row["ownership"], row["ownership_held_at"]), ("CONFIRMED", None))
+        self.assertEqual([item["item"] for item in self.call(ownership.ownership_review, limit=50, cursor=0)[1]["items"]], ["CONFLICT"])
+        # Keeping the site where it is closes the conflict, once.
+        status, closed = self.call(ownership.resolve_conflict, conflict_id="k1", body={"note": "Beta's own site"})
+        self.assertEqual((status, closed["resolved_by"], closed["note"]), (200, "u1", "Beta's own site"))
+        self.assertEqual(self.call(ownership.resolve_conflict, conflict_id="k1", body={})[0], 409)
+        self.assertEqual(self.call(ownership.resolve_conflict, conflict_id="nope", body={})[0], 404)
+        self.assertEqual(self.entries(acme["id"])[-1], "The site https://beta.com stays with the company Beta: it is not this company's.")
+        self.assertEqual(self.call(ownership.ownership_review, limit=50, cursor=0)[1]["total"], 0)
+
+    def test_a_property_moves_to_another_company_with_all_of_its_data(self):
+        acme = self.make("Acme", "https://acme.com")
+        beta = self.call(api.create_company, body={"name": "Beta"})[1]  # no property yet
+        primary = self.get("SELECT id FROM property WHERE company_id = ?", acme["id"])[0]
+        shop = self.found(acme["id"], "https://beta-shop.com", "beta-shop.com")
+        model = self.get("SELECT id FROM ai_model LIMIT 1")[0]
+        criterion = self.get("SELECT id FROM rubric_criterion WHERE answer_type = 'YES_NO' LIMIT 1")[0]
+        for run in ("r1", "r2"):
+            self.put("INSERT INTO ai_run (id, company_id, property_id, run_trigger, kind, ai_model_id, status, recommendation) VALUES (?, ?, ?, 'MANUAL', 'SCORING', ?, 'SUCCEEDED', NULL)", run, acme["id"], shop, model)
+        self.put("INSERT INTO qna (id, company_id, kind, ai_run_id, question) VALUES ('q1', ?, 'ASKED', 'r1', 'Why?')", acme["id"])
+        self.put("INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source) VALUES ('f1', ?, ?, 'https', 'YES', 'MANUAL')", acme["id"], shop)
+        self.put("INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source) VALUES (?, ?, ?, 'YES', 1, 'MANUAL')", acme["id"], shop, criterion)
+        self.put("INSERT INTO ownership_conflict (id, company_id, property_id, website) VALUES ('k1', ?, ?, 'https://beta-shop.com')", beta["id"], shop)
+        self.put("INSERT INTO property_not_related (company_id, host) VALUES (?, 'beta-shop.com')", beta["id"])
+        # A deal holds it where it is.
+        self.put("INSERT INTO deal (id, company_id, property_id, name) VALUES ('d1', ?, ?, 'Shop')", acme["id"], shop)
+        self.assertEqual(self.call(ownership.move_property, property_id=shop, body={"company_id": beta["id"]})[0], 409)
+        self.put("DELETE FROM deal WHERE id = 'd1'")
+        for wrong in ({}, {"company_id": "nobody"}, {"company_id": acme["id"]}):
+            self.assertEqual(self.call(ownership.move_property, property_id=shop, body=wrong)[0], 400, wrong)
+        status, row = self.call(ownership.move_property, property_id=shop, body={"company_id": beta["id"], "reason": "Beta runs it."})
+        self.assertEqual((status, row["company_id"], row["ownership"], row["is_primary"]), (200, beta["id"], "CONFIRMED", 1))
+        for table in ("ai_run", "enrichment_fact", "rubric_answer", "qna"):
+            self.assertEqual(self.get(f"SELECT DISTINCT company_id FROM {table} WHERE company_id IN (?, ?)", acme["id"], beta["id"]), [beta["id"]], table)
+        self.assertEqual(self.history(shop)[-1], f"{acme['id']} {beta['id']} UNCONFIRMED CONFIRMED 0 PERSON Beta runs it.")
+        self.assertEqual(self.entries(acme["id"])[-1], "The property beta-shop.com was moved to the company Beta.")
+        self.assertEqual(self.entries(beta["id"])[-1], "The property beta-shop.com was moved here from the company Acme.")
+        self.assertEqual(self.get("SELECT resolved_by FROM ownership_conflict WHERE id = 'k1'"), ["u1"])
+        self.assertEqual(self.get("SELECT host FROM property_not_related WHERE company_id = ?", beta["id"]), [])
+        self.assertEqual(self.get("SELECT host || ' ' || note FROM property_not_related WHERE company_id = ?", acme["id"]), ["beta-shop.com Moved to Beta"])
+        self.assertEqual(self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", acme["id"]), [primary])
+        # The primary property moves too, and the old company's oldest other property takes the mark.
+        status, row = self.call(ownership.move_property, property_id=primary, body={"company_id": beta["id"]})
+        self.assertEqual((status, row["is_primary"]), (200, 0))
+        self.assertEqual(self.get("SELECT COUNT(*) FROM property WHERE company_id = ?", acme["id"]), [0])
+
+    def test_a_host_that_is_not_related_is_listed_and_reconsidered(self):
+        acme = self.make("Acme", "https://acme.com")
+        self.put("INSERT INTO property_not_related (company_id, host, note) VALUES (?, 'acme-old.com', 'A former owner')", acme["id"])
+        status, listed = self.call(ownership.list_not_related, company_id=acme["id"], limit=50, cursor=0)
+        self.assertEqual((status, listed["total"], listed["items"][0]["host"]), (200, 1, "acme-old.com"))
+        self.assertEqual(self.call(ownership.list_not_related, company_id="nobody", limit=50, cursor=0)[0], 404)
+        status, row = self.call(ownership.reconsider_not_related, company_id=acme["id"], body={"host": " Acme-Old.com "})
+        self.assertEqual((status, row["note"]), (200, "A former owner"))
+        self.assertEqual(self.entries(acme["id"])[-1], "The site acme-old.com is no longer marked as not related to this company.")
+        before = len(self.entries(acme["id"]))
+        self.assertEqual(self.call(ownership.reconsider_not_related, company_id=acme["id"], body={"host": "acme-old.com"})[0], 404)
+        self.assertEqual(len(self.entries(acme["id"])), before)  # no entry for a row that is not there
+        self.assertEqual(self.call(ownership.reconsider_not_related, company_id=acme["id"], body={})[0], 400)
 
 
 class ScreenRules(Harness):

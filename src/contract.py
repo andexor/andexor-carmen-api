@@ -217,6 +217,67 @@ class DisqualifyBody(BaseModel):
     reason: str = Field(description="Why the business is disqualified, 1 to 2000 characters. Each property keeps it as its disqualified_reason and in its stage history")
 
 
+class OwnershipBody(BaseModel):
+    """A person's decision about who holds a property (specs/126-properties/spec.md, decisions 19 and 23)."""
+
+    ownership: str = Field(description="A code of the SRT domain PROPERTY_OWNERSHIP: CONFIRMED or UNCONFIRMED. Confirming a property ends its hold")
+    reason: str | None = Field(None, description="Why, at most 2000 characters. It is kept in the ownership history")
+
+
+class HoldBody(BaseModel):
+    """Hold an unconfirmed property in Ownership to review with a note (decision 24)."""
+
+    note: str = Field(description="Why it is held, 1 to 2000 characters. It is kept in the ownership history and shown in the review")
+
+
+class MoveBody(BaseModel):
+    """Move a property, with all of its data, to another company (decision 25)."""
+
+    company_id: str = Field(description="The company the property moves to. The property is then CONFIRMED for it")
+    reason: str | None = Field(None, description="Why, at most 2000 characters. It is kept in the ownership history")
+
+
+class ReconsiderBody(BaseModel):
+    """Take a host off the list of hosts that are not related to a company (decision 26)."""
+
+    host: str = Field(description="The host as the list names it")
+
+
+class ConflictResolveBody(BaseModel):
+    """Keep a property with the company that holds it, and close the conflict (decision 24)."""
+
+    note: str | None = Field(None, description="Why, at most 2000 characters")
+
+
+class OwnershipChange(models.PropertyOwnershipHistory):
+    """One decision about who holds a property, with the names read when the list is answered."""
+
+    company_name: str | None = Field(description="The name of the company that held the property after the change")
+    from_company_name: str | None = Field(description="For a move: the name of the company that held it before")
+    changed_by_name: str | None = Field(description="The name of the person who decided. Null for AUTOMATIC")
+
+
+class OwnershipReviewItem(Row):
+    """One entry of Ownership to review (decision 24): a property whose ownership is UNCONFIRMED, or a site that research
+    found for a company and that another company's property holds (a conflict)."""
+
+    item: str = Field(description="UNCONFIRMED or CONFLICT")
+    conflict_id: str | None = Field(description="The conflict, for item CONFLICT")
+    property_id: str = Field(description="The property: the unconfirmed one, or the one another company holds")
+    company_id: str = Field(description="UNCONFIRMED: the company the property is under. CONFLICT: the company research found the site for")
+    company_name: str | None
+    website: str | None = Field(description="The property's website; for a conflict, the site as research found it")
+    domain: str | None
+    kind: str | None = Field(description="A code of the SRT domain PROPERTY_KIND")
+    holder_company_id: str | None = Field(description="CONFLICT: the company whose property holds the site")
+    holder_company_name: str | None = Field(description="CONFLICT: its name")
+    ai_run_id: str | None = Field(description="CONFLICT: the research run that found the site")
+    found_at: str = Field(description="When the property was made or the conflict was found, a time in UTC, ISO 8601")
+    held_at: str | None = Field(description="UNCONFIRMED: when a person held it for review, a time in UTC, ISO 8601")
+    held_note: str | None = Field(description="UNCONFIRMED: the note of the latest hold")
+    site_owner: dict[str, str] = Field(description="UNCONFIRMED: who runs the site, as research found it: the current facts site_owner_name, site_owner_email, site_owner_phone, and site_owner_address that it holds")
+
+
 class CompanyDetail(models.Company):
     properties: list[models.Property] = Field(description="The company's properties, its primary property first. The company's stage is their combined stage")
     contacts: list[models.Contact]

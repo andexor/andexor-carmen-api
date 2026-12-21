@@ -99,7 +99,7 @@ PROPERTY_SCORES = (
 
 
 # What a writer of scores reads of a company's properties: what scoring.combine needs.
-SCORED_PROPERTIES = "SELECT id, company_id, is_primary, created_at FROM property"
+SCORED_PROPERTIES = "SELECT id, company_id, is_primary, created_at, ownership FROM property"
 
 
 # The answers of every property of a company, which a writer of its scores reads with SCORED_COMPANY.
