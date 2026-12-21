@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-21
 
-**Status**: Part 1 (migration `0089`) built.
+**Status**: Part 1 (migration `0089`) and Part 2 (code) built.
 
 **Input**: The real run of #376 (issue #375) on www.cloudflare.com. gpt-oss-120b proposed `online_checkout = NO` from the pages it read, although the prompt tells it to say only that it found none (`specs/128-online-checkout/spec.md`). Cloudflare takes payment on dash.cloudflare.com, so the NO counted a need that is not there.
 

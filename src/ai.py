@@ -19,7 +19,7 @@ import json
 import logging
 import pathlib
 import re
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Collection, Generator
 from contextlib import contextmanager
 from typing import Any, Protocol, cast
 
@@ -966,9 +966,11 @@ def _web_address(value: object) -> str | None:
 NO_VALUE = ("not provided", "not found", "not available", "not specified", "not stated", "not mentioned", "unknown", "n/a", "none", "null")
 
 
-def clean_facts(raw: object, key_types: dict[str, str]) -> list[Row]:
+def clean_facts(raw: object, key_types: dict[str, str], yes_only: Collection[str] = ()) -> list[Row]:
     """The facts a research run proposed, in the stored form. A fact with no key or value is dropped,
-    and so is a date that is not understood. key_types maps a well-known key to its value type."""
+    and so is a date that is not understood. key_types maps a well-known key to its value type. A NO for a key
+    in yes_only (enrichment_key.research_may_say_no 0) is dropped: only a person records it
+    (specs/131-research-yes-only/spec.md)."""
     facts: list[Row] = []
     for item in cast(list[Any], raw) if isinstance(raw, list) else []:
         if not isinstance(item, dict):
@@ -982,6 +984,8 @@ def clean_facts(raw: object, key_types: dict[str, str]) -> list[Row]:
         try:
             value = fact_value(value, key_types.get(key))
         except BadBody:
+            continue
+        if key in yes_only and value == "NO":
             continue
         facts.append(
             {
