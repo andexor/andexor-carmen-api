@@ -25,3 +25,8 @@ UPDATE rubric_criterion SET enrichment_key = 'phone_answered_any_hour', company_
 UPDATE setting SET value = CASE key WHEN 'rescore.requested' THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now') || ' phone90' ELSE '0' END,
        updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
  WHERE key IN ('rescore.requested', 'rescore.failures');
+
+-- Research looks for more things with each issue from #317 to #328, and they share this limit (Ed, 2026-12-21). A value
+-- that a person has already changed stays.
+UPDATE setting SET value = '16', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+ WHERE key = 'ai.research.max_searches' AND value = '5';

@@ -21,6 +21,7 @@ Author: Ed Jenkins
 3. NO is limited phone hours, a notice that callers leave a voicemail after hours, or limited opening hours alone ("Open Mon-Fri 9-5"). This changes the text of issue #321, which wanted an outright statement. Some of these NOs will be wrong, for a business that has an answering service and does not say so; a person's fact corrects one.
 4. A statement of decision 2 beats limited hours: a plumber open from 8 to 5 with a 24/7 emergency line is YES.
 5. Nothing found, neither hours nor a statement, is no fact and never a NO (`specs/072-add-ai-models/spec.md`). So research may record NO for this key (`enrichment_key.research_may_say_no` stays 1), unlike `online_checkout` (`specs/131-research-yes-only/spec.md`): hours that were found are evidence, not an absence.
+6. The setting `ai.research.max_searches` goes from 5 to 16: one run looks for about ten things, and issues #319 to #328 add more. The daily AI budget stays $2. A real run with 5 searches cost $0.41 (Claude Sonnet 5.5, 2026-12-21). A run with 16 is estimated at $1.20 to $2.70, because each search reads the earlier results again; the real run of FR-007 says what it is.
 
 ## Requirements
 
@@ -29,6 +30,7 @@ Author: Ed Jenkins
 - **FR-001**: The well-known fact `phone_answered_any_hour` (`YES_NO`) in `enrichment_key`, with a description that begins "Answers:", names the question, and states decisions 2 to 5.
 - **FR-002**: Question 224 gets `enrichment_key` `phone_answered_any_hour` and `company_wide` 1. It keeps its id, prompt, section (`NEED`), weight, service (`agentic-systems`), and offering (`ai-phone-assistant`).
 - **FR-003**: The migration asks for a rescoring (`rescore.requested`).
+- **FR-008**: The migration sets `ai.research.max_searches` to 16 where it is still 5.
 
 ### Part 2: code
 
@@ -49,3 +51,4 @@ No endpoint changes.
 | Two properties differ | YES wins for the company, and each property keeps its own answer. |
 | A listing's hours are old | The fact carries its source, and a person's fact replaces it. |
 | "Open 24 hours" with no word about the phone | No fact: it is not a limited hour and says nothing about calls. |
+| A run costs more than the daily budget | Runs that Carmen starts wait as `HELD` when their estimate, the average of the last runs of the model, does not fit in `ai.daily_budget_usd`, and Ed gets the day's email. About one company a day is researched by itself, or none if the estimate is over $2. A run that a person starts is never held. |

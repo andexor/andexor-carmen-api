@@ -453,12 +453,10 @@ class ResearchedQuestions(unittest.TestCase):
         self.assertEqual(company_wide, ["220", "224"])
 
     def test_the_phone_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
-        """specs/132-phone-answered/spec.md, FR-001 and FR-002."""
-        database = sqlite3.connect(":memory:")
+        """specs/132-phone-answered/spec.md, FR-001, FR-002, and FR-008."""
+        database = gen_models.database(gen_models.migrations(), triggers=True)
         self.addCleanup(database.close)
         database.row_factory = sqlite3.Row
-        for file in sorted(f for f in (ROOT / "db" / "carmen").glob("[0-9]*.sql") if not f.name.endswith(".base.sql")):
-            database.executescript(file.read_text())
         question = dict(database.execute("SELECT * FROM rubric_criterion WHERE id = '00000000-0000-4000-8000-000000000224'").fetchone())
         key = database.execute("SELECT * FROM enrichment_key WHERE key = 'phone_answered_any_hour' AND active = 1").fetchone()
         self.assertEqual((question["enrichment_key"], question["company_wide"]), ("phone_answered_any_hour", 1))
@@ -468,6 +466,7 @@ class ResearchedQuestions(unittest.TestCase):
             answer = scoring.fact_answer(question, {"phone_answered_any_hour": value}, {"phone_answered_any_hour": key["value_type"]})
             self.assertEqual(answer and answer["value"], value)
         self.assertIsNone(scoring.fact_answer(question, {}, {"phone_answered_any_hour": key["value_type"]}))  # nothing found: no answer
+        self.assertEqual(database.execute("SELECT value FROM setting WHERE key = 'ai.research.max_searches'").fetchone()[0], "16")
 
     def test_research_records_checkout_only_as_yes(self) -> None:
         """specs/131-research-yes-only/spec.md, FR-001."""
