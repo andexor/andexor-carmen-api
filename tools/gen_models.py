@@ -13,6 +13,7 @@ See specs/032-openapi-models/spec.md.
     python3 tools/gen_models.py --check   fail when src/models.py is not what would be written
 """
 
+import functools
 import pathlib
 import re
 import sqlite3
@@ -58,10 +59,10 @@ def migrations() -> list[pathlib.Path]:
     return files
 
 
-def database(files: list[pathlib.Path], triggers: bool = False) -> sqlite3.Connection:
-    """The schema, with its triggers only when asked: the models do not need them, and theirs need a newer
-    SQLite than some Pythons have. A test of a handler asks, so that it runs on what the database really holds."""
-    connection = sqlite3.connect(":memory:")
+@functools.cache
+def built(files: tuple[pathlib.Path, ...], triggers: bool) -> sqlite3.Connection:
+    """The database that the migrations make, built once in a process. Only database() reads it, to copy it."""
+    connection = sqlite3.connect(":memory:", check_same_thread=False)
     for file in files:
         statement = ""
         for line in file.read_text().splitlines(keepends=True):
@@ -70,6 +71,17 @@ def database(files: list[pathlib.Path], triggers: bool = False) -> sqlite3.Conne
                 if triggers or not re.match(r"(CREATE|DROP)\s+TRIGGER", re.sub(r"--[^\n]*", "", statement).strip(), re.IGNORECASE):
                     connection.execute(statement)
                 statement = ""
+    connection.commit()
+    return connection
+
+
+def database(files: list[pathlib.Path], triggers: bool = False) -> sqlite3.Connection:
+    """The schema, with its triggers only when asked: the models do not need them, and theirs need a newer
+    SQLite than some Pythons have. A test of a handler asks, so that it runs on what the database really holds.
+    Each call gets a copy of its own: running every migration for each test took most of the time of the tests
+    (specs/130-faster-ci/spec.md)."""
+    connection = sqlite3.connect(":memory:")
+    built(tuple(files), triggers).backup(connection)
     return connection
 
 

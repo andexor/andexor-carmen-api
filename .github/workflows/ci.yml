@@ -3,7 +3,9 @@
 # Author: Ed Jenkins <ed@andexor.net>
 
 # Pull request: migrate the preview database, deploy the preview Worker, smoke test it (required check).
-# Push to main: the same, then migrate the production database and deploy to production.
+# Push to main: the same, then migrate the production database and deploy to production. When the pull
+# request's check passed on exactly the files that main now has, they are not tested again
+# (tools/tested.sh, specs/130-faster-ci/spec.md).
 # Both hostnames are behind Cloudflare Access. The smoke test signs in to the preview with a service
 # token. That token is refused on production by design, so production has no HTTP check here.
 
@@ -20,8 +22,30 @@ permissions:
 # The Cloudflare token is given only to the steps that deploy. test-unit.sh and tools/vendor.sh, which
 # install packages, drop it also when such a step calls them.
 jobs:
+  tested:
+    name: Look for the pull request's result
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.look.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the branch that was merged, and main before it
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/tested.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   preview:
     name: Preview and smoke test
+    needs: tested
+    # Always for a pull request. On main also when the look-up failed or was not sure.
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tested.outputs.tested != 'true') }}
     runs-on: ubuntu-latest
     # One shared preview: runs take turns so a smoke test never meets a preview another run just overwrote.
     concurrency:
@@ -52,10 +76,13 @@ jobs:
 
   production:
     name: Deploy to production
-    needs: preview
+    needs: [tested, preview]
     # Records each deploy as a GitHub deployment, shown in the repo's Deployments panel.
     environment: production
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # After a preview job that succeeded, or one that was skipped because the same files had passed.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (needs.preview.result == 'success' || (needs.preview.result == 'skipped' && needs.tested.outputs.tested == 'true')) }}
     runs-on: ubuntu-latest
     # One production deploy at a time: two close merges must not migrate or deploy together.
     concurrency:

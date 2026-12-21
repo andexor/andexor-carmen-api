@@ -90,6 +90,7 @@ Nothing is served from `workers.dev`.
 | `run.sh` | Local run at `http://localhost:8787`, with a local database built from the migrations. Acts as the user named by `DEV_USER_EMAIL` in `.dev.vars` |
 | `preview-create.sh` | Disabled: it does nothing and is kept for reference. It made the preview database, buckets, and queue |
 | `tools/node.sh` | Installs `wrangler`, `cf`, and `pyright` at the exact versions of `package-lock.json`. The test, deploy, and local run scripts run it |
+| `tools/tested.sh` | Says whether a commit of `main` holds exactly the files that its pull request's check passed on. The pipeline then deploys production without testing them again |
 | `tools/vendor.sh` | Makes the deploy's lock file from `uv.lock`, vendors the packages, and fails when a deployed version is not the tested one. Every deploy runs it |
 | `deploy-prev.sh` | Runs `test-unit.sh`, migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
 | `test-digest.sh` | Runs the scheduler on the preview now and sends today's digest at once, without waiting for its hour. The preview sends email by itself, as production does. Not part of the pipeline |
@@ -98,7 +99,7 @@ Nothing is served from `workers.dev`.
 | `test-email.sh` | Sends one real test message straight through Cloudflare Email Sending, without Carmen. Needs the `EMAIL_TEST_*` values in `.env` |
 | `test-carmen.sh` | Prints the HTTP status that production answers to the Access service token in `.env`, which is allowed on the preview only |
 | `test-carmen-preview.sh` | Prints the HTTP status that the preview answers to the same token |
-| `health.sh` | Health check through Cloudflare Access: `./health.sh [preview\|production] [tries]` |
+| `health.sh` | Health check through Cloudflare Access: `./health.sh [preview\|production] [tries]`, 1 second apart |
 | `deploy-prod.sh` | Production deploy by hand: runs `deploy-prev.sh` first, then migrates and deploys production |
 | `reset.sh` | Highly destructive, for a reset Ed decided: deletes both databases that `wrangler.jsonc` names and creates them again, empty, in the `us` jurisdiction, writes their new ids into `wrangler.jsonc`, and empties every bucket in place. It asks you to type RESET first. Everything it prints also goes to a git-ignored `reset-<time>.log`, and the terminal waits for Enter before it closes. Kept with mode 644, so it is run on purpose: `bash reset.sh` |
 
@@ -115,4 +116,4 @@ python3 tools/check_schemas.py          # runs every migration on SQLite and tri
 
 Both need SQLite 3.47 or later. When the SQLite in your `python3` is older, they re-run themselves on a Python that `uv` manages, so install `uv`.
 
-The pipeline applies the migrations: a pull request migrates the preview database before its smoke test, and a push to `main` migrates production before it deploys. `python3 tools/migrate.py prev --dry-run` (or `prod`) shows what is pending.
+The pipeline applies the migrations: a pull request migrates the preview database before its smoke test, and a push to `main` migrates production before it deploys. When the files of `main` are exactly the ones the pull request's check passed on, `main` does not test them again (`specs/130-faster-ci/spec.md`). `python3 tools/migrate.py prev --dry-run` (or `prod`) shows what is pending.

@@ -16,7 +16,7 @@
 # Usage: ./health.sh [preview|production] [tries] [version]
 #
 #   preview|production  Which environment to check. Default: preview.
-#   tries               How many times to try, 3 seconds apart. Default: 1.
+#   tries               How many times to try, 1 second apart. Default: 1.
 #   version             A Worker version ID. With one, the check passes only after 5 answers in a row
 #                       come from that version.
 #
@@ -71,7 +71,7 @@ for ((i = 1; i <= TRIES; i++)); do
     else
         STREAK=0
     fi
-    [[ ${i} -lt ${TRIES} ]] && sleep 3
+    [[ ${i} -lt ${TRIES} ]] && sleep 1
 done
 
 case "${STATUS}" in
