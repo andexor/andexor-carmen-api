@@ -716,6 +716,7 @@ class SchedulerRun(Row):
     applied: int  # scoring results that a cut-off delivery had left unapplied, and this run applied
     proposals: int  # proposals jobs that a completed agreement made due and that this run put on the queue
     auto_runs: int  # properties with no score whose research and scoring this run started by itself (FIRST_SCORE)
+    found_sites: int  # research runs whose found sites were not checked after a while, and that this run put on the queue
     digest: str | None
     failed: list[str]
 

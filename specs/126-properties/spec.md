@@ -152,6 +152,16 @@ Decided one question at a time in the thread "Make every run follow one set of r
 - An `UNCONFIRMED` property counts in no combined score (`scoring.combine`); it is still scored for itself.
 - Until Part 2d, a company's logo and uptime checks still read the company's own `website`, which a move or a delete of its primary property does not change.
 
+## How Part 2f reads what was not asked (2026-12-21)
+
+- The check is `src/found_sites.py`. It runs only for a research run whose result is the company's (`auto_apply`): a comparison changes nothing, so its sites are not checked. It reads the run's proposed `company_site` facts, accepted or not.
+- Each found site is matched as a person's website is (`properties.match`). It is skipped when it is not a web address, when it is already one of the company's properties, or when its host is in `property_not_related` for the company. A site that another company's property holds, or whose registrable domain it holds, becomes one row of `ownership_conflict` for the company and that property. Every other site becomes a property in the stage `LEAD`, with a `SYSTEM` timeline entry, and is researched and scored by `FIRST_SCORE` like any new property.
+- Evidence 1 (decision 20) is read from the company's properties: a name under the domain of its confirmed property starts `CONFIRMED`. Evidence 2 and 3 read the site's home page once (the `SITE_CHECK` rules apply, and the pipeline's companies are fetched as for uptime): the page must show the company's name as whole words, without a legal ending such as LLC, and a name of fewer than 4 letters and digits never counts. A platform page is never fetched and stays `UNCONFIRMED`. The reason of each automatic decision is in the ownership history; an unconfirmed site's reason is "Found by research".
+- The same job checks evidence 2 and 3 for the run's own property when it is `UNCONFIRMED`, and rescores the company when that confirms it. Its timeline entry has the kind `OWNERSHIP_CHANGE`.
+- The job is claimed with `claim_job` (key `found_sites:<run>`), and every write it makes holds its own condition, so a second delivery adds nothing. The scheduler's step `found_sites` queues, 20 at a time, a run whose check was not done 15 minutes after it finished.
+- The research prompts ask for every site the company runs besides the one in its record, with what it is for and its source, and leave out sites of partners, suppliers, customers, and parent or sister companies. For a property that is `UNCONFIRMED` they also ask who runs the site (decision 21). The facts prompt allows several facts of a key whose description says "one fact for each".
+- The stub reports found sites only for a domain that starts with `found-`: `shop.<domain>`, `sister-<domain>`, and a Facebook page. The smoke test uses this to see one confirmed, one unconfirmed, and one conflict, and no other test company gains properties.
+
 ## How this breaks
 
 | What goes wrong | What happens |

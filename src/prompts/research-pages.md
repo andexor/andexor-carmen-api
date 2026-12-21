@@ -7,7 +7,8 @@ You cannot search the web. Below are pages fetched from the company's own websit
 - how far its customers reach: one city or metro area, a region, one country, or several countries. Look at what it says about whom and where it serves, service-area pages, the number and spread of its locations, shipping, languages, a store locator, and listings. State plainly which of these it is when the evidence shows it, and say so when nothing shows it
 - who runs it, and who would decide on buying services
 - what its website is like
-- anything that shows whether it needs help with: {{services}}
+- every site the company runs besides the website in its record, as the pages show it: its own domains and subdomains, online shops, sites on a hosting platform, and its pages on platforms such as Facebook, Instagram, or LinkedIn. For each, give its full address, what it is for, and the page that links to it. Leave out sites of partners, suppliers, customers, and parent or sister companies
+{{site_owner}}- anything that shows whether it needs help with: {{services}}
 
 Then write a dossier in plain prose, with a short heading for each topic. State only what the pages support. Give the address of the page for each important claim: it is on the line that starts with PAGE. Say plainly what the pages do not tell you. Do not invent anything, and do not add what you remember about the company from elsewhere. Keep the dossier under 800 words, and write nothing before or after it.
 

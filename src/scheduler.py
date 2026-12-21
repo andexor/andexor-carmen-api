@@ -8,6 +8,7 @@ See specs/015-scheduler-and-notifications/spec.md.
 
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Query, Request
@@ -19,6 +20,7 @@ import models
 import notify
 from contract import Page
 import auto_runs
+import found_sites
 import ownership
 from stages import property_stage_move
 from core import (
@@ -261,7 +263,7 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     Cron Trigger sets neither.
     """
     provider = notify.provider(getattr(env, "EMAIL_PROVIDER", None))
-    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "runs_released": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "auto_runs": 0, "digest": None, "failed": []}
+    summary: Row = {"completed": 0, "expired": 0, "uptime": 0, "logos": 0, "rescored": 0, "runs_stopped": 0, "runs_released": 0, "imports_stopped": 0, "alerts": 0, "applied": 0, "proposals": 0, "auto_runs": 0, "found_sites": 0, "digest": None, "failed": []}
     sql = (
         "SELECT key, value FROM setting WHERE key LIKE 'digest.%' OR key = 'renewal.default_notice_days'"
         f" OR key LIKE 'uptime.%' OR key LIKE 'logo.%' OR key IN ('{RESCORE}', '{RESCORE_AUTO}', '{RESCORE_FAILURES}', '{RESCORE_ATTEMPTS}', '{STUCK_RUN_SETTING}', '{IMPORT_STUCK_SETTING}')"
@@ -311,6 +313,13 @@ async def run_scheduler(env: Any, pipeline: bool = False, digest_now: bool = Fal
     except Exception as e:
         scheduler_log("failed", f"auto_runs: {type(e).__name__}: {e}")
         summary["failed"].append("auto_runs")
+    try:
+        # The found sites of a research run whose check was cut off or never queued (specs/126-properties/spec.md, decision 15).
+        before = (datetime.now(UTC) - timedelta(minutes=found_sites.SCHEDULER_MINUTES)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        summary["found_sites"] = await found_sites.found_sites_due(env, before)
+    except Exception as e:
+        scheduler_log("failed", f"found_sites: {type(e).__name__}: {e}")
+        summary["failed"].append("found_sites")
     try:
         summary["imports_stopped"] = await stop_stuck_imports(env, settings)
     except Exception as e:

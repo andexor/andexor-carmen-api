@@ -13,6 +13,7 @@ from workers import asgi
 from app import add_facts, app, create_lead, machine_call
 from core import logger
 from csv_import import process_import
+from found_sites import process_found_sites
 from proposals import process_proposals
 from runs import process_run
 from scheduler import run_scheduler
@@ -20,7 +21,7 @@ from scores import process_rescore
 
 
 def field(body: Any, name: str) -> Any:
-    """One field of a queue message, or None: a message holds import_id, proposal_agreement_id, rescore, or run_id."""
+    """One field of a queue message, or None: a message holds import_id, proposal_agreement_id, rescore, found_sites, or run_id."""
     try:
         return body[name]
     except Exception:  # the message has no such key
@@ -29,7 +30,7 @@ def field(body: Any, name: str) -> Any:
 
 class Default(asgi.entrypoint(app)):
     """Requests go to the FastAPI application. A message on the RUNS queue carries one AI run, one CSV import,
-    one proposals job, or the rescore job.
+    one proposals job, the rescore job, or the check of the sites one research run found.
     The Cron Trigger runs the scheduler every hour."""
 
     # The machine methods, for another Worker that calls over a Service Binding: await env.CARMEN.create_lead({...}).
@@ -62,10 +63,12 @@ class Default(asgi.entrypoint(app)):
                 await process_proposals(env, str(agreement_id), field(message.body, "fresh") is True, chosen, field(message.body, "at"), again)
             elif field(message.body, "rescore") is True:
                 await process_rescore(env, field(message.body, "force") is True, again, str(getattr(message, "id", "")))  # never raises; a job that fails is stopped and reported
+            elif found := field(message.body, "found_sites"):
+                await process_found_sites(env, str(found), str(getattr(message, "id", "")), again)  # never raises
             elif not (run_id := field(message.body, "run_id")):
                 # Only Carmen's own code sends a message, so this is a mistake in a sender. It is said
                 # once and the message is dropped: delivering it again would change nothing.
-                logger.error(json.dumps({"event": "carmen_queue_message_unknown", "why": "no import_id, proposal_agreement_id, rescore, or run_id"}))
+                logger.error(json.dumps({"event": "carmen_queue_message_unknown", "why": "no import_id, proposal_agreement_id, rescore, found_sites, or run_id"}))
             elif not await process_run(env, str(run_id), redelivered=again):
                 message.retry()  # the failure could not be recorded: on the next delivery the run is marked interrupted
                 continue

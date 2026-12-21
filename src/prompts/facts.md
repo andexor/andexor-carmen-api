@@ -4,6 +4,8 @@ For each of these well-known keys, give a fact only when the dossier supports it
 
 {{keys}}
 
+A key whose description says one fact for each may have several facts: give one for each that the dossier supports, such as one company_site fact for each site.
+
 You may add other facts under a short key of your own, in lowercase snake case.
 
 For each fact:

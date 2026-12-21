@@ -167,7 +167,7 @@ RUN_COMPANY = (
 # What a run reads of its company: the company, with the website and the domain of the run's property in place of the
 # company's own (specs/126-properties/spec.md). The later columns of the same name are the ones read.
 RUN_SUBJECT = (
-    "SELECT c.*, p.website AS website, p.domain AS domain FROM ai_run r JOIN company c ON c.id = r.company_id"
+    "SELECT c.*, p.website AS website, p.domain AS domain, p.ownership AS property_ownership FROM ai_run r JOIN company c ON c.id = r.company_id"
     " LEFT JOIN property p ON p.id = r.property_id WHERE r.id = ?"
 )
 
@@ -755,6 +755,16 @@ async def start_waiting(env: Any, run_id: str) -> None:
             await database.prepare(fail + "id = ?").bind(now_ms(), row["id"]).run()
 
 
+async def queue_found_sites(env: Any, run_id: str) -> None:
+    """Queue the check of the sites a research run found (specs/126-properties/spec.md, decision 15), in src/found_sites.py.
+    Only a run whose result is the company's is checked: a comparison changes nothing. Never raises: the scheduler's step
+    found_sites queues a run whose message was not sent."""
+    try:
+        await env.RUNS.send({"found_sites": run_id})
+    except Exception as e:
+        logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "queue_found_sites", "error": type(e).__name__}))
+
+
 # The longest one run may take: the fallback for the setting ai.run.timeout_seconds. A queue delivery
 # ends after 15 minutes, and a run that is cut off with it records nothing.
 TIMEOUT_SETTING = "ai.run.timeout_seconds"
@@ -858,6 +868,8 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None, re
 
         if run["kind"] == "RESEARCH":
             await start_waiting(env, run_id)
+            if run["auto_apply"]:
+                await queue_found_sites(env, run_id)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_run", "run_id": run_id, "step": "error", "error": type(e).__name__, "detail": str(e)}))
         if run is None:
