@@ -221,7 +221,7 @@ class RunHandlerTest(unittest.TestCase):
         lead = {"stage": "LEAD", "archived_at": None, "website": "https://acme.example", "domain": "acme.example"}
         self.assertTrue(uptime.may_measure(lead))
         self.assertFalse(uptime.may_measure({**lead, "website": "https://www.facebook.com/acme", "domain": None}))
-        self.assertIn("c.domain IS NOT NULL", uptime.UPTIME_DUE)
+        self.assertIn("p.domain IS NOT NULL", uptime.UPTIME_DUE)
 
     def test_a_scoring_run_that_cannot_be_started_fails_alone(self):
         database = Database(None)

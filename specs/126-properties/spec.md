@@ -99,7 +99,7 @@ Author: Ed Jenkins
 - `GET /api/v1/companies/{id}/services` answers the combined scores, each with the `property_id` it is from; with `property_id`, that property's own scores. A reason is read from the answers of the property the score is from. The quick reason of the company list is read from the property its lead service's score is from, else the primary.
 - The proposals job of an agreement researches and scores the agreement's property, else the primary property, and proposes the services that property has no agreement for. `GET /api/v1/companies/{id}/proposals` takes `property_id`.
 - Deleting a property rescores its company at once (`scores.rescore_company`), so no combined score stays from a property that is gone.
-- The uptime fact (`uptime_percent`) is stored on the primary property, the one whose site is checked, until Part 2d checks each property.
+- The uptime fact (`uptime_percent`) is stored on the primary property, the one whose site is checked, until Part 2d checks each property (done: see "How Part 2d reads").
 - Migration `0082` (a migration-only pull request after #352) makes `rubric_answer`, `rubric_cleared`, and `fact_cleared` again without their primary keys by company: the unique indexes by property hold one row for a property and a question or a key, so two properties of one company answer the same question, and clear the same fact, each for itself.
 - A site that research finds (FR-007, second sentence; decision 9) is its own pull request after this one.
 
@@ -150,7 +150,7 @@ Decided one question at a time in the thread "Make every run follow one set of r
 - Reconsider is `POST /companies/{id}/not-related/reconsider` with the host, not a `DELETE`, because a person reconsiders a decision and nothing of the company's data goes. A conflict is kept where it is with `POST /ownership-conflicts/{id}/resolve`; a closed one answers 409.
 - `GET /ownership-review` lists the `UNCONFIRMED` properties (made at) and the open conflicts (found at) together, newest first, with their total; an unconfirmed property carries the current `site_owner_*` facts of its site. The daily digest has the section "Ownership to review" with its count.
 - An `UNCONFIRMED` property counts in no combined score (`scoring.combine`); it is still scored for itself.
-- Until Part 2d, a company's logo and uptime checks still read the company's own `website`, which a move or a delete of its primary property does not change.
+- Until Part 2d, a company's logo and uptime checks still read the company's own `website`, which a move or a delete of its primary property does not change. Part 2d ended that ("How Part 2d reads").
 
 ## How Part 2f reads what was not asked (2026-12-21)
 
@@ -161,6 +161,17 @@ Decided one question at a time in the thread "Make every run follow one set of r
 - The job is claimed with `claim_job` (key `found_sites:<run>`), and every write it makes holds its own condition, so a second delivery adds nothing. The scheduler's step `found_sites` queues, 20 at a time, a run whose check was not done 15 minutes after it finished.
 - The research prompts ask for every site the company runs besides the one in its record, with what it is for and its source, and leave out sites of partners, suppliers, customers, and parent or sister companies. For a property that is `UNCONFIRMED` they also ask who runs the site (decision 21). The facts prompt allows several facts of a key whose description says "one fact for each".
 - The stub reports found sites only for a domain that starts with `found-`: `shop.<domain>`, `sister-<domain>`, and a Facebook page. The smoke test uses this to see one confirmed, one unconfirmed, and one conflict, and no other test company gains properties.
+
+## How Part 2d reads what was not asked (2026-12-21)
+
+Part 2d needs no migration: `property` has had its logo columns and `uptime_check` its `property_id` since Part 1 (migration `0079`).
+
+- Each property with a domain of its own (every kind but `PLATFORM_PAGE`) gets its own logo and its own uptime checks, whether its ownership is confirmed or not: work never waits for it (decision 19). A platform page is recorded with no logo and is never checked, as before.
+- The uptime checker checks a property while the property is a `LEAD` or a `PROSPECT` and its company is not archived, until the property has `uptime.window_days` checks. Its fact `uptime_percent` is the property's, computed from the property's checks.
+- The logo job looks for the icon once for each website of a property; an icon is stored under `<property id>/<a random id>` and named by `property.logo_key`. The `SITE_CHECK` rules apply to the property's domain, and the pipeline's companies are exempt, as before.
+- `GET` and `POST /companies/{id}/logo` and `/companies/{id}/uptime` take `property_id`, the primary property when it is not given. A company with no property is answered 404 for its logo, 409 for a new measurement or a new look for its logo, and an empty uptime record.
+- A company shows the logo of its primary property (decision 7): `core.COMPANY_ROW` answers the primary property's `logo_website`, `logo_at`, and `logo_key`. The company's own logo columns are no longer written and go in Part 3.
+- A delete of a company, or an undo of an import, deletes the icons of its properties, named in the delete's own transaction.
 
 ## How this breaks
 

@@ -160,7 +160,7 @@ The table is a hint list, not a constraint. `enrichment_fact.key` has no foreign
 
 ## Uptime checks
 
-`uptime_check` holds one row per check of a company's website, made by the scheduler of `andexor-carmen-api` once a day for `uptime.window_days` days (14). The settings `uptime.sites_per_run` (25) and `uptime.hours_between_checks` (23) say how many sites one run checks and how long a site waits for its next check. `up` is 1 when the site answered with a status below 500; no answer, or 500 and above, is 0. After each check the share of successful checks is stored as the fact `uptime_percent` with the source `UPTIME_CHECK`, when it changed. "Is the site reliably up?" is measured from that fact: `{"yes_at": 99}`.
+`uptime_check` holds one row per check of a property's website (`property_id`; `specs/126-properties/spec.md`), made by the scheduler of `andexor-carmen-api` once a day for `uptime.window_days` days (14). The settings `uptime.sites_per_run` (25) and `uptime.hours_between_checks` (23) say how many sites one run checks and how long a site waits for its next check. `up` is 1 when the site answered with a status below 500; no answer, or 500 and above, is 0. After each check the share of the property's successful checks is stored as its fact `uptime_percent` with the source `UPTIME_CHECK`, when it changed. "Is the site reliably up?" is measured from that fact: `{"yes_at": 99}`.
 
 ## Documents
 

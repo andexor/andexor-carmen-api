@@ -772,7 +772,12 @@ DISQUALIFIED_REASON = (
     "(SELECT disqualified_reason FROM property WHERE company_id = company.id AND stage = 'DISQUALIFIED'"
     " ORDER BY is_primary DESC, created_at, id LIMIT 1)"
 )
-COMPANY_ROW = f"company.*, {stage_of('company')} AS stage, {DISQUALIFIED_REASON} AS disqualified_reason"
+# A company shows the logo of its primary property (specs/126-properties/spec.md, decision 7): the logo columns of the
+# company are no longer written, and go in Part 3.
+PRIMARY_LOGO = ", ".join(
+    f"(SELECT p.{column} FROM property p WHERE p.company_id = company.id AND p.is_primary = 1) AS {column}" for column in ("logo_website", "logo_at", "logo_key")
+)
+COMPANY_ROW = f"company.*, {stage_of('company')} AS stage, {DISQUALIFIED_REASON} AS disqualified_reason, {PRIMARY_LOGO}"
 
 
 def company_label(company: Row) -> str:

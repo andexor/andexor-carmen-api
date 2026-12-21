@@ -412,13 +412,16 @@ async def undo_import(request: Request, import_id: str) -> JSONResponse:
             log_change(request, describe_change(company_label(row), was, None), row["id"], {"before": was, "after": None})
         outcome = await database.batch(
             [
+                # The icons of the properties that go with the companies, named in the delete's own transaction: the logo
+                # job may have stored a new one since the read.
+                database.prepare(f"SELECT logo_key FROM property WHERE logo_key IS NOT NULL AND company_id IN (SELECT id FROM company WHERE {UNTOUCHED})").bind(import_id),
                 database.prepare(f"DELETE FROM company WHERE {UNTOUCHED} RETURNING id").bind(import_id),
                 database.prepare("SELECT COUNT(*) AS n FROM company WHERE import_batch_id = ?").bind(import_id),
             ]
         )
-        gone = {row["id"] for row in outcome[0]["results"]}
-        await logos.remove(request.scope["env"], [row["logo_key"] for row in rows if row["id"] in gone])  # never raises
-        kept = outcome[1]["results"][0]["n"]
+        gone = {row["id"] for row in outcome[1]["results"]}
+        await logos.remove(request.scope["env"], [row["logo_key"] for row in outcome[0]["results"]])  # never raises
+        kept = outcome[2]["results"][0]["n"]
         for row in rows:
             if row["id"] not in gone:
                 log_change(request, f"{company_label(row)} was not deleted after all: another change came first.", row["id"])
