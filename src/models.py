@@ -588,6 +588,7 @@ class RubricCriterion(Row):
     sort_order: int
     active: int = Field(description="0 or 1")
     scored: int = Field(description="0 or 1")
+    company_wide: int = Field(description="0 or 1")
 
 
 class RubricCriterionOffering(Row):
