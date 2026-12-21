@@ -482,9 +482,9 @@ def has_scheme(text: str) -> bool:
 
 
 def derive_domain(website: str | None, shared: Iterable[Rule] = ()) -> str | None:
-    """The website's host: lowercase, with no scheme, no "www.", no port, and no path. None for a page
-    of a shared site, which would match another business: a host that the SHARED_HOST screening rules
-    block (specs/125-run-rules/spec.md, FR-006; shared holds the rules, core.shared_host_rules)."""
+    """The website's host: lowercase, with no scheme, no "www.", no port, and no path. None for a
+    platform page, which would match another business: a host that the PLATFORM_PAGE_HOST screening rules
+    block (specs/125-run-rules/spec.md, FR-006; shared holds the rules, core.platform_page_rules)."""
     if not website:
         return None
     text = website.strip()
@@ -502,7 +502,7 @@ def derive_domain(website: str | None, shared: Iterable[Rule] = ()) -> str | Non
         host = host.removeprefix("www.")
     if "." not in host or "" in host.split("."):
         return None  # a single word, or a name with an empty part, is not the name of a site
-    if screening.blocked("SHARED_HOST", {"DOMAIN": host}, shared):
+    if screening.blocked("PLATFORM_PAGE_HOST", {"DOMAIN": host}, shared):
         return None
     return host or None
 
@@ -627,7 +627,7 @@ def _mailbox(text: str) -> bool:
 
 
 # The codes of a screening rule (specs/125-run-rules/spec.md, FR-002). The SRT holds the same; these name what code can do.
-SCREEN_PURPOSES = ("RESEARCH", "SITE_CHECK", "EMAIL_CHECK", "SHARED_HOST", "PLATFORM_HOST")
+SCREEN_PURPOSES = ("RESEARCH", "SITE_CHECK", "EMAIL_CHECK", "PLATFORM_PAGE_HOST", "PLATFORM_SITE_HOST")
 SCREEN_SUBJECTS = ("DOMAIN", "PROPERTY_STAGE", "EMAIL", "EMAIL_DOMAIN")
 SCREEN_MATCHES = ("EXACT", "UNDER", "IP_ADDRESS")
 SCREEN_EFFECTS = ("BLOCK", "ALLOW")

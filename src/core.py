@@ -736,10 +736,10 @@ def screened(request: Request, rule: screens.Rule) -> JSONResponse:
 
 # ---- What more than one module reads or writes ----------------------------------------------
 
-async def shared_host_rules(database: Any) -> list[screens.Rule]:
-    """The SHARED_HOST screening rules: the sites whose pages do not say which business they are, so that they give a
+async def platform_page_rules(database: Any) -> list[screens.Rule]:
+    """The PLATFORM_PAGE_HOST screening rules: the sites whose pages do not say which business they are, so that they give a
     company no domain (records.derive_domain; specs/125-run-rules/spec.md, FR-006). Raises when the database fails."""
-    return await screens.rules(database, "SHARED_HOST")
+    return await screens.rules(database, "PLATFORM_PAGE_HOST")
 
 
 # ---- The combined stage of a company (specs/126-properties/spec.md, decision 5) ---------------------

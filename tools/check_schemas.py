@@ -125,7 +125,7 @@ check("the question kept its service", c.execute("SELECT COUNT(*) FROM rubric_cr
 check("the answers still point at the rebuilt table", [r[2] for r in c.execute("PRAGMA foreign_key_list(rubric_answer)")].count("rubric_criterion") == 1 and not c.execute("PRAGMA foreign_key_check").fetchall())
 # An answer is a property's (specs/126-properties/spec.md): one for a property and a question, and another property of
 # the same company answers the same question for itself.
-expect(c, "INSERT INTO property(id,company_id,domain,kind,stage,is_primary) VALUES('pa','c1','acme.example','DOMAIN','LEAD',1), ('pb','c1','shop.acme.example','SUBDOMAIN','LEAD',0)", False, "two properties of one company accepted")
+expect(c, "INSERT INTO property(id,company_id,domain,kind,stage,is_primary) VALUES('pa','c1','acme.example','OWN_DOMAIN','LEAD',1), ('pb','c1','shop.acme.example','OWN_SUBDOMAIN','LEAD',0)", False, "two properties of one company accepted")
 expect(c, "INSERT INTO rubric_answer(company_id,property_id,criterion_id,value,points) VALUES('c1','pa','00000000-0000-4000-8000-000000000101','YES',1.0)", False, "manual answer accepted")
 expect(c, "INSERT INTO rubric_answer(company_id,property_id,criterion_id,value,points) VALUES('c1','pa','00000000-0000-4000-8000-000000000101','NO',0.0)", True, "second answer in effect for one criterion of a property rejected")
 expect(c, "INSERT INTO rubric_answer(company_id,property_id,criterion_id,value,points) VALUES('c1','pb','00000000-0000-4000-8000-000000000101','NO',0.0)", False, "another property's answer to the same criterion accepted")
@@ -133,7 +133,7 @@ expect(c, "INSERT INTO rubric_answer(company_id,property_id,criterion_id,value,p
 expect(c, "INSERT INTO fact_cleared(company_id,property_id,key) VALUES('c1','pa','cms'), ('c1','pb','cms')", False, "two properties of one company clear the same fact")
 expect(c, "INSERT INTO rubric_cleared(company_id,property_id,criterion_id) VALUES('c1','pa','00000000-0000-4000-8000-000000000102'), ('c1','pb','00000000-0000-4000-8000-000000000102')", False, "two properties of one company clear the same question")
 # Every decision about who holds a property is in its history, written by triggers (spec 126, "Found sites and ownership").
-expect(c, "INSERT INTO property(id,company_id,domain,kind,stage,ownership,ownership_change_reason) VALUES('pf','c1','found.example','DOMAIN','LEAD','UNCONFIRMED','Found by research')", False, "found property accepted")
+expect(c, "INSERT INTO property(id,company_id,domain,kind,stage,ownership,ownership_change_reason) VALUES('pf','c1','found.example','OWN_DOMAIN','LEAD','UNCONFIRMED','Found by research')", False, "found property accepted")
 expect(c, "UPDATE property SET ownership='MAYBE' WHERE id='pf'", True, "ownership outside PROPERTY_OWNERSHIP rejected")
 expect(c, "UPDATE property SET ownership_held_at='2026-12-20T00:00:00Z', ownership_change_source='PERSON', ownership_change_reason='Ask the owner' WHERE id='pf'", False, "hold accepted")
 expect(c, "UPDATE property SET ownership='CONFIRMED', company_id='c2', ownership_held_at=NULL, ownership_change_source='PERSON', ownership_change_reason='Same phone number' WHERE id='pf'", False, "confirm and move accepted")

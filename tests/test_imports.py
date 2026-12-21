@@ -98,9 +98,9 @@ class RowValues(unittest.TestCase):
         self.assertEqual((company, contact, facts), ({"name": "Beta", "domain": None}, {}, []))
 
     def test_a_typed_fact(self):
-        shared = [{"purpose": "SHARED_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": "facebook.com", "effect": "BLOCK", "active": 1}]
+        shared = [{"purpose": "PLATFORM_PAGE_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": "facebook.com", "effect": "BLOCK", "active": 1}]
         company, _, _ = imports.row_values(["Name", "Website"], ["Joe", "facebook.com/joes"], {"Name": "company.name", "Website": "company.website"}, {}, shared)
-        self.assertEqual((company["website"], company["domain"]), ("facebook.com/joes", None))  # a shared site gives no domain
+        self.assertEqual((company["website"], company["domain"]), ("facebook.com/joes", None))  # a platform page gives no domain
         _, _, facts = imports.row_values(["Name", "Has website"], ["Acme", "yes"], {"Name": "company.name", "Has website": "fact"}, {"has_website": "YES_NO"})
         self.assertEqual(facts, [("has_website", "YES")])
 

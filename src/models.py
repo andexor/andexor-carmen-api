@@ -480,14 +480,14 @@ class Property(Row):
     stage_change_source: str | None
     stage_changed_by: str | None
     stage_change_reason: str | None
-    created_by: str | None
-    created_at: str = Field(description="A time in UTC, ISO 8601")
-    updated_at: str = Field(description="A time in UTC, ISO 8601")
     ownership: str = Field(description="A code of the SRT domain PROPERTY_OWNERSHIP")
     ownership_held_at: str | None = Field(description="A time in UTC, ISO 8601")
     ownership_change_source: str | None
     ownership_changed_by: str | None
     ownership_change_reason: str | None
+    created_by: str | None
+    created_at: str = Field(description="A time in UTC, ISO 8601")
+    updated_at: str = Field(description="A time in UTC, ISO 8601")
 
 
 class PropertyNotRelated(Row):

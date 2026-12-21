@@ -48,8 +48,8 @@ NOW = 1_000_000.0
 
 
 def shared_rules(*hosts: str) -> list[dict[str, object]]:
-    """SHARED_HOST screening rules for the hosts, as migration 0079 seeds them."""
-    return [{"id": host, "purpose": "SHARED_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": host, "effect": "BLOCK", "active": 1} for host in hosts]
+    """PLATFORM_PAGE_HOST screening rules for the hosts, as migration 0079 seeds them."""
+    return [{"id": host, "purpose": "PLATFORM_PAGE_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": host, "effect": "BLOCK", "active": 1} for host in hosts]
 
 
 SHARED = shared_rules("facebook.com", "fb.com", "instagram.com", "linkedin.com", "x.com", "twitter.com", "youtube.com", "tiktok.com", "yelp.com", "linktr.ee", "nextdoor.com", "pinterest.com", "google.com")
@@ -396,7 +396,7 @@ class Records(unittest.TestCase):
             self.assertIsNone(records.derive_domain(website, SHARED), website)
         self.assertEqual(records.derive_domain("fox.com", SHARED), "fox.com")  # ends in x.com, and is not x.com
         self.assertEqual(records.derive_domain("notfacebook.com", SHARED), "notfacebook.com")
-        # The hosts are the SHARED_HOST screening rules (specs/125-run-rules/spec.md, FR-006): an ALLOW rule wins, and
+        # The hosts are the PLATFORM_PAGE_HOST screening rules (specs/125-run-rules/spec.md, FR-006): an ALLOW rule wins, and
         # a rule of another purpose or one that is turned off counts for nothing.
         self.assertEqual(records.derive_domain("facebook.com/a"), "facebook.com")
         self.assertEqual(records.derive_domain("facebook.com/a", shared_rules("example.org")), "facebook.com")
@@ -404,7 +404,7 @@ class Records(unittest.TestCase):
         allowed = [*SHARED, {**shared_rules("ours.facebook.com")[0], "effect": "ALLOW"}]
         self.assertEqual(records.derive_domain("ours.facebook.com/a", allowed), "ours.facebook.com")
         self.assertEqual(records.derive_domain("facebook.com/a", [{**rule, "active": 0} for rule in SHARED]), "facebook.com")
-        self.assertEqual(records.derive_domain("facebook.com/a", [{**rule, "purpose": "PLATFORM_HOST"} for rule in SHARED]), "facebook.com")
+        self.assertEqual(records.derive_domain("facebook.com/a", [{**rule, "purpose": "PLATFORM_SITE_HOST"} for rule in SHARED]), "facebook.com")
 
     def test_clean_keeps_only_writable_keys(self):
         body = {"name": " Acme ", "city": "", "employee_count": 12, "summary": None, "id": "x", "fit_score": 99, "junk": 1}

@@ -204,8 +204,11 @@ expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/no-such-company/stage-change
 # company shows the combined stage of its properties.
 expect 201 '"stage":"LEAD"' -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Property ${RUN}\",\"website\":\"https://prop-${RUN}.invalid\"}" "${BASE}/companies"
 OWNER=$(jq -r '.id' "${BODY}")
-expect 201 '"kind":"SUBDOMAIN"' -X POST "${JSON[@]}" -d "{\"website\":\"https://shop.prop-${RUN}.invalid\"}" "${BASE}/companies/${OWNER}/properties"
+expect 201 '"kind":"OWN_SUBDOMAIN"' -X POST "${JSON[@]}" -d "{\"website\":\"https://shop.prop-${RUN}.invalid\"}" "${BASE}/companies/${OWNER}/properties"
 PROPERTY=$(jq -r '.id' "${BODY}")
+# A site a person entered is confirmed (decision 19).
+jq -e '.ownership == "CONFIRMED"' "${BODY}" > /dev/null \
+    || { echo "FAILED: the property ${PROPERTY} that a person entered is not CONFIRMED" >&2; exit 1; }
 expect 409 "\"company_id\":\"${OWNER}\"" -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"website\":\"https://blog.prop-${RUN}.invalid\"}" "${BASE}/companies"
 expect 200 '"total":2' "${BASE}/companies/${OWNER}/properties"
 expect 200 "\"id\":\"${PROPERTY}\"" "${BASE}/properties/${PROPERTY}"
@@ -840,9 +843,9 @@ expect 400 '"error":"BAD_REQUEST"' "${JSON[@]}" -d '{"pipeline_test":true,"sourc
 expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"contact\":{\"name\":\"Solo ${MTAG}\"}}" "${BASE}/machine/leads"
 SOLO_ID=$(jq -r '.company_id' "${BODY}")
 expect 200 "\"name\":\"Solo ${MTAG}\"" "${BASE}/companies/${SOLO_ID}"
-# Two businesses with pages on one shared site are two companies (specs/033-audit-fixes/spec.md): the SHARED_HOST
+# Two businesses with pages on one platform are two companies (specs/033-audit-fixes/spec.md): the PLATFORM_PAGE_HOST
 # screening rules name the sites (specs/125-run-rules/spec.md).
-expect 200 '"value":"facebook.com"' "${BASE}/screen-rules?purpose=SHARED_HOST&limit=200"
+expect 200 '"value":"facebook.com"' "${BASE}/screen-rules?purpose=PLATFORM_PAGE_HOST&limit=200"
 expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"website\":\"https://www.facebook.com/joes-${MTAG}\",\"contact\":{\"name\":\"Joe ${MTAG}\"}}" "${BASE}/machine/leads"
 expect 201 '"created":true' "${JSON[@]}" -d "{\"pipeline_test\":true,\"source\":\"CONTACT_US\",\"website\":\"https://www.facebook.com/anns-${MTAG}\",\"contact\":{\"name\":\"Ann ${MTAG}\"}}" "${BASE}/machine/leads"
 expect 200 '"domain":null' "${BASE}/companies/$(jq -r '.company_id' "${BODY}")"

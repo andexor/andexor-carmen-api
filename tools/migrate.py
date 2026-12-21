@@ -7,11 +7,13 @@ schema_migration decides what is pending. Each file runs in one batch with its o
 row (INSERT OR IGNORE, because 0001 and 0002 insert theirs). Run preview first, then production."""
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
-import tempfile
+import urllib.error
+import urllib.request
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -95,19 +97,42 @@ def cf(*args: str) -> list[dict[str, Any]]:
         raise SystemExit(f"cf {' '.join(args[:2])} gave an answer that could not be read; whether it ran is not known: {e}") from e
 
 
-# A command line argument holds at most 128 KiB on Linux, so a longer migration (the Public Suffix List of 0080) goes
-# to cf in a file, as a batch of one query object that holds every statement.
+# A command line argument holds at most 128 KiB on Linux, so a longer migration (the Public Suffix List of 0080) cannot
+# go to cf as --sql. cf took a file as --batch=@<file> until 1.0.0, and no longer reads a file for d1 query, so a longer
+# migration is sent to the same D1 query endpoint that cf calls, in one request that holds every statement, with the
+# token and account of the environment (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, which the pipeline gives the
+# step). D1 runs the statements of one request as one batch and rolls it back when one fails, as with --sql.
 LONGEST_ARGUMENT = 100_000
+D1_QUERY = "https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{database}/query"
+
+
+def post_query(db_id: str, sql: str) -> list[dict[str, Any]]:
+    """The answer of D1's query endpoint for one request, in the shape cf prints (a list with one entry for each
+    statement). Raises SystemExit with D1's errors when it refuses the request."""
+    token, account = os.environ.get("CLOUDFLARE_API_TOKEN"), os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+    if not token or not account:
+        raise SystemExit("a migration over 100 KB needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID: only the pipeline applies it")
+    request = urllib.request.Request(
+        D1_QUERY.format(account=account, database=db_id),
+        data=json.dumps({"sql": sql}).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300) as reply:
+            answer = json.loads(reply.read())
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"D1 refused the migration ({e.code}): {e.read().decode(errors='replace')[:2000]}") from e
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise SystemExit(f"D1 gave no answer that could be read; whether the migration ran is not known: {e}") from e
+    if not answer.get("success"):
+        raise SystemExit(f"D1 refused the migration: {answer.get('errors')}")
+    result: list[dict[str, Any]] = answer.get("result") or []
+    return result
 
 
 def run(db_id: str, sql: str) -> list[dict[str, Any]]:
-    if len(sql.encode()) <= LONGEST_ARGUMENT:
-        result = cf("d1", "query", db_id, f"--sql={sql}")
-    else:
-        with tempfile.TemporaryDirectory() as folder:
-            batch = pathlib.Path(folder) / "batch.json"
-            batch.write_text(json.dumps([{"sql": sql}]))
-            result = cf("d1", "query", db_id, f"--batch=@{batch}")
+    result = cf("d1", "query", db_id, f"--sql={sql}") if len(sql.encode()) <= LONGEST_ARGUMENT else post_query(db_id, sql)
     if not result or not all(item.get("success") for item in result):
         raise SystemExit("a statement failed; D1 rolled the batch back")
     return result[-1]["results"]

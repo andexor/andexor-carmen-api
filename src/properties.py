@@ -2,8 +2,8 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-"""The properties of a company (specs/126-properties/spec.md): its domains, subdomains, hosted sites, and pages on shared
-sites, each with its own stage, research, facts, and scores.
+"""The properties of a company (specs/126-properties/spec.md): its own domains and subdomains, its sites on platforms, and
+its pages on platforms, each with its own stage, research, facts, and scores.
 
 A company's primary property is written with the company's website: when a company is made with one (a person, a lead,
 an import) and when an edit gives it one or changes it. Everything the company held before its first property (its
@@ -56,7 +56,7 @@ from roles import DELETE, READ, WRITE, action
 from scoring import Row
 
 # The kinds of a property: the codes of the SRT domain PROPERTY_KIND.
-DOMAIN, SUBDOMAIN, HOSTED, SHARED_PAGE = "DOMAIN", "SUBDOMAIN", "HOSTED", "SHARED_PAGE"
+OWN_DOMAIN, OWN_SUBDOMAIN, PLATFORM_SITE, PLATFORM_PAGE = "OWN_DOMAIN", "OWN_SUBDOMAIN", "PLATFORM_SITE", "PLATFORM_PAGE"
 FIRST_STAGE = "LEAD"  # a new property's stage, unless a person names another
 
 # ---- Matching a website to a property (FR-006) ------------------------------------------------------
@@ -65,8 +65,8 @@ FIRST_STAGE = "LEAD"  # a new property's stage, unless a person names another
 @dataclass(frozen=True)
 class Site:
     """What a website is, before any property is read: its kind, its domain (its host; none for a page of a shared
-    site), and the registrable domain under which a property of the same company becomes a SUBDOMAIN (none for a
-    HOSTED site and a shared page, which are matched by themselves alone)."""
+    site), and the registrable domain under which a property of the same company becomes an OWN_SUBDOMAIN (none for a
+    PLATFORM_SITE and a PLATFORM_PAGE, which are matched by themselves alone)."""
 
     website: str | None
     kind: str
@@ -85,17 +85,17 @@ class Match:
 
 
 def site_of(website: str | None, rules: Iterable[screening.Rule], suffixes: Mapping[str, int]) -> Site:
-    """The kind and the domain of a website, by the steps of FR-006. rules holds the SHARED_HOST and PLATFORM_HOST
+    """The kind and the domain of a website, by the steps of FR-006. rules holds the PLATFORM_PAGE_HOST and PLATFORM_SITE_HOST
     screening rules, suffixes the rows of the Public Suffix List for the host (screens.suffixes). Pure."""
     rules = list(rules)
-    domain = derive_domain(website, [rule for rule in rules if rule["purpose"] == "SHARED_HOST"])
+    domain = derive_domain(website, [rule for rule in rules if rule["purpose"] == "PLATFORM_PAGE_HOST"])
     if domain is None:
-        return Site(website, SHARED_PAGE, None, None)
+        return Site(website, PLATFORM_PAGE, None, None)
     found, private = screening.registrable(domain, suffixes)
-    if (private and found == domain) or screening.blocked("PLATFORM_HOST", {"DOMAIN": domain}, rules):
-        return Site(website, HOSTED, domain, None)
+    if (private and found == domain) or screening.blocked("PLATFORM_SITE_HOST", {"DOMAIN": domain}, rules):
+        return Site(website, PLATFORM_SITE, domain, None)
     registrable = found or domain
-    return Site(website, DOMAIN if domain == registrable else SUBDOMAIN, domain, registrable)
+    return Site(website, OWN_DOMAIN if domain == registrable else OWN_SUBDOMAIN, domain, registrable)
 
 
 def under(domain: str | None, registrable: str) -> bool:
@@ -107,25 +107,25 @@ def holder(site: Site, rows: Iterable[Row]) -> Match:
     """Which of the properties in rows the site is, or which company holds its registrable domain. Pure; rows need
     only hold the candidates (HOLDERS), primary properties and older ones first."""
     rows = list(rows)
-    if site.kind == SHARED_PAGE:
-        same = [row for row in rows if row["kind"] == SHARED_PAGE and row["website"] == site.website]
+    if site.kind == PLATFORM_PAGE:
+        same = [row for row in rows if row["kind"] == PLATFORM_PAGE and row["website"] == site.website]
     else:
         same = [row for row in rows if row["domain"] == site.domain]
     if same:
         return Match(site, same[0]["id"], same[0]["company_id"])
     if site.registrable:
-        near = [row for row in rows if row["kind"] != HOSTED and under(row["domain"], site.registrable)]
+        near = [row for row in rows if row["kind"] != PLATFORM_SITE and under(row["domain"], site.registrable)]
         if near:
             return Match(site, None, near[0]["company_id"])
     return Match(site, None, None)
 
 
 # The properties that could hold one of the sites: the same domain, a domain under one of the registrable domains, or the
-# same page of a shared site. Binds: the domains, the registrable domains, the pages, each one JSON list.
+# same platform page. Binds: the domains, the registrable domains, the pages, each one JSON list.
 HOLDERS = (
     "SELECT id, company_id, website, domain, kind FROM property WHERE domain IN (SELECT value FROM json_each(?1))"
     " OR EXISTS (SELECT 1 FROM json_each(?2) r WHERE domain = r.value OR substr(domain, -length(r.value) - 1) = '.' || r.value)"
-    " OR (kind = 'SHARED_PAGE' AND website IN (SELECT value FROM json_each(?3)))"
+    " OR (kind = 'PLATFORM_PAGE' AND website IN (SELECT value FROM json_each(?3)))"
     " ORDER BY is_primary DESC, created_at, id"
 )
 
@@ -134,14 +134,14 @@ async def matcher(database: Any, websites: Iterable[str | None]) -> Callable[[st
     """match for many websites with three reads: the rules, the Public Suffix List rows of their hosts, and the
     properties that could hold them. For an import, and through match for one website. Raises when the database fails."""
     websites = [website for website in websites if website]
-    rules = await screens.rules(database, "SHARED_HOST", "PLATFORM_HOST")
-    shared = [rule for rule in rules if rule["purpose"] == "SHARED_HOST"]
+    rules = await screens.rules(database, "PLATFORM_PAGE_HOST", "PLATFORM_SITE_HOST")
+    shared = [rule for rule in rules if rule["purpose"] == "PLATFORM_PAGE_HOST"]
     hosts = [host for host in (derive_domain(website, shared) for website in websites) if host]
     suffixes = await screens.suffixes(database, hosts)
     sites = {website: site_of(website, rules, suffixes) for website in websites}
     domains = sorted({site.domain for site in sites.values() if site.domain})
     registrables = sorted({site.registrable for site in sites.values() if site.registrable})
-    pages = sorted({website for website, site in sites.items() if site.kind == SHARED_PAGE})
+    pages = sorted({website for website, site in sites.items() if site.kind == PLATFORM_PAGE})
     rows: list[Row] = []
     if sites:
         found = await database.prepare(HOLDERS).bind(json.dumps(domains), json.dumps(registrables), json.dumps(pages)).all()
@@ -149,7 +149,7 @@ async def matcher(database: Any, websites: Iterable[str | None]) -> Callable[[st
 
     def match_one(website: str | None) -> Match:
         site = sites.get(website) if website else None
-        return holder(site, rows) if site else Match(Site(website, SHARED_PAGE, None, None))
+        return holder(site, rows) if site else Match(Site(website, PLATFORM_PAGE, None, None))
 
     return match_one
 
@@ -170,15 +170,17 @@ def other_company(found: Match, company_id: str | None) -> str | None:
 
 # A company's first property is its primary property, and takes the company's scores and logo, so the company reads the
 # same. Nothing is made when the company already has its primary property. Binds: the property, the website, the
-# domain, the kind, the caller (none for automation), the company, the stage, its reason. A person's property starts
-# its history as theirs.
+# domain, the kind, the caller (none for automation), the company, the stage, its reason, and the reason it is
+# confirmed. A person's property starts its histories as theirs. A site that a person entered, an import brought, or a
+# lead gave is CONFIRMED, whatever its kind (decision 19).
 PRIMARY_INSERT = (
     "INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason, is_primary, fit_score, need_score,"
     " confidence, recommendation, lead_service_id, scored_at, score_token, logo_website, logo_at, logo_key,"
-    " stage_change_source, stage_changed_by, created_by)"
+    " stage_change_source, stage_changed_by, ownership, ownership_change_source, ownership_changed_by, ownership_change_reason, created_by)"
     " SELECT ?1, c.id, ?2, ?3, ?4, ?7, ?8, 1, c.fit_score, c.need_score, c.confidence, c.recommendation,"
     " c.lead_service_id, c.scored_at, c.score_token, c.logo_website, c.logo_at, c.logo_key,"
-    " CASE WHEN ?5 IS NOT NULL THEN 'PERSON' ELSE 'AUTOMATIC' END, ?5, ?5 FROM company c"
+    " CASE WHEN ?5 IS NOT NULL THEN 'PERSON' ELSE 'AUTOMATIC' END, ?5, 'CONFIRMED',"
+    " CASE WHEN ?5 IS NOT NULL THEN 'PERSON' ELSE 'AUTOMATIC' END, ?5, ?9, ?5 FROM company c"
     " WHERE c.id = ?6 AND NOT EXISTS (SELECT 1 FROM property p WHERE p.company_id = c.id AND p.is_primary = 1)"
 )
 # A new website of a company is its primary property's. Binds: the company, the website, the domain, the kind.
@@ -201,18 +203,37 @@ ADOPT_SCORES = [
 ]
 
 
-def primary_writes(database: Any, company_id: str, site: Site | None, by: str | None, stage: str | None = None, reason: str | None = None) -> list[Any]:
+CONFIRMED, UNCONFIRMED = "CONFIRMED", "UNCONFIRMED"  # the codes of the SRT domain PROPERTY_OWNERSHIP
+GIVEN_WITH_LEAD = "Given with the lead"
+
+
+def entered_by(identity: Mapping[str, Any]) -> str:
+    """The reason a site a person entered is confirmed (decision 19): "Entered by" and their name. A service token has
+    no name."""
+    name = identity.get("display_name") or identity.get("email")
+    return f"Entered by {name}" if name else "Entered through the API"
+
+
+def imported_from(file_name: str | None) -> str:
+    """The reason a site an import brought is confirmed (decision 19)."""
+    return f"Imported from {file_name}" if file_name else "Imported from a CSV file"
+
+
+def primary_writes(
+    database: Any, company_id: str, site: Site | None, by: str | None, confirmed: str, stage: str | None = None, reason: str | None = None
+) -> list[Any]:
     """The statements that make the company's primary property for its website, or give the primary property a new
     website, and that make what the company held before the property's. None for a company with no website: a property
     is a site, and the company is a LEAD that waits for one (decision 25). Each goes in the batch of the company's own
     write, after it. A site that another company's property holds fails the batch with a unique index, also when the
     read that matched it is old: companies are never merged (decision 8). stage and reason are the new property's (LEAD
-    unless a person named another); a property that exists keeps its own."""
+    unless a person named another); a property that exists keeps its own. confirmed is the reason a new property is
+    CONFIRMED (entered_by, imported_from, GIVEN_WITH_LEAD)."""
     if site is None or (site.website is None and site.domain is None):
         return []
     return [
         database.prepare(PRIMARY_UPDATE).bind(company_id, site.website, site.domain, site.kind),
-        database.prepare(PRIMARY_INSERT).bind(str(uuid.uuid4()), site.website, site.domain, site.kind, by, company_id, stage or FIRST_STAGE, reason),
+        database.prepare(PRIMARY_INSERT).bind(str(uuid.uuid4()), site.website, site.domain, site.kind, by, company_id, stage or FIRST_STAGE, reason, confirmed),
         *(database.prepare(sql).bind(company_id) for sql in [*ADOPT, *ADOPT_SCORES]),
     ]
 
@@ -308,6 +329,10 @@ async def create_property(request: Request, company_id: str, body: dict[str, Any
         "stage_change_source": stages.PERSON,
         "stage_changed_by": request.state.identity["id"],
         "stage_change_reason": reason,
+        "ownership": CONFIRMED,
+        "ownership_change_source": stages.PERSON,
+        "ownership_changed_by": request.state.identity["id"],
+        "ownership_change_reason": entered_by(request.state.identity),
         "created_by": request.state.identity["id"],
     }
     added = f"{stages.property_label(row)[:1].upper()}{stages.property_label(row)[1:]} was added to {company_label(company)}."
@@ -433,8 +458,8 @@ def stage_statements(request: Request, current: Row, new: str, reason: str | Non
 async def delete_property(request: Request, property_id: str) -> Response:
     """Delete a property and everything about it: its runs, facts, answers, scores, uptime checks, and stage history. The
     company's combined scores are then made again from its other properties.
-    Refused with 409 while a deal or an agreement names it. Its host is kept in property_removed, so automation never
-    adds it to the company again (decision 9). A company's primary property goes to its oldest other property."""
+    Refused with 409 while a deal or an agreement names it. Its host goes to property_not_related, so automation never
+    adds it to the company again (decision 26). A company's primary property goes to its oldest other property."""
     database = db(request)
     try:
         row = await database.prepare(f"SELECT *, {BLOCKERS} AS blocked FROM property WHERE id = ?1").bind(property_id).first()
@@ -452,7 +477,7 @@ async def delete_property(request: Request, property_id: str) -> Response:
         return failed(request, "load_stage_history", e)
     fields = {**PROPERTY_FIELDS, "domain": str, "kind": str}
     host = row["domain"] or row["website"]
-    removed = "INSERT OR IGNORE INTO property_removed (company_id, host, removed_by) SELECT company_id, ?2, ?3 FROM property WHERE id = ?1"
+    removed = "INSERT OR IGNORE INTO property_not_related (company_id, host, decided_by) SELECT company_id, ?2, ?3 FROM property WHERE id = ?1"
     successor = (
         f"UPDATE property SET is_primary = 1, updated_at = {NOW} WHERE id = (SELECT id FROM property WHERE company_id = ?1 ORDER BY created_at, id LIMIT 1)"
         " AND NOT EXISTS (SELECT 1 FROM property WHERE company_id = ?1 AND is_primary = 1)"

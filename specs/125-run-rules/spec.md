@@ -25,7 +25,7 @@ Author: Ed Jenkins
 9. One automatic-run policy: `auto_run.switch`, `auto_run.daily_cap`, `auto_run.per_run`, and the daily AI budget `ai.daily_budget_usd`. An import uses `auto_run.per_run` too.
 10. A `SERVICE` run costs money, so it counts: it is held by the daily AI budget, and counted in `auto_run.daily_cap` and `auto_run.per_run`.
 11. The email rules (`EMAIL_CHECK`) apply to every verification provider behind one provider interface. Their rows are seeded inactive until issue #342 is built, and each SQL statement written for it says "Implemented later: issue #342".
-12. `PLATFORM_HOST` and `SHARED_HOST` are rows of the table, joined in the queries: no host is a constant in code, and a new one is one migration.
+12. `PLATFORM_SITE_HOST` and `PLATFORM_PAGE_HOST` are rows of the table, joined in the queries: no host is a constant in code, and a new one is one migration.
 13. No old name is kept: `first_score.*`, `ai_run.by_first_score`, `ai_run.by_proposals`, `company.shared_hosts`, and `src/first_scores.py` are gone once Part 3 is merged.
 
 ## Requirements
@@ -34,7 +34,7 @@ Author: Ed Jenkins
 
 - **FR-001**: A screening rule is a row of `screen_rule`: `id`, `purpose`, `subject`, `match_type`, `value`, `effect`, `active`, `built_in`, `note`, `created_by`, `created_at`, `updated_at`. A unique index on `purpose`, `subject`, `match_type`, `value` (`screen_rule_purpose_subject_match_type_value_uq`). `note` says why the rule exists.
 - **FR-002**: The SRT domains are:
-  - `SCREEN_PURPOSE`: `RESEARCH` (every paid run), `SITE_CHECK` (uptime and logo checks), `EMAIL_CHECK` (every email verification provider), `SHARED_HOST`, `PLATFORM_HOST`.
+  - `SCREEN_PURPOSE`: `RESEARCH` (every paid run), `SITE_CHECK` (uptime and logo checks), `EMAIL_CHECK` (every email verification provider), `PLATFORM_PAGE_HOST`, `PLATFORM_SITE_HOST`.
   - `SCREEN_SUBJECT`: `DOMAIN` (the property's domain), `PROPERTY_STAGE`, `EMAIL` (a whole address), `EMAIL_DOMAIN`.
   - `SCREEN_MATCH`: `EXACT`, `UNDER` (the value and every name below it), `IP_ADDRESS` (any IPv4 or IPv6 address; `value` is empty).
   - `SCREEN_EFFECT`: `BLOCK`, `ALLOW`.
@@ -48,12 +48,12 @@ Author: Ed Jenkins
   | `EMAIL_CHECK` | `EMAIL_DOMAIN` | `UNDER` | `BLOCK` | the same reserved names | yes | no (issue #342) |
   | `EMAIL_CHECK` | `EMAIL_DOMAIN` | `IP_ADDRESS` | `BLOCK` | | yes | no (issue #342) |
   | `RESEARCH` | `PROPERTY_STAGE` | `EXACT` | `BLOCK` | `DISQUALIFIED` | yes | yes |
-  | `SHARED_HOST` | `DOMAIN` | `UNDER` | `BLOCK` | the hosts of the setting `company.shared_hosts` as it is today | no | yes |
-  | `PLATFORM_HOST` | `DOMAIN` | `UNDER` | `BLOCK` | wordpress.com, weebly.com, squarespace.com, godaddysites.com | no | yes |
+  | `PLATFORM_PAGE_HOST` | `DOMAIN` | `UNDER` | `BLOCK` | the hosts of the setting `company.shared_hosts` as it is today | no | yes |
+  | `PLATFORM_SITE_HOST` | `DOMAIN` | `UNDER` | `BLOCK` | wordpress.com, weebly.com, squarespace.com, godaddysites.com | no | yes |
 
 - **FR-004**: A value is screened for a purpose by one rule: it is blocked when an active `BLOCK` rule of the purpose matches it and no active `ALLOW` rule of the purpose matches it. Matching ignores case and a final dot. `UNDER` is `v = r OR substr(v, -length(r) - 1) = '.' || r`; `IP_ADDRESS` is a value made only of digits and dots (an IPv4 address in any of its forms) or one that holds a colon (an IPv6 address), which no domain name is; `EXACT` is equality. A value is always bound, never a `LIKE` pattern.
 - **FR-005**: Two forms, one rule. `screens.blocked(purpose, column)` in `src/screens.py` returns the SQL condition for a job that picks many rows in one statement (automatic runs, uptime checks, logo checks): it joins `screen_rule`, so a blocked row never takes a place in a `LIMIT`, and the rules are read in the statement that writes. `screening.blocked(purpose, values, rules)` in `src/screening.py` is pure and answers for one value (a person's run, a lead, an email check). A Hypothesis rule in `tests/test_properties.py` fails when the two disagree for any value and any set of rules.
-- **FR-006**: `SHARED_HOST` and `PLATFORM_HOST` are read by the matching of a website to a property (`specs/126-properties/spec.md`); `records.derive_domain` reads the rules, not a setting.
+- **FR-006**: `PLATFORM_PAGE_HOST` and `PLATFORM_SITE_HOST` are read by the matching of a website to a property (`specs/126-properties/spec.md`); `records.derive_domain` reads the rules, not a setting.
 - **FR-007**: `GET /api/v1/screen-rules` (`READ`, paged with `total`, filters `purpose` and `active`), `POST /api/v1/screen-rules` and `PATCH /api/v1/screen-rules/{id}` (`MANAGE`). A `PATCH` of a built-in rule may change `active` alone. No `DELETE`. Each change is logged through `audit`; a rule has no company, so it writes no timeline entry.
 - **FR-008**: `records.setting_problem` has no rule for blocked names any more; `records.screen_rule_problem` checks a rule: a known purpose, subject, match, and effect; `value` empty for `IP_ADDRESS` and given for the others; a domain value is a name (letters, digits, hyphens, dots) of at most 253 characters.
 

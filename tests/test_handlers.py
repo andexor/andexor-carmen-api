@@ -195,7 +195,7 @@ class Harness(unittest.TestCase):
             self.put("UPDATE property SET stage = ? WHERE id = ?", stage, found[0])
             return found[0]
         self.put(
-            "INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES (?, ?, ?, 'DOMAIN', ?, 1)",
+            "INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES (?, ?, ?, 'OWN_DOMAIN', ?, 1)",
             f"p-{company}", company, domain or f"{company}.com", stage,
         )
         return f"p-{company}"
@@ -220,7 +220,9 @@ class Harness(unittest.TestCase):
         self.sent.append(message)
 
     def call(self, handler: Callable[..., Any], user: str | None = "u1", **given: Any) -> tuple[int, Any]:
-        identity = {"id": user, "role": "ADMIN" if user == "u1" else "MEMBER", "machine": False}
+        identity: dict[str, Any] = {"id": user, "role": "ADMIN" if user == "u1" else "MEMBER", "machine": False}
+        if user and (row := self.database.link.execute("SELECT email, display_name FROM app_user WHERE id = ?", (user,)).fetchone()):
+            identity.update(email=row[0], display_name=row[1])  # as core.resolve_identity answers a person
         scope = {"type": "http", "env": self.worker, "state": {"identity": identity, "request_id": "test"}}
         answer = asyncio.run(handler(request=api.Request(scope), **given))
         return answer.status_code, json.loads(answer.body) if answer.body else None
@@ -490,7 +492,7 @@ class Handlers(Harness):
     def test_a_deal_moves_its_own_property_and_names_one_when_the_company_has_several(self):
         # specs/126-properties/spec.md, decisions 4 and 11.
         self.stage("c1", "LEAD")
-        self.put("INSERT INTO property (id, company_id, domain, kind, stage) VALUES ('shop', 'c1', 'shop.c1.com', 'SUBDOMAIN', 'LEAD')")
+        self.put("INSERT INTO property (id, company_id, domain, kind, stage) VALUES ('shop', 'c1', 'shop.c1.com', 'OWN_SUBDOMAIN', 'LEAD')")
         status, _ = self.call(api.create_deal, body={"company_id": "c1", "name": "Which"})
         self.assertEqual(status, 400)  # several properties and none named
         self.assertEqual(self.call(api.create_deal, body={"company_id": "c1", "name": "Shop", "property_id": "shop"})[0], 201)
@@ -1101,6 +1103,15 @@ class Handlers(Harness):
         self.assertEqual(store[csv_import.import_key("i1", "result")]["status"], "DONE")
         self.assertEqual(self.get("SELECT finished_at IS NOT NULL FROM import_batch"), [1])
 
+    def test_a_site_an_import_brought_is_confirmed_with_the_file_s_name(self):
+        # specs/126-properties/spec.md, decision 19.
+        store, env = self.imports()
+        store[csv_import.import_key("i1", "input")] = {"csv": "Company,Website\nZed,https://zed.com\n", "mapping": {"Company": "company.name", "Website": "company.website"}}
+        self.put("UPDATE import_batch SET file_name = 'leads.csv' WHERE id = 'i1'")
+        asyncio.run(csv_import.process_import(env, "i1"))
+        sql = "SELECT p.ownership || ' ' || h.source || ' ' || h.reason FROM property p JOIN property_ownership_history h ON h.property_id = p.id WHERE p.domain = 'zed.com'"
+        self.assertEqual(self.get(sql), ["CONFIRMED AUTOMATIC Imported from leads.csv"])
+
     def test_the_scheduler_ends_an_import_that_nothing_works_on(self):
         store, env = self.imports()
         self.assertEqual(asyncio.run(csv_import.stop_stuck_imports(env, {})), 1)
@@ -1612,7 +1623,7 @@ class Patterns(Harness):
         self.put("INSERT INTO deal (id, company_id, name, stage, owner_id) VALUES ('d1', 'c1', 'Renewal', 'QUALIFYING', 'u1')")
         self.put("INSERT INTO task (id, company_id, title, owner_id) VALUES ('t1', 'c1', 'Call', 'u1')")
         self.put("INSERT INTO agreement (id, company_id, type, owner_id) VALUES ('a1', 'c1', 'SOW', 'u1')")
-        self.put("INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason) VALUES ('x1', 'c1', 'https://shop.c1.com', 'shop.c1.com', 'SUBDOMAIN', 'DISQUALIFIED', 'Closed')")
+        self.put("INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason) VALUES ('x1', 'c1', 'https://shop.c1.com', 'shop.c1.com', 'OWN_SUBDOMAIN', 'DISQUALIFIED', 'Closed')")
         cases = (
             (api.delete_contact, "contact_id", "p1", "contact", records.CONTACT_FIELDS),
             (api.delete_activity, "activity_id", "n1", "activity", records.ACTIVITY_FIELDS),
@@ -2377,7 +2388,7 @@ class ServiceScores(Harness):
 
     def test_two_properties_answer_one_question_and_the_company_has_the_score_with_the_highest_need(self):
         # specs/126-properties/spec.md, decision 6, with migration 0082: each property answers for itself.
-        self.put("INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES ('shop', 'c1', 'shop.c1.com', 'SUBDOMAIN', 'LEAD', 0)")
+        self.put("INSERT INTO property (id, company_id, domain, kind, stage, is_primary) VALUES ('shop', 'c1', 'shop.c1.com', 'OWN_SUBDOMAIN', 'LEAD', 0)")
         self.answer(technology="YES", fast="YES")  # the primary property: no Need
         entries = [{"criterion_id": self.technology, "value": "YES"}, {"criterion_id": self.fast, "value": "NO"}]
         status, _ = self.call(api.set_answers, company_id="c1", body={"property_id": "shop", "answers": entries})
@@ -2834,7 +2845,7 @@ class AutoRuns(Harness):
         # p2 is the newer property.
         self.put(
             "INSERT INTO property (id, company_id, website, domain, kind, is_primary, created_at) VALUES"
-            " ('p1', 'c1', 'https://acme.com', 'acme.com', 'DOMAIN', 1, '2020-01-01T10:00:00Z'), ('p2', 'c2', 'https://beta.com', 'beta.com', 'DOMAIN', 1, '2020-01-02T10:00:00Z')"
+            " ('p1', 'c1', 'https://acme.com', 'acme.com', 'OWN_DOMAIN', 1, '2020-01-01T10:00:00Z'), ('p2', 'c2', 'https://beta.com', 'beta.com', 'OWN_DOMAIN', 1, '2020-01-02T10:00:00Z')"
         )
 
     def start(self, **given: Any) -> int:
@@ -3018,7 +3029,7 @@ class AutoRuns(Harness):
         self.assertEqual((status, row["domain"], self.runs(company["id"]), self.sent), (200, "gamma.test", [], []))
         status, row = self.call(api.update_company, company_id=company["id"], body={"website": "https://www.gamma.com"})
         self.assertEqual((status, row["domain"], len(self.runs(company["id"])), len(self.sent)), (200, "gamma.com", 2, 1))
-        self.assertEqual(self.get("SELECT domain || ' ' || kind || ' ' || is_primary FROM property WHERE company_id = ?", company["id"]), ["gamma.com DOMAIN 1"])
+        self.assertEqual(self.get("SELECT domain || ' ' || kind || ' ' || is_primary FROM property WHERE company_id = ?", company["id"]), ["gamma.com OWN_DOMAIN 1"])
         self.assertEqual(self.runs("c1"), [])  # only the company that was edited: the others wait for the scheduler
         # Once in its life: a new website, a cleared one, and a value set again start nothing more.
         for website in ("https://gamma.net", None, "https://gamma.org"):
@@ -3179,17 +3190,32 @@ class PrimaryProperty(Harness):
 
     def test_a_company_with_a_website_has_its_primary_property_and_one_without_has_none(self):
         status, company = self.call(api.create_company, body={"name": "Gamma", "website": "https://www.gamma.com/about"})
-        self.assertEqual((status, self.properties(company["id"])), (201, [("https://www.gamma.com/about", "gamma.com", "DOMAIN", "LEAD", 1, "u1")]))
+        self.assertEqual((status, self.properties(company["id"])), (201, [("https://www.gamma.com/about", "gamma.com", "OWN_DOMAIN", "LEAD", 1, "u1")]))
         status, company = self.call(api.create_company, body={"name": "Delta"})
         self.assertEqual((status, self.properties(company["id"])), (201, []))
         # An edit gives it one; a later website is the same property's, and a cleared one keeps it.
         self.assertEqual(self.call(api.update_company, company_id=company["id"], body={"website": "https://delta.com"})[0], 200)
         self.assertEqual(self.call(api.update_company, company_id=company["id"], body={"website": "https://delta.net"})[0], 200)
         self.assertEqual(self.call(api.update_company, company_id=company["id"], body={"website": None})[0], 200)
-        self.assertEqual(self.properties(company["id"]), [("https://delta.net", "delta.net", "DOMAIN", "LEAD", 1, "u1")])
-        # A page of a shared site is a property with no domain.
+        self.assertEqual(self.properties(company["id"]), [("https://delta.net", "delta.net", "OWN_DOMAIN", "LEAD", 1, "u1")])
+        # A platform page is a property with no domain.
         lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Joe", "website": "https://www.facebook.com/joes"}))
-        self.assertEqual(self.properties(lead["company_id"]), [("https://www.facebook.com/joes", None, "SHARED_PAGE", "LEAD", 1, None)])
+        self.assertEqual(self.properties(lead["company_id"]), [("https://www.facebook.com/joes", None, "PLATFORM_PAGE", "LEAD", 1, None)])
+
+    def test_a_site_a_person_entered_or_a_lead_gave_is_confirmed_with_its_reason(self):
+        # specs/126-properties/spec.md, decision 19: whatever its kind, with the reason in the ownership history.
+        status, company = self.call(api.create_company, body={"name": "Gamma", "website": "https://gamma.com"})
+        lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Joe", "website": "https://www.facebook.com/joes"}))
+        status, added = self.call(properties.create_property, company_id=company["id"], body={"website": "https://shop.gamma.com"})
+        sql = (
+            "SELECT p.ownership || ' ' || h.source || ' ' || coalesce(h.changed_by, '-') || ' ' || h.reason FROM property p"
+            " JOIN property_ownership_history h ON h.property_id = p.id WHERE p.company_id = ? ORDER BY p.created_at, p.id"
+        )
+        user = self.get("SELECT coalesce(display_name, email) FROM app_user WHERE id = 'u1'")[0]
+        self.assertEqual((status, added["ownership"]), (201, "CONFIRMED"))
+        self.assertEqual(self.get(sql, company["id"]), [f"CONFIRMED PERSON u1 Entered by {user}"] * 2)
+        self.assertEqual(self.get(sql, lead["company_id"]), ["CONFIRMED AUTOMATIC - Given with the lead"])
+        self.assertEqual(self.get("SELECT COUNT(*) FROM property WHERE ownership_change_reason IS NOT NULL"), [0])
 
     def test_what_a_company_held_before_its_first_property_becomes_the_property_s(self):
         self.put("UPDATE company SET fit_score = 70, need_score = 40 WHERE id = 'c1'")
@@ -3214,7 +3240,7 @@ class PrimaryProperty(Harness):
         self.assertEqual(self.call(api.create_company, body={"name": "Page", "website": "https://facebook.com/page"})[0], 201)
         status, body = self.call(api.create_company, body={"name": "Page again", "website": "https://facebook.com/page"})
         self.assertEqual(status, 409)
-        # A lead for the site joins the company that holds it, archived or not, and a page of a shared site joins its own.
+        # A lead for the site joins the company that holds it, archived or not, and a platform page joins its own.
         lead = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "website": "https://acme.com/contact", "contact": {"name": "Pat"}}))
         self.assertEqual((lead["company_id"], lead["created"]), ("c1", False))
         first = asyncio.run(api.create_lead(self.worker, {"source": "CONTACT_US", "name": "Joe", "website": "https://www.facebook.com/joes"}))
@@ -3238,7 +3264,7 @@ class PrimaryProperty(Harness):
         asyncio.run(csv_import.import_rows(self.database, dict(zip(names, row)), given, result))
         self.assertEqual([(item["row"], item.get("company_id"), item.get("of_row")) for item in result["duplicates"]], [(3, "c1", None), (5, None, 4)])
         sql = "SELECT c.name, p.kind FROM property p JOIN company c ON c.id = p.company_id WHERE c.import_batch_id = 'i1' ORDER BY c.name"
-        self.assertEqual(self.database.link.execute(sql).fetchall(), [("Page", "SHARED_PAGE"), ("Zed", "DOMAIN")])
+        self.assertEqual(self.database.link.execute(sql).fetchall(), [("Page", "PLATFORM_PAGE"), ("Zed", "OWN_DOMAIN")])
 
 
 class Properties(Harness):
@@ -3251,17 +3277,17 @@ class Properties(Harness):
         return self.call(properties.create_property, company_id=company, body={"website": website, **more})
 
     def test_hosted_sites_are_two_companies_and_a_subdomain_joins_its_domain(self):
-        # SC-003: the private section of the Public Suffix List and the PLATFORM_HOST rules keep the customers of one
+        # SC-003: the private section of the Public Suffix List and the PLATFORM_SITE_HOST rules keep the customers of one
         # platform apart, and a name under a company's registrable domain is that company's.
         for one, two in (("https://acme.myshopify.com", "https://xyz.myshopify.com"), ("https://alpha.wordpress.com", "https://beta.wordpress.com")):
             first, second = self.make("One", one), self.make("Two", two)
             self.assertEqual((first[0], second[0]), (201, 201), one)
             self.assertNotEqual(first[1]["id"], second[1]["id"])
-            self.assertEqual(self.get("SELECT kind FROM property WHERE company_id = ?", first[1]["id"]), ["HOSTED"])
+            self.assertEqual(self.get("SELECT kind FROM property WHERE company_id = ?", first[1]["id"]), ["PLATFORM_SITE"])
         status, acme = self.make("Acme", "https://acme.com")
         self.assertEqual(status, 201)
         status, shop = self.add(acme["id"], "https://shop.acme.com")
-        self.assertEqual((status, shop["kind"], shop["domain"], shop["is_primary"]), (201, "SUBDOMAIN", "shop.acme.com", 0))
+        self.assertEqual((status, shop["kind"], shop["domain"], shop["is_primary"]), (201, "OWN_SUBDOMAIN", "shop.acme.com", 0))
         # Another company may not take a name under it, and the same site is refused, naming its property.
         status, body = self.make("Other", "https://blog.acme.com")
         self.assertEqual((status, body["company_id"]), (409, acme["id"]))
@@ -3324,7 +3350,7 @@ class Properties(Harness):
         self.put("DELETE FROM deal WHERE id = 'd1'")
         self.assertEqual(self.call(properties.delete_property, property_id=primary)[0], 204)
         self.assertEqual(self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", acme["id"]), [shop["id"]])
-        self.assertEqual(self.get("SELECT host FROM property_removed WHERE company_id = ?", acme["id"]), ["acme.com"])
+        self.assertEqual(self.get("SELECT host FROM property_not_related WHERE company_id = ?", acme["id"]), ["acme.com"])
         self.assertEqual(self.call(properties.get_property, property_id=primary)[0], 404)
 
     def test_a_new_website_of_a_property_is_matched_again(self):
@@ -3334,11 +3360,11 @@ class Properties(Harness):
         status, body = self.call(properties.update_property, property_id=shop["id"], body={"website": "https://www.other.com"})
         self.assertEqual((status, body["company_id"]), (409, other["id"]))
         status, row = self.call(properties.update_property, property_id=shop["id"], body={"website": "https://store.acme.com"})
-        self.assertEqual((status, row["domain"], row["kind"]), (200, "store.acme.com", "SUBDOMAIN"))
+        self.assertEqual((status, row["domain"], row["kind"]), (200, "store.acme.com", "OWN_SUBDOMAIN"))
         said = (
             'The website of the property acme-shop.com has changed from "https://acme-shop.com" to "https://store.acme.com".'
             ' The domain of the property acme-shop.com has changed from "acme-shop.com" to "store.acme.com".'
-            " The kind of the property acme-shop.com has changed from DOMAIN to SUBDOMAIN."
+            " The kind of the property acme-shop.com has changed from OWN_DOMAIN to OWN_SUBDOMAIN."
         )
         self.assertEqual(self.entries(acme["id"])[-1], said)
 
@@ -3380,7 +3406,7 @@ class ScreenRules(Harness):
             {"value": "a" * 254},
         ):
             self.assertEqual(self.call(api.create_screen_rule, body={**self.RULE, **wrong})[0], 400, wrong)
-        for right in ({"match_type": "IP_ADDRESS", "value": "", "purpose": "PLATFORM_HOST"}, {"subject": "PROPERTY_STAGE", "match_type": "EXACT", "value": "LEAD"}, {"subject": "EMAIL", "match_type": "EXACT", "value": "a@spam.com", "purpose": "EMAIL_CHECK"}):
+        for right in ({"match_type": "IP_ADDRESS", "value": "", "purpose": "PLATFORM_SITE_HOST"}, {"subject": "PROPERTY_STAGE", "match_type": "EXACT", "value": "LEAD"}, {"subject": "EMAIL", "match_type": "EXACT", "value": "a@spam.com", "purpose": "EMAIL_CHECK"}):
             self.assertEqual(self.call(api.create_screen_rule, body={**self.RULE, **right})[0], 201, right)
 
     def test_a_service_token_starts_no_more_research_runs_at_once_than_auto_run_per_run(self):
