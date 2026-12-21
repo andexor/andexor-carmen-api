@@ -448,8 +448,25 @@ class ResearchedQuestions(unittest.TestCase):
         answer = scoring.fact_answer(question, {"online_checkout": "YES"}, {"online_checkout": kind})
         self.assertEqual(answer and answer["value"], "YES")
         self.assertIsNone(scoring.fact_answer(question, {}, {"online_checkout": kind}))  # nothing found: no answer
-        # Every other question is about one property until a person says otherwise.
-        self.assertEqual(database.execute("SELECT count(*) FROM rubric_criterion WHERE company_wide = 1").fetchone()[0], 1)
+        # Every question but this one and 224 (the phone) is about one property until a person says otherwise.
+        company_wide = [row[0][-3:] for row in database.execute("SELECT id FROM rubric_criterion WHERE company_wide = 1 ORDER BY id")]
+        self.assertEqual(company_wide, ["220", "224"])
+
+    def test_the_phone_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
+        """specs/132-phone-answered/spec.md, FR-001, FR-002, and FR-008."""
+        database = gen_models.database(gen_models.migrations(), triggers=True)
+        self.addCleanup(database.close)
+        database.row_factory = sqlite3.Row
+        question = dict(database.execute("SELECT * FROM rubric_criterion WHERE id = '00000000-0000-4000-8000-000000000224'").fetchone())
+        key = database.execute("SELECT * FROM enrichment_key WHERE key = 'phone_answered_any_hour' AND active = 1").fetchone()
+        self.assertEqual((question["enrichment_key"], question["company_wide"]), ("phone_answered_any_hour", 1))
+        self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
+        self.assertEqual(key["research_may_say_no"], 1)  # limited hours that were found are a NO
+        for value in ("YES", "NO"):
+            answer = scoring.fact_answer(question, {"phone_answered_any_hour": value}, {"phone_answered_any_hour": key["value_type"]})
+            self.assertEqual(answer and answer["value"], value)
+        self.assertIsNone(scoring.fact_answer(question, {}, {"phone_answered_any_hour": key["value_type"]}))  # nothing found: no answer
+        self.assertEqual(database.execute("SELECT value FROM setting WHERE key = 'ai.research.max_searches'").fetchone()[0], "16")
 
     def test_research_records_checkout_only_as_yes(self) -> None:
         """specs/131-research-yes-only/spec.md, FR-001."""
