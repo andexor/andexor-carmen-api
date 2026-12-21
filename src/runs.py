@@ -474,9 +474,13 @@ async def call_twice(run: Row, call: Callable[[], Awaitable[Row]]) -> Row:
 async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
     database = env.DB
     company = await database.prepare(RUN_SUBJECT).bind(run["id"]).first()
-    known = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
+    known = await database.prepare("SELECT key, value_type, research_may_say_no FROM enrichment_key").all()
     output = await call_twice(run, lambda: ai.ADAPTERS[model["provider"]].research(env, model, company))
-    facts = ai.clean_facts(output.get("facts"), {row["key"]: row["value_type"] for row in known["results"]})
+    facts = ai.clean_facts(
+        output.get("facts"),
+        {row["key"]: row["value_type"] for row in known["results"]},
+        {row["key"] for row in known["results"] if not row["research_may_say_no"]},
+    )
     # A fact that only the checker measures is not proposed, so it cannot be accepted and then answer
     # the measured question in place of the measurement.
     facts = [fact for fact in facts if fact["key"] not in CHECKER_FACTS]

@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-21
 
-**Status**: Built, not yet run on the preview.
+**Status**: Merged as #376. Run on the preview by Ed on 2026-12-21 with gpt-oss-120b on www.cloudflare.com ($0.011412): Carmen recorded `company_site = https://dash.cloudflare.com` from the home page. The model's `online_checkout = NO` from the same run led to `specs/131-research-yes-only/spec.md`.
 
 **Input**: Issue #375. In the real runs of #374 (issue #318), gpt-oss-120b read www.cloudflare.com and never learned of dash.cloudflare.com, where Cloudflare takes payment: a model that cannot search gets the visible text of the company's own pages, and `src/pages.py` used a page's links only to pick more pages of the same site. So no `company_site` fact followed, and `src/found_sites.py` never made those properties (`specs/126-properties/spec.md`, decisions 14 to 24).
 
