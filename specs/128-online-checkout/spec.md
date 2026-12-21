@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-21
 
-**Status**: Part 1 (migration `0088`) in review; Part 2 (code) to follow it.
+**Status**: Built: Part 1 (migration `0088`, #373) and Part 2 (code); the real runs on the preview are in the pull request of Part 2.
 
 **Input**: Issue #318. In the real runs of 2026-12-09 most models left the question "Can customers buy or pay on their website?" (`00000000-0000-4000-8000-000000000220`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. Since then a company has properties (`specs/126-properties/spec.md`), and Ed's note on the issue: a company may have a brochure website with no checkout and a separate store site with a checkout. Ed's decisions of 2026-12-21 are below.
 

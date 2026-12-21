@@ -84,6 +84,7 @@ from core import (
     RUBRIC_OFFERINGS,
     RUBRIC_SERVICES,
     RUBRIC_ORDER,
+    answer_property,
     StepFailed,
     TODAY_LEADS,
     TODAY_RENEWING,
@@ -396,17 +397,27 @@ SortOrder = Annotated[
     Query(description="asc or desc. Default: asc for name, place, postal_code, stage, and next_task; desc for created, fit, need, recommendation (Reach out first), and last_activity."),
 ]
 
+# The website of the property whose answer a row holds (a), when it is another property than the one read: the company's
+# answer to a company-wide question (specs/128-online-checkout/spec.md, FR-009).
+FROM_SITE = "(SELECT COALESCE(w.domain, w.website) FROM property w WHERE w.id = a.property_id)"
+
 # The answers that a quick reason is made from: those of the questions that are in the scores of the
 # company's lead service, of the property those scores are from (specs/106-company-list-filters/spec.md,
 # specs/110-service-scores/spec.md, specs/126-properties/spec.md).
 # Binds: the ids of the companies, as one JSON list.
+# The property the company's scores are from, else its primary property (specs/126-properties/spec.md).
+_REASON_PROPERTY = (
+    "COALESCE((SELECT property_id FROM company_service WHERE company_id = o.id AND service_id = o.lead_service_id),"
+    " (SELECT id FROM property WHERE company_id = o.id AND is_primary = 1))"
+)
 REASON_ANSWERS = (
-    "SELECT o.id AS company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json"
+    "SELECT o.id AS company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json,"
+    f" CASE WHEN a.property_id <> {_REASON_PROPERTY} THEN {FROM_SITE} END AS from_site"
     " FROM company o JOIN rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id"
     " WHERE o.id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND c.scored = 1"
-    # the answers of the property the company's scores are from, else of its primary property (specs/126-properties/spec.md)
-    " AND a.property_id = COALESCE((SELECT property_id FROM company_service WHERE company_id = o.id AND service_id = o.lead_service_id),"
-    " (SELECT id FROM property WHERE company_id = o.id AND is_primary = 1))"
+    # the answers of the property the company's scores are from, and the company's answer to a company-wide question
+    # (specs/128-online-checkout/spec.md, FR-009)
+    f" AND a.property_id = {answer_property(_REASON_PROPERTY, 'o.id')}"
     # as scoring.about for the lead service: a general FIT question, or a question that names it while it is active
     " AND ((c.section = 'FIT' AND NOT EXISTS (SELECT 1 FROM rubric_criterion_service WHERE criterion_id = c.id)) OR EXISTS (SELECT 1 FROM rubric_criterion_service l"
     " JOIN service s ON s.id = l.service_id WHERE l.criterion_id = c.id AND l.service_id = o.lead_service_id AND s.active = 1))"
@@ -1602,7 +1613,7 @@ async def update_service(request: Request, service_id: str, body: dict[str, Any]
 # ---- Rubric --------------------------------------------------------------------------------------
 
 # A change to one of these changes scores.
-SCORING_COLUMNS = {"section", "answer_type", "weight", "config_json", "active", "scored"}
+SCORING_COLUMNS = {"section", "answer_type", "weight", "config_json", "active", "scored", "company_wide"}
 MAX_SERVICES = 20  # of one question; the catalog holds fewer
 MAX_OFFERINGS = 40  # of one question: the names of the old and the new are read with one bound value each, and D1 takes 100
 CRITERION = f"SELECT c.*, {RUBRIC_SERVICES}, {RUBRIC_OFFERINGS} FROM rubric_criterion c WHERE c.id = ?"
@@ -1802,19 +1813,26 @@ async def update_criterion(request: Request, criterion_id: str, body: dict[str, 
 # value. {properties} joins the properties p whose answers are read: ANSWERS_OF reads one, the property ?1 (none, and
 # every question with no answer, when ?1 is null), and COMPANY_ANSWERS_OF every property of the company ?1, each
 # question once for each.
+#
+# {answer} is the property whose answer is taken: p's own, or in the company's combined view the company's answer to a
+# company-wide question (core.answer_property, specs/128-online-checkout/spec.md, FR-009). from_property_id names it,
+# and from_site gives its website when it is another property than p.
 _ANSWERS = (
-    f"SELECT c.*, {RUBRIC_SERVICES}, p.id AS property_id, a.value, a.points, a.source, a.ai_run_id, a.answered_by, a.answered_at, x.cleared_by, x.cleared_at"
-    f" {RUBRIC_FROM} {{properties}} LEFT JOIN rubric_answer a ON a.criterion_id = c.id AND a.property_id = p.id"
+    f"SELECT c.*, {RUBRIC_SERVICES}, p.id AS property_id, a.value, a.points, a.source, a.ai_run_id, a.answered_by, a.answered_at, x.cleared_by, x.cleared_at,"
+    f" a.property_id AS from_property_id, CASE WHEN a.property_id <> p.id THEN {{from_site}} END AS from_site"
+    f" {RUBRIC_FROM} {{properties}} LEFT JOIN rubric_answer a ON a.criterion_id = c.id AND a.property_id = {{answer}}"
     " LEFT JOIN rubric_cleared x ON x.criterion_id = c.id AND x.property_id = p.id"
     f" WHERE c.active = 1 {RUBRIC_ORDER}"
 )
-ANSWERS_OF = _ANSWERS.format(properties="LEFT JOIN property p ON p.id = ?1")
-COMPANY_ANSWERS_OF = _ANSWERS.format(properties="JOIN property p ON p.company_id = ?1")
+ANSWERS_OF = _ANSWERS.format(properties="LEFT JOIN property p ON p.id = ?1", answer="p.id", from_site=FROM_SITE)
+COMPANY_ANSWERS_OF = _ANSWERS.format(properties="JOIN property p ON p.company_id = ?1", answer=answer_property("p.id", "?1"), from_site=FROM_SITE)
 # The answers behind one service's scores: of the property named (?2), else of the property the company's combined
-# scores of the service ?3 are from, else of its primary property.
+# scores of the service ?3 are from, else of its primary property. Without ?2 it is the combined view.
 SERVICE_ANSWERS_OF = _ANSWERS.format(
     properties="LEFT JOIN property p ON p.company_id = ?1 AND p.id = COALESCE(?2, (SELECT property_id FROM company_service"
-    " WHERE company_id = ?1 AND service_id = ?3), (SELECT id FROM property WHERE company_id = ?1 AND is_primary = 1))"
+    " WHERE company_id = ?1 AND service_id = ?3), (SELECT id FROM property WHERE company_id = ?1 AND is_primary = 1))",
+    answer=f"CASE WHEN ?2 IS NULL THEN {answer_property('p.id', '?1')} ELSE p.id END",
+    from_site=FROM_SITE,
 )
 
 

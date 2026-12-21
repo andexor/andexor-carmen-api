@@ -345,6 +345,10 @@ class Answer(Criterion):
     answered_at: str | None
     cleared_by: str | None = Field(description="The person who cleared the question, which automation then does not fill")
     cleared_at: str | None
+    from_property_id: str | None = Field(
+        description="The property whose answer value is. In the company's combined view, the answer to a company-wide question is the company's: the best answer of its properties that count, so it can be another property's than property_id (specs/128-online-checkout/spec.md). Null with no answer"
+    )
+    from_site: str | None = Field(description="The domain, else the website, of from_property_id when it is another property than property_id. Null otherwise")
 
 
 class ServiceReason(Answer):

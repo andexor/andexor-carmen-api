@@ -796,6 +796,7 @@ class CriterionBody(BaseModel):
     sort_order: int | None = None
     active: bool | None = None
     scored: bool | None = None
+    company_wide: bool | None = None
 
 
 class DealBody(BaseModel):
