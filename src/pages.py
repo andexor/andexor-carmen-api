@@ -28,6 +28,9 @@ logger = logging.getLogger("carmen")
 
 # A link is followed when its address or its label has one of these words.
 WANTED = ("about", "service", "solution", "product", "contact", "team", "company", "who-we-are", "what-we-do", "location")
+# The words of a link about booking an appointment (specs/133-online-booking/spec.md). "facebook" and "all rights reserved" have none.
+BOOKING = re.compile(r"\b(?:book(?:ing|ings|sy)?|appointments?|schedul(?:e|er|ing)|calendar|calendly|reservations?|reserve)\b", re.IGNORECASE)
+MAX_SHOWN = 200  # characters of an address that is written into a page's text
 NOT_PAGES = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".zip", ".mp4", ".mp3", ".doc", ".docx", ".xls", ".xlsx")
 SKIPPED = ("script", "style", "noscript", "svg", "template")
 CHROME = ("header", "nav", "footer")  # what a site shows on every page; a link in it is site-wide (specs/129-related-links/spec.md)
@@ -51,6 +54,18 @@ IMAGE_STARTS = (
 )
 
 
+def _shown(href: str | None) -> str | None:
+    """The address of a link or an embedded page as the page's text shows it, without its query, or None when it does
+    not name its host (a path on the same site) or is not a web address."""
+    try:
+        parts = urlsplit((href or "").strip())
+    except ValueError:  # an unbalanced bracket
+        return None
+    if parts.scheme not in ("http", "https", "") or not parts.netloc:
+        return None
+    return f"{parts.scheme or 'https'}://{parts.netloc}{parts.path}"[:MAX_SHOWN]
+
+
 class _Page(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -69,6 +84,10 @@ class _Page(HTMLParser):
             self._skip += 1
         elif tag == "a":
             self._href, self._label = dict(attrs).get("href"), []
+        elif tag == "iframe" and not self._skip:  # a scheduling tool, a map, a video: its own text is not on this page
+            given = dict(attrs)
+            if shown := _shown(given.get("src")) or _shown(given.get("data-src")):
+                self.text.append(f"{BREAK}(embedded page: {shown}){BREAK}")
         elif tag in BLOCKS:
             self.text.append(BREAK)
 
@@ -79,7 +98,10 @@ class _Page(HTMLParser):
             self._skip = max(0, self._skip - 1)
         elif tag == "a":
             if self._href:
-                self.links.append((self._href, " ".join(self._label)))
+                label = " ".join(self._label)
+                self.links.append((self._href, label))
+                if not self._skip and (BOOKING.search(label) or BOOKING.search(self._href)) and (shown := _shown(self._href)):
+                    self.text.append(f" (link to {shown})")
                 if self._frame:
                     self.chrome.add(self._href)
             self._href = None
@@ -151,7 +173,7 @@ def same_page(url: str) -> str:
 
 
 def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]:
-    """Up to limit pages of the same site that look like about, services, or contact pages.
+    """Up to limit pages of the same site that look like about, services, contact, or booking pages.
     Pages nearer the top of the site come first."""
     found: dict[str, tuple[int, str]] = {}
     home = urldefrag(base).url.rstrip("/")
@@ -165,7 +187,8 @@ def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]
         if parts.scheme not in ("http", "https") or other or url.rstrip("/") == home:
             continue
         path = parts.path.lower()
-        if path.endswith(NOT_PAGES) or not any(word in path or word in label.lower() for word in WANTED):
+        wanted = any(word in path or word in label.lower() for word in WANTED) or BOOKING.search(path) or BOOKING.search(label)
+        if path.endswith(NOT_PAGES) or not wanted:
             continue
         found.setdefault(same_page(url), (path.strip("/").count("/"), url))
     return [url for _, url in sorted(found.values(), key=lambda page: page[0])][: max(0, limit)]

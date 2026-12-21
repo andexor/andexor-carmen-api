@@ -296,6 +296,15 @@ class ClaudeRequests(unittest.TestCase):
             for wanted in ("when the business answers its phone", "emergencies only", "voicemail after hours", "opening hours", "who may call it"):
                 self.assertIn(wanted, prompt)
 
+    def test_both_research_prompts_ask_how_an_appointment_is_made(self):
+        # specs/133-online-booking/spec.md, FR-004.
+        for prompt in (
+            ai.render("research", services="s", company="c", max_searches="5", site_owner=""),
+            ai.render("research-pages", services="s", company="c", pages="p", site_owner=""),
+        ):
+            for wanted in ("how a customer makes an appointment", "picks a date and time", "only asks for an appointment", "call or email for one", "only existing customers"):
+                self.assertIn(wanted, prompt)
+
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):
         # A page that shows its own unfilled template, and a value that names another placeholder.
         prompt = ai.render("research-pages", services="s", company="{{pages}}", pages="Hello {{ user.name }}", site_owner="")
@@ -522,6 +531,30 @@ class Pages(unittest.TestCase):
         )
         self.assertEqual(pages.pick_links("https://acme.com/", pages.read(HOME)[1], 2), picked[:2])
         self.assertEqual(pages.pick_links("https://acme.com/", pages.read(HOME)[1], 0), [])
+
+    def test_the_text_shows_where_a_booking_link_and_an_embedded_page_go(self):
+        # specs/133-online-booking/spec.md, FR-005.
+        text, links = pages.read(
+            "<p><a href='https://calendly.com/acme/visit?token=1'>Book Now</a> or <a href='https://www.opentable.com/r/acme'>Reserve</a></p>"
+            "<p><a href='https://www.facebook.com/acme'>Facebook</a> <a href='/book'>Book a visit</a> <a href='http://[bad/book'>Book</a></p>"
+            "<iframe src='//book.squareup.com/acme'></iframe><iframe src='about:blank' data-src='https://acuity.example/x'></iframe>"
+            "<noscript><iframe src='https://tags.example/ns.html'></iframe></noscript>"
+        )
+        self.assertEqual(
+            text.split("\n"),
+            [
+                "Book Now (link to https://calendly.com/acme/visit) or Reserve (link to https://www.opentable.com/r/acme)",
+                "Facebook Book a visit Book",
+                "(embedded page: https://book.squareup.com/acme)",
+                "(embedded page: https://acuity.example/x)",
+            ],
+        )
+        self.assertIn(("https://calendly.com/acme/visit?token=1", "Book Now"), links)  # the link itself is unchanged
+
+    def test_a_booking_page_of_the_same_site_is_read(self):
+        # specs/133-online-booking/spec.md, FR-006.
+        links = [("/book", "Start"), ("/x", "Schedule a visit"), ("/facebook", "Facebook"), ("/legal", "All rights reserved"), ("https://calendly.com/a", "Book")]
+        self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/book", "https://acme.com/x"])
 
     def test_a_page_that_says_it_is_over_the_limit_is_too_large(self):
         self.assertTrue(pages.too_large(str(pages.MAX_BYTES + 1)))
