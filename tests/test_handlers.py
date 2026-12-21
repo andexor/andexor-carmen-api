@@ -896,8 +896,11 @@ class Handlers(Harness):
     DOWN = {"up": 0, "status": None, "duration_ms": 5, "detail": "no answer in 10 seconds"}
 
     def store_check(self, check: dict[str, Any], due: tuple[int, str] | None = None) -> None:
-        company = {"id": "c1", "website": "acme.com"}
-        asyncio.run(self.database.batch(uptime.uptime_writes(self.database, company, check, due)))
+        if not self.get("SELECT id FROM property WHERE id = 'p-c1'"):
+            self.stage("c1", "LEAD", "acme.com")
+            self.put("UPDATE property SET website = 'acme.com' WHERE id = 'p-c1'")
+        site = {"id": "p-c1", "company_id": "c1", "website": "acme.com"}  # the checks are a property's (specs/126-properties/spec.md, Part 2d)
+        asyncio.run(self.database.batch(uptime.uptime_writes(self.database, site, check, due)))
 
     def facts(self) -> list[Any]:
         return self.get("SELECT value FROM enrichment_fact WHERE company_id = 'c1' ORDER BY rowid")
@@ -911,35 +914,36 @@ class Handlers(Harness):
             self.assertEqual(stored, f"{pages.percent_up(ups, checks):g}", (ups, checks))
 
     def test_a_scheduled_check_is_stored_only_while_it_is_still_due(self):
-        self.put("UPDATE company SET website = 'acme.com' WHERE id = 'c1'")
-        self.stage("c1", "LEAD", "acme.com")  # the stage that is checked is the primary property's (specs/126-properties/spec.md)
         due = (14, "-23 hours")
         self.store_check(self.UP, due)
         self.store_check(self.DOWN, due)  # another run checked it a moment ago
         self.assertEqual((len(self.get("SELECT id FROM uptime_check")), self.facts()), (1, ["100"]))
         self.put("DELETE FROM uptime_check")
-        for change in ("UPDATE company SET website = 'other.com'", "UPDATE company SET archived_at = '2026-11-30T00:00:00Z'", "UPDATE property SET stage = 'CUSTOMER'"):
+        for change in ("UPDATE property SET website = 'other.com'", "UPDATE company SET archived_at = '2026-11-30T00:00:00Z'", "UPDATE property SET stage = 'CUSTOMER'"):
             self.put(f"{change} WHERE {'company_id' if 'property' in change else 'id'} = 'c1'")
             self.store_check(self.UP, due)
             self.assertEqual(self.get("SELECT id FROM uptime_check"), [], change)
-            self.put("UPDATE company SET website = 'acme.com', archived_at = NULL WHERE id = 'c1'")
+            self.put("UPDATE property SET website = 'acme.com' WHERE id = 'p-c1'")
+            self.put("UPDATE company SET archived_at = NULL WHERE id = 'c1'")
             self.stage("c1", "LEAD")
         self.put("DELETE FROM company WHERE id = 'c1'")
-        self.store_check(self.UP, due)  # a company that is gone no longer fails the batch of all sites
+        site = {"id": "p-c1", "company_id": "c1", "website": "acme.com"}
+        asyncio.run(self.database.batch(uptime.uptime_writes(self.database, site, self.UP, due)))  # a property that is gone no longer fails the batch of all sites
 
     def test_a_new_measurement_is_read_again_when_another_replaced_the_checks(self):
-        self.put("UPDATE company SET website = 'acme.com', domain = 'acme.com' WHERE id = 'c1'")
         self.stage("c1", "LEAD", "acme.com")
-        self.put("INSERT INTO uptime_check (id, company_id, up, checked_at) VALUES ('old', 'c1', 1, '2026-11-01T00:00:00Z')")
+        self.put("UPDATE property SET website = 'acme.com' WHERE id = 'p-c1'")
+        self.put("INSERT INTO uptime_check (id, company_id, property_id, up, checked_at) VALUES ('old', 'c1', 'p-c1', 1, '2026-11-01T00:00:00Z')")
 
         async def checked(url: str) -> dict[str, Any]:
             return dict(self.UP)
 
         # Another person's new measurement lands first: as many checks as before, but not the same one.
         self.later("UPDATE uptime_check SET id = 'theirs', up = 0")
-        with unittest.mock.patch.object(pages, "check_site", checked), unittest.mock.patch.object(uptime, "edit_guard", wraps=core.edit_guard) as guards:
+        reads = unittest.mock.AsyncMock(wraps=uptime.uptime_site)
+        with unittest.mock.patch.object(pages, "check_site", checked), unittest.mock.patch.object(uptime, "uptime_site", reads):
             self.assertEqual(self.call(uptime.start_uptime, company_id="c1")[0], 200)
-        self.assertEqual(guards.call_count, 2)  # the first write was refused, and the handler read again
+        self.assertEqual(reads.call_count, 3)  # the first write was refused, the handler read again, and the answer read once more
         self.assertEqual(len(self.get("SELECT id FROM uptime_check")), 1)
         self.assertEqual(len([line for line in self.entries() if "uptime record" in line]), 1)
 
@@ -947,6 +951,7 @@ class Handlers(Harness):
         self.put("INSERT INTO import_batch (id, source) VALUES ('i1', 'CSV')")
         self.put("UPDATE company SET import_batch_id = 'i1', website = 'acme.com' WHERE id = 'c1'")
         self.store_check(self.UP, (14, "-23 hours"))
+        self.assertEqual(len(self.get("SELECT id FROM uptime_check")), 1)
         self.assertEqual(self.get(f"SELECT id FROM company WHERE {csv_import.UNTOUCHED}", "i1"), ["c1"])
 
     def test_no_door_writes_a_fact_that_the_uptime_checker_owns(self):
@@ -1433,7 +1438,7 @@ class Handlers(Harness):
 
 
 def logos_due_condition() -> str:
-    """The condition of logos.LOGO_DUE alone, on a company c."""
+    """The condition of logos.LOGO_DUE alone, on a property p of a company c."""
     return logos.LOGO_DUE.split(" WHERE ", 1)[1].split(" ORDER BY ")[0]
 
 
@@ -1716,10 +1721,10 @@ class Patterns(Harness):
     def test_a_site_the_site_check_rules_block_is_not_called_unless_a_test_made_it(self):
         """specs/125-run-rules/spec.md, FR-003: reserved names and IP addresses are not called by the uptime and logo checks.
         The pipeline's companies are, so that the smoke test checks a name under .example, which never resolves."""
-        self.put("UPDATE company SET website = 'https://acme.example', domain = 'acme.example' WHERE id = 'c1'")
-        self.put("UPDATE company SET website = 'http://10.0.0.7', domain = '10.0.0.7' WHERE id = 'c2'")
         self.stage("c1", "LEAD", "acme.example")
         self.stage("c2", "LEAD", "10.0.0.7")
+        self.put("UPDATE property SET website = 'https://acme.example' WHERE id = 'p-c1'")
+        self.put("UPDATE property SET website = 'http://10.0.0.7' WHERE id = 'p-c2'")
         called: list[str] = []
 
         async def checked(url: str) -> dict[str, Any]:
@@ -1730,12 +1735,13 @@ class Patterns(Harness):
             self.assertEqual((asyncio.run(uptime.uptime_checks(self.env(), {})), called), (0, []))
             self.put("UPDATE company SET pipeline_test = 1 WHERE id = 'c1'")
             self.assertEqual((asyncio.run(uptime.uptime_checks(self.env(), {})), called), (1, ["https://acme.example"]))
-        self.assertEqual(self.get(f"SELECT c.id FROM company c WHERE {logos_due_condition()}"), ["c1"])
+        self.assertEqual(self.get(f"SELECT p.id FROM property p JOIN company c ON c.id = p.company_id WHERE {logos_due_condition()}"), ["p-c1"])
 
     def test_no_more_sites_are_checked_at_once_than_the_runtime_sends(self):
         for number in range(20):
             self.put("INSERT INTO company (id, name, website, domain) VALUES (?, ?, ?, ?)", f"s{number}", f"S{number}", f"https://s{number}.com", f"s{number}.com")
             self.stage(f"s{number}", "LEAD", f"s{number}.com")
+            self.put("UPDATE property SET website = ? WHERE id = ?", f"https://s{number}.com", f"p-s{number}")
         now, most = [0], [0]
 
         async def checked(url: str) -> dict[str, Any]:
@@ -1762,7 +1768,9 @@ class Logos(Harness):
 
     def setUp(self) -> None:
         super().setUp()
-        self.put("UPDATE company SET website = 'https://acme.com', domain = 'acme.com' WHERE id = 'c1'")
+        # The logo is the property's (specs/126-properties/spec.md, Part 2d).
+        self.stage("c1", "LEAD", "acme.com")
+        self.put("UPDATE property SET website = 'https://acme.com' WHERE id = 'p-c1'")
         self.bucket = unittest.mock.AsyncMock()
         self.asked: list[object] = []
         self.keys: list[str] = []
@@ -1772,8 +1780,8 @@ class Logos(Harness):
             self.asked.append(website)
             return icon
 
-        async def put(env: Any, company_id: str, found: Any) -> str:
-            self.keys.append(f"{company_id}/k{len(self.keys) + 1}")
+        async def put(env: Any, property_id: str, found: Any) -> str:
+            self.keys.append(f"{property_id}/k{len(self.keys) + 1}")
             await env.LOGOS.put(self.keys[-1], found)
             return self.keys[-1]
 
@@ -1782,33 +1790,33 @@ class Logos(Harness):
             return asyncio.run(logos.logo_checks(env, {}))
 
     def marks(self) -> list[Any]:
-        return self.database.link.execute("SELECT logo_website, logo_at IS NOT NULL, updated_at = created_at, logo_key FROM company WHERE id = 'c1'").fetchone()
+        return self.database.link.execute("SELECT logo_website, logo_at IS NOT NULL, updated_at = created_at, logo_key FROM property WHERE id = 'p-c1'").fetchone()
 
     def test_an_icon_is_looked_for_once_for_each_website(self):
-        self.assertEqual((self.step(self.PNG), tuple(self.marks())), (1, ("https://acme.com", 1, 1, "c1/k1")))
-        self.bucket.put.assert_awaited_once_with("c1/k1", self.PNG)
+        self.assertEqual((self.step(self.PNG), tuple(self.marks())), (1, ("https://acme.com", 1, 1, "p-c1/k1")))
+        self.bucket.put.assert_awaited_once_with("p-c1/k1", self.PNG)
         self.bucket.delete.assert_not_awaited()
         self.assertEqual((self.step(self.PNG), self.asked), (0, ["https://acme.com"]))  # not asked a second time
         # A new website is looked at again. It has no icon, so the icon of the earlier website goes, the row first.
-        self.put("UPDATE company SET website = 'https://new.com', domain = 'new.com' WHERE id = 'c1'")
+        self.put("UPDATE property SET website = 'https://new.com', domain = 'new.com' WHERE id = 'p-c1'")
         self.assertEqual((self.step(None), tuple(self.marks())), (1, ("https://new.com", 0, 1, None)))
-        self.bucket.delete.assert_awaited_once_with("c1/k1")
+        self.bucket.delete.assert_awaited_once_with("p-c1/k1")
 
     def test_a_result_is_not_recorded_for_a_website_that_changed_meanwhile(self):
-        self.later("UPDATE company SET website = 'https://other.com' WHERE id = 'c1'")
+        self.later("UPDATE property SET website = 'https://other.com' WHERE id = 'p-c1'")
         self.assertEqual((self.step(self.PNG), tuple(self.marks())[:2]), (0, (None, 0)))
-        self.bucket.delete.assert_awaited_once_with("c1/k1")  # the run that lost deletes what it stored, and nothing else
+        self.bucket.delete.assert_awaited_once_with("p-c1/k1")  # the run that lost deletes what it stored, and nothing else
         self.assertEqual(self.call(logos.fetch_logo, company_id="c2")[0], 409)  # no website
         with unittest.mock.patch.object(pages, "find_icon", unittest.mock.AsyncMock(return_value=None)):
-            self.later("UPDATE company SET website = 'https://third.com' WHERE id = 'c1'")
+            self.later("UPDATE property SET website = 'https://third.com' WHERE id = 'p-c1'")
             self.assertEqual(self.call(logos.fetch_logo, company_id="c1")[0], 409)
         self.assertEqual(tuple(self.marks())[:2], (None, 0))
 
     def test_the_second_of_two_runs_changes_nothing(self):
         self.step(self.PNG)
         # Another run read the company while it was due, found nothing, and writes after the first.
-        asyncio.run(self.database.batch([self.database.prepare(logos.MARK_DUE).bind("https://acme.com", None, "c1")]))
-        self.assertEqual(tuple(self.marks()), ("https://acme.com", 1, 1, "c1/k1"))
+        asyncio.run(self.database.batch([self.database.prepare(logos.MARK_DUE).bind("https://acme.com", None, "p-c1")]))
+        self.assertEqual(tuple(self.marks()), ("https://acme.com", 1, 1, "p-c1/k1"))
 
     def test_the_row_names_an_icon_that_is_there_whoever_writes_last(self):
         # A person asks again while the scheduler's result is in: each stores under a key of its own, the
@@ -1819,10 +1827,10 @@ class Logos(Harness):
         with unittest.mock.patch.object(pages, "find_icon", unittest.mock.AsyncMock(return_value=self.PNG)), unittest.mock.patch.object(logos, "keep", unittest.mock.AsyncMock(return_value="c1/again")):
             answer = asyncio.run(logos.fetch_logo(request=api.Request(scope), company_id="c1"))
         self.assertEqual((answer.status_code, self.marks()[3]), (200, "c1/again"))
-        self.bucket.delete.assert_awaited_once_with("c1/k1")
+        self.bucket.delete.assert_awaited_once_with("p-c1/k1")
 
     def test_a_page_on_a_shared_site_gets_no_logo_and_is_not_asked(self):
-        self.put("UPDATE company SET website = 'https://www.facebook.com/acme', domain = NULL WHERE id = 'c1'")
+        self.put("UPDATE property SET website = 'https://www.facebook.com/acme', domain = NULL, kind = 'PLATFORM_PAGE' WHERE id = 'p-c1'")
         self.assertEqual((self.step(self.PNG), self.asked, tuple(self.marks())[:2]), (1, [], ("https://www.facebook.com/acme", 0)))
         self.bucket.delete.assert_not_awaited()
 
@@ -3612,6 +3620,73 @@ class FoundSites(Harness):
         self.assertFalse(found_sites.shows_name("Acme Plumbingworks", "Acme Plumbing"))
         self.assertIsNone(found_sites.evidence("x.com", "Acme Plumbing", "https://x.com/", [("mailto:a@acme.com", "Mail")], "Acme Plumbing", ["acme.com"], []))
         self.assertEqual(found_sites.links_to("https://x.com/", [("/about", "About"), ("https://blog.acme.com/", "Blog")], ["acme.com"]), "acme.com")
+
+
+class PropertySites(Harness):
+    """specs/126-properties/spec.md, Part 2d: each property has its own logo and its own uptime checks, and a company
+    shows the logo of its primary property."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.stage("c1", "LEAD", "acme.com")
+        self.put("UPDATE property SET website = 'https://acme.com' WHERE id = 'p-c1'")
+        self.put(
+            "INSERT INTO property (id, company_id, website, domain, kind, stage, is_primary, ownership) VALUES"
+            " ('shop', 'c1', 'https://shop.acme.com', 'shop.acme.com', 'OWN_SUBDOMAIN', 'LEAD', 0, 'UNCONFIRMED'),"
+            " ('page', 'c1', 'https://facebook.com/acme', NULL, 'PLATFORM_PAGE', 'LEAD', 0, 'UNCONFIRMED')"
+        )
+
+    def test_each_property_with_its_own_domain_is_checked_and_stores_its_own_fact(self):
+        checked: list[str] = []
+
+        async def check(url: str) -> dict[str, Any]:
+            checked.append(url)
+            return {"up": 1, "status": 200, "duration_ms": 5, "detail": None}
+
+        env = type("Env", (), {"DB": self.database})()
+        with unittest.mock.patch.object(pages, "check_site", check):
+            self.assertEqual(asyncio.run(uptime.uptime_checks(env, {})), 2)  # an unconfirmed property too; never a platform page
+        self.assertEqual(sorted(checked), ["https://acme.com", "https://shop.acme.com"])
+        self.assertEqual(self.get("SELECT property_id FROM uptime_check ORDER BY property_id"), ["p-c1", "shop"])
+        self.assertEqual(self.get("SELECT property_id FROM enrichment_fact WHERE key = 'uptime_percent' ORDER BY property_id"), ["p-c1", "shop"])
+        self.assertEqual(self.call(uptime.read_uptime, company_id="c1", property_id="shop")[1]["checks"], 1)
+        self.assertEqual(self.call(uptime.read_uptime, company_id="c1", property_id="page")[1]["measuring"], False)
+        self.assertEqual(self.call(uptime.start_uptime, company_id="c1", property_id="page")[0], 409)
+        self.assertEqual(self.call(uptime.read_uptime, company_id="c1", property_id="nope")[0], 400)
+        self.assertEqual(self.call(uptime.read_uptime, company_id="c2")[1]["checks"], 0)  # no property: nothing measured
+        # A property in another stage is not checked again, while the others are.
+        self.put("UPDATE property SET stage = 'CUSTOMER' WHERE id = 'shop'")
+        self.put("UPDATE uptime_check SET checked_at = '2026-01-01T00:00:00Z'")
+        checked.clear()
+        with unittest.mock.patch.object(pages, "check_site", check):
+            asyncio.run(uptime.uptime_checks(env, {}))
+        self.assertEqual(checked, ["https://acme.com"])
+
+    def test_each_property_has_its_own_logo_and_the_company_shows_its_primary_ones(self):
+        async def find(website: str, most: int) -> Any:
+            return (b"\x89PNG\r\n\x1a\n" + b"0" * 20, "image/png")
+
+        async def keep(env: Any, property_id: str, icon: Any) -> str:
+            return f"{property_id}/k"
+
+        env = type("Env", (), {"DB": self.database, "LOGOS": unittest.mock.AsyncMock()})()
+        with unittest.mock.patch.object(pages, "find_icon", find), unittest.mock.patch.object(logos, "keep", keep):
+            self.assertEqual(asyncio.run(logos.logo_checks(env, {})), 3)  # the platform page is recorded with no logo
+        self.assertEqual(self.get("SELECT logo_key FROM property ORDER BY id"), ["p-c1/k", None, "shop/k"])  # p-c1, page, shop
+        status, company = self.call(api.get_company, company_id="c1")
+        self.assertEqual((status, company["logo_key"], company["logo_website"]), (200, "p-c1/k", "https://acme.com"))
+
+    def test_a_deleted_company_takes_the_logos_of_its_properties_with_it(self):
+        self.put("UPDATE property SET logo_key = 'p-c1/k' WHERE id = 'p-c1'")
+        self.put("UPDATE property SET logo_key = 'shop/k' WHERE id = 'shop'")
+        removed: list[Any] = []
+
+        async def remove(env: Any, keys: list[Any]) -> None:
+            removed.extend(keys)
+
+        with unittest.mock.patch.object(api.logos, "remove", remove):
+            self.assertEqual(self.call(api.delete_company, company_id="c1")[0], 204)
+        self.assertEqual(sorted(key for key in removed if key), ["p-c1/k", "shop/k"])
 
 
 class ScreenRules(Harness):

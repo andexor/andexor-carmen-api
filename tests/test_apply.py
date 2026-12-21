@@ -10,7 +10,7 @@ import unittest
 import unittest.mock
 from typing import Any
 
-from test_handlers import Database, api, core, csv_import, found_sites, proposals, runs, scheduler
+from test_handlers import Database, api, core, csv_import, found_sites, pages, proposals, runs, scheduler
 
 RESEARCHER = "00000000-0000-4000-8000-000000000001"  # a real model's row; its adapter is a fake here
 
@@ -487,7 +487,10 @@ class Applying(unittest.TestCase):
 
     def test_the_pipelines_scheduler_run_applies_what_is_left_and_pays_nothing(self):
         self.finished("newer", "2026-11-01T10:00:00.200Z")
-        summary = asyncio.run(scheduler.run_scheduler(self.env, pipeline=True))
+        # The property's site is checked for uptime and its logo (specs/126-properties/spec.md, Part 2d); no test calls a site.
+        down = unittest.mock.AsyncMock(return_value={"up": 0, "status": None, "duration_ms": 1, "detail": "not called in a test"})
+        with unittest.mock.patch.object(pages, "check_site", down), unittest.mock.patch.object(pages, "find_icon", unittest.mock.AsyncMock(return_value=None)):
+            summary = asyncio.run(scheduler.run_scheduler(self.env, pipeline=True))
         # The step of the imports needs the file store, which this fake environment does not have.
         self.assertEqual((summary["applied"], summary["digest"], [step for step in summary["failed"] if step != "stop_stuck_imports"]), (1, "SKIPPED", []))
 

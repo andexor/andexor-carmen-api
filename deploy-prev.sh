@@ -935,6 +935,11 @@ expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"
 UPCO=$(jq -r '.id' "${BODY}")
 # No check count is expected here: the hourly run may have checked the site already.
 expect 200 '"measuring":true' "${BASE}/companies/${UPCO}/uptime"
+# Each property has its own checks and logo (specs/126-properties/spec.md, Part 2d): a second property of the company
+# is measured apart from its primary property.
+expect 201 '"kind":"OWN_SUBDOMAIN"' -X POST "${JSON[@]}" -d "{\"website\":\"https://shop.up-${STAG}.example\"}" "${BASE}/companies/${UPCO}/properties"
+UPSHOP=$(jq -r '.id' "${BODY}")
+expect 200 '"measuring":true' "${BASE}/companies/${UPCO}/uptime?property_id=${UPSHOP}"
 expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
 # Whichever run did the work, its records are stored when this run returns. Only the alert's email may
 # still be on its way, when the other run is the one sending it.
@@ -953,6 +958,8 @@ if [[ "$(jq -c '[.percent == 0, .up, .measuring, .items[0].up, (.items[0].detail
     exit 1
 fi
 expect 200 '"source":"UPTIME_CHECK"' "${BASE}/companies/${UPCO}/facts?key=uptime_percent"
+expect 200 '"checks":1' "${BASE}/companies/${UPCO}/uptime?property_id=${UPSHOP}"
+expect 200 "\"property_id\":\"${UPSHOP}\"" "${BASE}/companies/${UPCO}/facts?key=uptime_percent&property_id=${UPSHOP}"
 # A company with no website cannot be measured, and an unknown company is not found.
 expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"No site ${STAG}\"}" "${BASE}/companies"
 NOSITE=$(jq -r '.id' "${BODY}")
@@ -963,6 +970,7 @@ expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-0000
 expect 200 "\"logo_website\":\"https://www.up-${STAG}.example\"" "${BASE}/companies/${UPCO}"
 expect 200 '"logo_at":null' "${BASE}/companies/${UPCO}"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/${UPCO}/logo"
+expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/${UPCO}/logo?property_id=${UPSHOP}"
 # A person asks again, in every run, so that the call's answer is compared with the contract in every run
 # (the test company below is asked only until it has its logo). A name under .example still has no icon.
 expect 200 '"logo_at":null' -X POST "${BASE}/companies/${UPCO}/logo"

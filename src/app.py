@@ -739,8 +739,15 @@ async def delete_company(request: Request, company_id: str) -> Response:
         guard = await audit(request, company_label(row), None, {"id": company_id, **held(row, COMPANY_FIELDS)}, None, guard=("company", company_id))
         # Everything else under the company goes with it: the foreign keys cascade. The icon is named by the row as it
         # is deleted: the logo job may have stored a new one since the read.
-        results = await db(request).batch([*guard, db(request).prepare("DELETE FROM company WHERE id = ? RETURNING logo_key").bind(company_id)])
-        gone: list[Row] = results[-1]["results"]
+        # The icons of its properties go with them, named in the same transaction.
+        results = await db(request).batch(
+            [
+                *guard,
+                db(request).prepare("SELECT logo_key FROM property WHERE company_id = ? AND logo_key IS NOT NULL").bind(company_id),
+                db(request).prepare("DELETE FROM company WHERE id = ? RETURNING logo_key").bind(company_id),
+            ]
+        )
+        gone: list[Row] = results[-2]["results"] + results[-1]["results"] if results[-1]["results"] else []
     except Exception as e:
         return failed_delete(request, "delete_company", e)
     await logos.remove(request.scope["env"], [row["logo_key"] for row in gone])  # the row first, then the object; never raises
