@@ -166,6 +166,7 @@ An unanswered criterion has no row. The scoring formulas are in master PRD secti
 | `value_type` | `YES_NO`, `NUMBER`, `RATING`, `DATE`, `CODE`, or `TEXT` (the `ENRICHMENT_VALUE_TYPE` domain), so the UI can show a toggle for a quick YES or NO |
 | `description` | What it means, and for a `CODE` key the allowed codes |
 | `sort_order`, `active` | Display order, and whether it is suggested |
+| `research_may_say_no` | 1 when a research run may record NO for the key; 0 when only a person may, so code drops a research NO (`online_checkout`, `specs/131-research-yes-only/spec.md`) |
 
 The table is a hint list, not a constraint. `enrichment_fact.key` has no foreign key to it, so a new key never needs a migration. The API suggests the well-known keys plus any key already used in `enrichment_fact`, for auto-complete. A fact that answers a rubric question is an exact value, usually YES or NO, so the matcher can use it without reading prose. Any fact can also carry optional `notes`. `source_detail` says where a fact came from, such as a URL or a tool name. `check_schemas.py` fails if a rubric question's hint is not a key in the table.
 

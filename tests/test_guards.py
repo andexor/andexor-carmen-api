@@ -451,6 +451,15 @@ class ResearchedQuestions(unittest.TestCase):
         # Every other question is about one property until a person says otherwise.
         self.assertEqual(database.execute("SELECT count(*) FROM rubric_criterion WHERE company_wide = 1").fetchone()[0], 1)
 
+    def test_research_records_checkout_only_as_yes(self) -> None:
+        """specs/131-research-yes-only/spec.md, FR-001."""
+        database = sqlite3.connect(":memory:")
+        self.addCleanup(database.close)
+        for file in sorted(f for f in (ROOT / "db" / "carmen").glob("[0-9]*.sql") if not f.name.endswith(".base.sql")):
+            database.executescript(file.read_text())
+        rows = database.execute("SELECT key FROM enrichment_key WHERE research_may_say_no = 0").fetchall()
+        self.assertEqual([row[0] for row in rows], ["online_checkout"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -351,6 +351,7 @@ class EnrichmentKey(Row):
     value_type: str = Field(description="A code of the SRT domain ENRICHMENT_VALUE_TYPE")
     description: str | None
     sort_order: int
+    research_may_say_no: int = Field(description="0 or 1")
 
 
 class FactCleared(Row):

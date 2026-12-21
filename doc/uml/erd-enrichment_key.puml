@@ -16,5 +16,6 @@ entity enrichment_key {
     description : TEXT
   * sort_order : INTEGER
   * active : INTEGER
+  * research_may_say_no : INTEGER
 }
 @enduml
