@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from typing import Any, Protocol, cast
 
 import pages as site
+import screens
 from records import BadBody, fact_key, fact_value, fill, whole_setting
 from scoring import Row, points
 
@@ -592,6 +593,30 @@ async def workers_ai_run(env: Any, model_id: str, body: Row) -> Row:
     return cast(Row, reply) if isinstance(reply, dict) else {}
 
 
+def related_judge(env: Any, company: Row) -> site.Judge | None:
+    """pages.related_links for a company, with the platform rules and the Public Suffix List rows of the hosts its
+    pages link to, read from the database (specs/129-related-links/spec.md). None with no database to read, as in a
+    unit test of the adapter alone."""
+    if getattr(env, "DB", None) is None:
+        return None
+
+    async def judge(home: str, seen: list[site.Seen]) -> list[site.Related]:
+        database = env.DB
+        rules = await screens.rules(database, "PLATFORM_PAGE_HOST", "PLATFORM_SITE_HOST")
+        suffixes = await screens.suffixes(database, site.link_hosts(seen))
+        return site.related_links(home, company.get("name"), seen, rules, suffixes)
+
+    return judge
+
+
+def related_facts(related: list[site.Related]) -> list[Row]:
+    """A company_site fact for each site the link rules found, which code records, not the model (Ed, 2026-12-21)."""
+    return [
+        {"key": "company_site", "value": row.site, "source_url": row.source, "notes": "Found by Carmen: a link on the company's own pages that its rules take as the company's."}
+        for row in related
+    ]
+
+
 class WorkersAI:
     def __init__(self, run: Runner = workers_ai_run, fetch: Fetcher = site.fetch_page) -> None:
         self.run = run
@@ -612,7 +637,7 @@ class WorkersAI:
         return replies[-1]
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_pages: int) -> Row:
-        read, skipped = await site.read_site(company.get("website"), max_pages, self.fetch)
+        read, skipped, related = await site.read_company_site(company.get("website"), max_pages, self.fetch, related_judge(env, company))
         if not read:
             # The reasons are short and safe to show; the details are in the Worker log.
             raise RunError(f"No page of the company's website could be read ({'; '.join(skipped[:3])}). This model cannot search the web")
@@ -628,7 +653,7 @@ class WorkersAI:
             for attempt in (1, 2):
                 reply = await self.ask(env, model_id, body, replies)
                 try:
-                    facts = json_list(workers_ai_text(reply), "facts")
+                    facts = json_list(workers_ai_text(reply), "facts") + related_facts(related)
                     return {"dossier": dossier, "facts": facts, "skipped_pages": skipped, **workers_ai_usage(replies)}
                 except BadOutput:
                     if attempt == 2:

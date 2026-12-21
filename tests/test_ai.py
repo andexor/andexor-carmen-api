@@ -589,6 +589,103 @@ class Pages(unittest.TestCase):
         self.assertEqual(len(inside.asked), 1)
 
 
+class RelatedLinks(unittest.TestCase):
+    """specs/129-related-links/spec.md: which sites of other hosts a company's pages link to are the company's."""
+
+    RULES: list[Any] = [
+        {"purpose": "PLATFORM_PAGE_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": host, "effect": "BLOCK", "active": 1}
+        for host in ("linkedin.com", "twitter.com", "github.com")
+    ]
+    SUFFIXES = {"com": 0, "net": 0, "myshopify.com": 1}
+    HOME = (
+        "<header><a href='https://dash.cloudflare.com/login'>Log in</a></header>"
+        "<p>We run a network. Read <a href='https://www.linkedin.com/in/jane-doe'>Jane's profile</a>"
+        " and <a href='https://github.com/someone/tool'>a tool we like</a>.</p>"
+        "<p><a href='/about'>About us</a> <a href='https://cloudflare-shop.com/'>Shop</a></p>"
+        "<footer><a href='https://www.linkedin.com/company/cloudflare'>LinkedIn</a> <a href='https://github.com/cloudflare'>GitHub</a>"
+        " <a href='https://twitter.com/partnerco'>Our partner</a> <a href='https://xyzdesign.com/'>Website by XYZ Design</a>"
+        " <a href='https://cloudflare.net/'>Investors</a> <a href='https://cloudflare.myshopify.com/'>Store</a>"
+        " <a href='javascript:alert(1)'>Bad</a></footer>"
+    )
+    ABOUT = "<p>About Cloudflare. <a href='https://cloudflare-shop.com/'>Shop</a> <a href='https://blog.cloudflare.com/post'>Blog</a></p>"
+
+    def judge(self, home: str, seen: list[pages.Seen]) -> list[pages.Related]:
+        return pages.related_links(home, "Cloudflare, Inc.", seen, self.RULES, self.SUFFIXES)
+
+    def test_the_related_sites_by_each_rule(self):
+        seen = [
+            pages.Seen("https://www.cloudflare.com/", *pages.read_page(self.HOME)[1:]),
+            pages.Seen("https://www.cloudflare.com/about", *pages.read_page(self.ABOUT)[1:]),
+        ]
+        found = {row.site: row for row in self.judge("https://www.cloudflare.com/", seen)}
+        self.assertEqual(
+            sorted(found),
+            [
+                "https://blog.cloudflare.com",  # a subdomain, from a page's body
+                "https://cloudflare-shop.com",  # on every page read, and its domain names the company
+                "https://cloudflare.myshopify.com",  # a platform site in the footer that names the company
+                "https://cloudflare.net",  # a footer link to a domain that names the company
+                "https://dash.cloudflare.com",  # a subdomain
+                "https://github.com/cloudflare",  # a platform page in the footer with the company's handle
+                "https://www.linkedin.com/company/cloudflare",
+            ],
+        )
+        # Fetched: the company's own domains. Recorded only: the platforms.
+        self.assertEqual(sorted(site for site, row in found.items() if row.fetch), ["https://blog.cloudflare.com", "https://cloudflare-shop.com", "https://cloudflare.net", "https://dash.cloudflare.com"])
+        self.assertEqual((found["https://dash.cloudflare.com"].link, found["https://dash.cloudflare.com"].source), ("https://dash.cloudflare.com/login", "https://www.cloudflare.com/"))
+        # A site-wide link comes before one in a page's body.
+        self.assertEqual(self.judge("https://www.cloudflare.com/", seen)[-1].site, "https://blog.cloudflare.com")
+        # One page: a link in its body is not site-wide, so the shop is not taken from there.
+        alone = {row.site for row in self.judge("https://www.cloudflare.com/", seen[:1])}
+        self.assertNotIn("https://cloudflare-shop.com", alone)
+
+    def test_a_name_is_matched_with_its_ending_left_off_and_never_by_a_short_word(self):
+        tokens = pages.name_tokens("Andexor Network, Inc.", "andexor.net")
+        self.assertEqual(tokens, {"andexornetwork", "andexor"})
+        self.assertTrue(pages.names("andexor", tokens))
+        self.assertTrue(pages.names("Andexor-Network", tokens))
+        self.assertFalse(pages.names("net", tokens))  # too short to count
+        self.assertFalse(pages.names("partnerco", tokens))
+        self.assertEqual(pages.name_tokens("Co", "co.uk"), set())
+
+    def test_the_followed_sites_are_read_within_the_page_limit(self):
+        async def judge(home: str, seen: list[pages.Seen]) -> list[pages.Related]:
+            return self.judge(home, seen)
+
+        web = FakeSite(
+            {
+                "https://www.cloudflare.com": ("https://www.cloudflare.com/", self.HOME),
+                "https://www.cloudflare.com/about": self.ABOUT,
+                "https://cloudflare.net/": "<p>Investor relations</p>",
+                "https://cloudflare-shop.com/": ("https://elsewhere.example/", "<p>Not the shop</p>"),
+                "https://dash.cloudflare.com/login": "<p>Sign up and pay for Pro</p>",
+            }
+        )
+        with self.assertLogs("carmen", level="WARNING"):
+            read, skipped, related = asyncio.run(pages.read_company_site("www.cloudflare.com", 8, web, judge))
+        # The site-wide ones first, in the order they were seen: the login link in the header leads.
+        self.assertEqual([url for url, _ in read], ["https://www.cloudflare.com/", "https://www.cloudflare.com/about", "https://dash.cloudflare.com/login", "https://cloudflare.net/"])
+        self.assertIn("https://cloudflare-shop.com/: redirected to another site", skipped)
+        self.assertEqual(len(related), 7)
+        self.assertNotIn("https://www.linkedin.com/company/cloudflare", web.asked)  # a platform is not fetched
+        # With two pages in all, only the home page and one followed site are read.
+        few = FakeSite(dict(web.found))
+        read, _, _ = asyncio.run(pages.read_company_site("www.cloudflare.com", 2, few, judge))
+        self.assertEqual(len(read), 2)
+        # A judge that fails leaves the company's own pages as they were.
+        async def broken(home: str, seen: list[pages.Seen]) -> list[pages.Related]:
+            raise RuntimeError("the database is gone")
+
+        with self.assertLogs("carmen", level="WARNING"):
+            read, _, related = asyncio.run(pages.read_company_site("www.cloudflare.com", 8, FakeSite(dict(web.found)), broken))
+        self.assertEqual((len(read), related), (2, []))
+
+    def test_code_records_each_related_site_as_a_fact(self):
+        facts = ai.related_facts([pages.Related("https://dash.cloudflare.com", "https://www.cloudflare.com/", "https://dash.cloudflare.com/login", True)])
+        cleaned = ai.clean_facts(facts, {"company_site": "TEXT"})
+        self.assertEqual([(fact["key"], fact["value"], fact["source_url"]) for fact in cleaned], [("company_site", "https://dash.cloudflare.com", "https://www.cloudflare.com/")])
+
+
 class WorkersAIAdapter(unittest.TestCase):
     LLAMA = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"  # the smallest context
     WEB = {"https://acme.com": ("https://acme.com/", HOME), "https://acme.com/about": "<p>" + "About Acme. " * 20000 + "</p>"}

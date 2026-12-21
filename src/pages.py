@@ -16,7 +16,11 @@ import time
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urldefrag, urljoin, urlsplit
-from records import has_scheme
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
+
+import screening
+from records import OWN_DOMAIN, OWN_SUBDOMAIN, PLATFORM_PAGE, PLATFORM_SITE, has_scheme, site_of
 
 from access import js_module
 
@@ -26,6 +30,7 @@ logger = logging.getLogger("carmen")
 WANTED = ("about", "service", "solution", "product", "contact", "team", "company", "who-we-are", "what-we-do", "location")
 NOT_PAGES = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".zip", ".mp4", ".mp3", ".doc", ".docx", ".xls", ".xlsx")
 SKIPPED = ("script", "style", "noscript", "svg", "template")
+CHROME = ("header", "nav", "footer")  # what a site shows on every page; a link in it is site-wide (specs/129-related-links/spec.md)
 BLOCKS = ("p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "title", "td", "th")
 
 BREAK = "\x1e"  # marks the end of a block; a line break in the HTML source is only a space
@@ -51,11 +56,15 @@ class _Page(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.text: list[str] = []
         self.links: list[tuple[str, str]] = []
+        self.chrome: set[str] = set()  # the addresses of the links in the header, the nav, or the footer
         self._skip = 0
+        self._frame = 0  # how deep inside a header, nav, or footer element
         self._href: str | None = None
         self._label: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in CHROME:
+            self._frame += 1
         if tag in SKIPPED:
             self._skip += 1
         elif tag == "a":
@@ -64,11 +73,15 @@ class _Page(HTMLParser):
             self.text.append(BREAK)
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in CHROME:
+            self._frame = max(0, self._frame - 1)
         if tag in SKIPPED:
             self._skip = max(0, self._skip - 1)
         elif tag == "a":
             if self._href:
                 self.links.append((self._href, " ".join(self._label)))
+                if self._frame:
+                    self.chrome.add(self._href)
             self._href = None
         elif tag in BLOCKS:
             self.text.append(BREAK)
@@ -83,6 +96,12 @@ class _Page(HTMLParser):
 
 def read(html: str) -> tuple[str, list[tuple[str, str]]]:
     """The page's visible text, one block per line, and its links as (address, label)."""
+    text, links, _ = read_page(html)
+    return text, links
+
+
+def read_page(html: str) -> tuple[str, list[tuple[str, str]], set[str]]:
+    """As read, and the addresses of the links in the page's header, nav, or footer."""
     page = _Page()
     try:
         page.feed(html[:MAX_HTML])
@@ -90,7 +109,7 @@ def read(html: str) -> tuple[str, list[tuple[str, str]]]:
     except Exception as e:  # damaged HTML: keep what was read
         logger.warning(json.dumps({"event": "carmen_page_damaged", "why": f"{type(e).__name__}: {e}"[:200]}))
     lines = (" ".join(line.split()) for line in "".join(page.text).split(BREAK))
-    return "\n".join(line for line in lines if line), page.links
+    return "\n".join(line for line in lines if line), page.links, page.chrome
 
 
 def _host(url: str) -> str:
@@ -245,38 +264,193 @@ async def check_site(url: str) -> dict[str, Any]:
     return check
 
 
+# ---- The sites a company's pages link to (specs/129-related-links/spec.md) ----------------------------
+
+MAX_RELATED = 20  # related sites recorded from one site
+MAX_HOSTS = 300  # hosts of links whose Public Suffix List rows are read for one site
+NAME_ENDINGS = ("incorporated", "corporation", "company", "limited", "inc", "llc", "ltd", "corp", "co", "plc", "gmbh")
+SHORTEST_NAME = 4  # a shorter name, or handle, matches too much to count
+
+
+@dataclass(frozen=True)
+class Seen:
+    """The links of one page that was read: its address, the links as (address, label), and the addresses of those in
+    its header, nav, or footer."""
+
+    url: str
+    links: list[tuple[str, str]]
+    chrome: set[str]
+
+
+@dataclass(frozen=True)
+class Related:
+    """A site the company runs, by the rules of specs/129-related-links/spec.md: the address recorded as a company_site
+    fact (site), the page that links to it (source), the address to fetch (link), and whether to fetch it."""
+
+    site: str
+    source: str
+    link: str
+    fetch: bool
+
+
+def host_of(url: str) -> str:
+    """The host of an address, without "www.", or empty when it cannot be read."""
+    try:
+        return _host(url)
+    except ValueError:  # an unbalanced bracket
+        return ""
+
+
+def link_hosts(seen: list[Seen]) -> list[str]:
+    """The hosts of the pages read and of their links, for the Public Suffix List rows that related_links needs: at
+    most MAX_HOSTS, the pages' own first."""
+    hosts: dict[str, None] = {}
+    for url in [page.url for page in seen] + [_absolute(page.url, href) for page in seen for href, _ in page.links]:
+        if host := host_of(url):
+            hosts.setdefault(host, None)
+    return list(hosts)[:MAX_HOSTS]
+
+
+def name_tokens(name: object, registrable: str | None) -> set[str]:
+    """The forms of a company's name that a domain or a handle is compared with: its name in lowercase letters and digits
+    alone, without an ending such as Inc or LLC, and the first label of its registrable domain."""
+    words = re.findall(r"[a-z0-9]+", screening.ascii_lower(str(name or "")))
+    while words and words[-1] in NAME_ENDINGS:
+        words.pop()
+    tokens = {"".join(words), (registrable or "").split(".")[0].replace("-", "")}
+    return {token for token in tokens if len(token) >= SHORTEST_NAME}
+
+
+def names(text: str, tokens: Iterable[str]) -> bool:
+    """Whether a domain label or a handle names the company: one holds the other, in lowercase letters and digits alone,
+    and the shorter of the two has at least SHORTEST_NAME characters."""
+    plain = "".join(re.findall(r"[a-z0-9]+", screening.ascii_lower(text)))
+    return any(min(len(plain), len(token)) >= SHORTEST_NAME and (token in plain or plain in token) for token in tokens)
+
+
+def related_links(home: str, name: object, seen: list[Seen], rules: list[screening.Rule], suffixes: Mapping[str, int]) -> list[Related]:
+    """The sites of another host that the company's pages link to and that are the company's (Ed, 2026-12-21). Pure.
+
+    1. A link to a name under the company's own registrable domain (dash.cloudflare.com from www.cloudflare.com), from
+       any page: fetched.
+    2. A site-wide link (in the header, nav, or footer of a page, or on every page read when more than one was):
+       a. to a platform (the PLATFORM_PAGE_HOST and PLATFORM_SITE_HOST rules) whose handle names the company
+          (linkedin.com/company/andexor from andexor.net): recorded, not fetched;
+       b. to another domain whose first label names the company (acme-shop.com from acme.com): fetched.
+    Every other link is left alone: a link only in a page's body, a platform page of someone else, and a credit such as
+    "Website by XYZ Design". Site-wide links come first, then in the order they were seen; at most MAX_RELATED."""
+    own = site_of(home, rules, suffixes)
+    tokens = name_tokens(name, own.registrable or own.domain)
+    everywhere: set[str] | None = None
+    for page in seen:
+        here = {_absolute(page.url, href) for href, _ in page.links}
+        everywhere = here if everywhere is None else everywhere & here
+    every: set[str] = everywhere if everywhere is not None and len(seen) > 1 else set()
+    found: dict[str, tuple[int, int, Related]] = {}
+    order = 0
+    for page in seen:
+        framed = {_absolute(page.url, href) for href in page.chrome}
+        for href, _ in page.links:
+            url = _absolute(page.url, href)
+            order += 1
+            if not url or _host(url) == _host(home):
+                continue
+            site = site_of(url, rules, suffixes)
+            wide = url in framed or url in every
+            parts = urlsplit(url)
+            root = f"{parts.scheme}://{parts.hostname}"
+            related: Related | None = None
+            if site.kind in (OWN_DOMAIN, OWN_SUBDOMAIN) and own.registrable and site.registrable == own.registrable:
+                related = Related(root, page.url, url, True)
+            elif wide and site.kind in (PLATFORM_PAGE, PLATFORM_SITE):
+                handle = [part for part in parts.path.split("/") if part] + ([str(site.domain).split(".")[0]] if site.kind == PLATFORM_SITE else [])
+                if any(names(part.lstrip("@"), tokens) for part in handle):
+                    related = Related(f"{root}{parts.path}".rstrip("/") if site.kind == PLATFORM_PAGE else root, page.url, url, False)
+            elif wide and site.kind in (OWN_DOMAIN, OWN_SUBDOMAIN) and names(str(site.registrable).split(".")[0], tokens):
+                related = Related(root, page.url, url, True)
+            if related and related.site not in found:
+                found[related.site] = (0 if wide else 1, order, related)
+    return [row for _, _, row in sorted(found.values(), key=lambda one: one[:2])][:MAX_RELATED]
+
+
+def _absolute(base: str, href: str) -> str:
+    """The address of a link, without its fragment, or empty when it is not a plain web address."""
+    try:
+        url = urldefrag(urljoin(base, href.strip())).url
+        if urlsplit(url).scheme not in ("http", "https") or not _plain(url) or site_url(url) is None:
+            return ""
+        return url
+    except ValueError:  # a link that is not an address, as in "http://[YOUR_DOMAIN]/about"
+        return ""
+
+
+Judge = Callable[[str, list[Seen]], Awaitable[list[Related]]]
+
+
 async def read_site(website: object, max_pages: int, fetch: Any = fetch_page) -> tuple[list[tuple[str, str]], list[str]]:
-    """The home page and the pages it links to that are worth reading, as (address, text), and a
-    line for each page that was left out, saying why. A page that cannot be read never fails the
-    site: the caller decides what to do with none."""
+    """The pages of read_company_site, and a line for each page that was left out, with no other sites."""
+    pages, skipped, _ = await read_company_site(website, max_pages, fetch)
+    return pages, skipped
+
+
+async def read_company_site(
+    website: object, max_pages: int, fetch: Any = fetch_page, judge: Judge | None = None
+) -> tuple[list[tuple[str, str]], list[str], list[Related]]:
+    """The home page and the pages it links to that are worth reading, as (address, text), and a line for each page
+    that was left out, saying why. A page that cannot be read never fails the site: the caller decides what to do with
+    none. With judge, the sites of other hosts that the pages link to and that are the company's (related_links), and
+    the pages of those to fetch, read within max_pages: a third of the pages after the home page is kept for them
+    (specs/129-related-links/spec.md)."""
     start = site_url(website)
     if start is None:
-        return [], ["the company has no website address that can be fetched"]
+        return [], ["the company has no website address that can be fetched"], []
     home = await fetch(start)
     if isinstance(home, str):
-        return [], [home]
+        return [], [home], []
     if site_url(home[0]) is None:
         # A redirect led to something that is not a public web address. Nothing of it is used.
-        return [], [_skipped(start, "redirected to an address that is not allowed")]
-    text, links = read(home[1])
+        return [], [_skipped(start, "redirected to an address that is not allowed")], []
+    text, links, chrome = read_page(home[1])
     pages = [(home[0], text)] if text else []
+    seen = [Seen(home[0], links, chrome)]
     skipped = [] if text else [_skipped(home[0], "no text could be read from the page")]
-    seen = {same_page(home[0])}
-    for url in pick_links(home[0], links, max_pages - 1):
+    read_already = {same_page(home[0])}
+    kept = (max_pages - 1) // 3 if judge else 0
+    for url in pick_links(home[0], links, max_pages - 1 - kept):
         got = await fetch(url)
         if isinstance(got, str):
             skipped.append(got)
         elif _host(got[0]) != _host(home[0]):
             # A redirect can lead off the site, so the final address is checked again.
             skipped.append(_skipped(url, "redirected to another site"))
-        elif same_page(got[0]) in seen:
+        elif same_page(got[0]) in read_already:
             continue  # a redirect led to a page that was already read; it is not sent twice
-        elif more := read(got[1])[0]:
-            pages.append((got[0], more))
-            seen.add(same_page(got[0]))
+        else:
+            more, its_links, its_chrome = read_page(got[1])
+            if more:
+                pages.append((got[0], more))
+                read_already.add(same_page(got[0]))
+                seen.append(Seen(got[0], its_links, its_chrome))
+            else:
+                skipped.append(_skipped(got[0], "no text could be read from the page"))
+    if judge is None:
+        return pages, skipped, []
+    try:
+        related = await judge(home[0], seen)
+    except Exception as e:  # the other sites are extra: the company's own pages are still read
+        logger.warning(json.dumps({"event": "carmen_related_links_failed", "why": f"{type(e).__name__}: {str(e)[:200]}"}))
+        return pages, skipped, []
+    for row in [row for row in related if row.fetch][: max(0, max_pages - len(pages))]:
+        got = await fetch(row.link)
+        if isinstance(got, str):
+            skipped.append(got)
+        elif _host(got[0]) != _host(row.link) or site_url(got[0]) is None:
+            skipped.append(_skipped(row.link, "redirected to another site"))
+        elif other := read(got[1])[0]:
+            pages.append((got[0], other))
         else:
             skipped.append(_skipped(got[0], "no text could be read from the page"))
-    return pages, skipped
+    return pages, skipped, related
 
 
 # ---- A site's icon (specs/102-company-logo/spec.md) ----------------------------------------------

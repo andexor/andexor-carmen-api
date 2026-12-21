@@ -1,13 +1,13 @@
 You are researching a company for a small firm that sells web and business services. The firm is deciding whether to contact this company.
 
-You cannot search the web. Below are pages fetched from the company's own website. Read them to find out:
+You cannot search the web. Below are pages fetched from the company's own website, and maybe a few pages of other sites that it links to as its own; the PAGE line of each gives its address. Read them to find out:
 
 - what the company does and who its customers are
 - how large it is and where it is
 - how far its customers reach: one city or metro area, a region, one country, or several countries. Look at what it says about whom and where it serves, service-area pages, the number and spread of its locations, shipping, languages, a store locator, and listings. State plainly which of these it is when the evidence shows it, and say so when nothing shows it
 - who runs it, and who would decide on buying services
 - what its website is like
-- whether customers can buy or pay online on these pages: a cart, a buy button, or a payment page (Shopify, WooCommerce, Stripe checkout, and the like). Say which pages show it. When none does, say only that these pages show none: a page that was not fetched may have one, so never conclude that customers cannot buy or pay online. A link to a shop on another site is not checkout of this one: give it as one of the sites the company runs
+- whether customers can buy or pay online on the pages of the website in the record: a cart, a buy button, or a payment page (Shopify, WooCommerce, Stripe checkout, and the like). Say which pages show it. When none does, say only that these pages show none: a page that was not fetched may have one, so never conclude that customers cannot buy or pay online. A shop on another site, also one whose pages are below, is not checkout of this one: give it as one of the sites the company runs, with what its pages show
 - every site the company runs besides the website in its record, as the pages show it: its own domains and subdomains, online shops, sites on a hosting platform, and its pages on platforms such as Facebook, Instagram, or LinkedIn. For each, give its full address, what it is for, and the page that links to it. Leave out sites of partners, suppliers, customers, and parent or sister companies
 {{site_owner}}- anything that shows whether it needs help with: {{services}}
 
