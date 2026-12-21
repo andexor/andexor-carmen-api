@@ -32,11 +32,20 @@ NO_CAP = 10**9  # the stub costs nothing
 # Binds: 1 for the properties of the pipeline's companies and 0 for all others. The pipeline's start uses the stub,
 # which the rules do not hold: its websites are reserved names.
 SCREENED = screens.blocked("RESEARCH", {"DOMAIN": "p.domain", "PROPERTY_STAGE": "p.stage"})
-ELIGIBLE = (
-    "c.archived_at IS NULL AND p.kind != 'NO_WEBSITE' AND p.fit_score IS NULL AND p.need_score IS NULL AND c.pipeline_test = ?"
-    " AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.property_id = p.id)"
-    f" AND (c.pipeline_test = 1 OR NOT {SCREENED})"
-)
+
+
+def eligible(mark: str) -> str:
+    """The condition, with mark in SQL for the pipeline mark of the companies it is about."""
+    return (
+        f"c.archived_at IS NULL AND p.kind != 'NO_WEBSITE' AND p.fit_score IS NULL AND p.need_score IS NULL AND c.pipeline_test = {mark}"
+        " AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.property_id = p.id)"
+        f" AND (c.pipeline_test = 1 OR NOT {SCREENED})"
+    )
+
+
+ELIGIBLE = eligible("?")
+# A property that waits for its first score: one of a company that a test did not make (specs/127-pending-data/spec.md).
+WAITING = eligible("0")
 # The research runs of today that count, and the queued ones, leave room under the cap. Binds: the pipeline mark, the
 # start of the day, the cap. The stub's start is not capped.
 UNDER_CAP = f"(? = 1 OR {budget.CAP_ROOM.replace('+ ? <= ?', '+ 1 <= ?')})"
@@ -156,3 +165,24 @@ async def after_write(env: Any, company_id: str, pipeline: bool = False) -> None
         await start(env, pipeline, company_id)
     except Exception as e:
         logger.error(json.dumps({"event": "carmen_error", "step": "auto_run", "trigger": TRIGGER, "error": type(e).__name__, "description": str(e), "company_id": company_id}))
+
+
+async def waiting_reason(database: Any) -> str:
+    """Why a property that waits for its first score has not been started, by the checks of start in their order: a code
+    of the SRT domain PENDING_REASON (specs/127-pending-data/spec.md). NEXT_SCHEDULER_RUN when none of them holds it: the
+    scheduler's next run starts it, or one after it when more properties than auto_run.per_run wait."""
+    keys = (budget.SWITCH, "ai.default_research_model")
+    found = await database.prepare("SELECT key, value FROM setting WHERE key IN (SELECT value FROM json_each(?))").bind(json.dumps(keys)).all()
+    settings: dict[str, str] = {row["key"]: row["value"] for row in found["results"]}
+    if settings.get(budget.SWITCH) == "OFF":
+        return "SWITCH_OFF"
+    real_scorer, _ = await automatic_scorers(database)
+    researchers = await scoring_order(database, settings.get("ai.default_research_model", ""), "can_research")
+    if not researchers or not real_scorer:
+        return "NO_MODEL"
+    if not await budget.cap_room(database, 1):
+        return "DAILY_CAP"
+    cost = await budget.estimate_of(database, researchers[0]["id"], "RESEARCH") + await budget.estimate_of(database, real_scorer["id"], "SCORING")
+    if not await budget.has_room(database, cost):
+        return "DAILY_BUDGET"
+    return "NEXT_SCHEDULER_RUN"

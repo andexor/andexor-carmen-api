@@ -50,6 +50,7 @@ import properties
 import logos
 import ownership  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import notes  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
+import pending
 import questions
 import preferences  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import reports  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
@@ -235,6 +236,7 @@ COMPANY_FILTERS = {
     "geographic_scale": "geographic_scale",
     "place": PLACE,
     "postal_code": "postal_code",
+    "pending": pending.STATE,  # whether work is on its way (specs/127-pending-data/spec.md)
 }
 # The filters whose value can be missing. Each has one more option, UNKNOWN, for the companies with no
 # value: no recommendation yet, no city and state, no ZIP code. (A geographic scale is never missing:
@@ -243,7 +245,7 @@ UNKNOWN = "UNKNOWN"
 UNKNOWN_OPTION = ("recommendation", "place", "postal_code")
 
 # The filters whose options are the codes of an SRT domain: every code is an option, also one that matches nothing.
-CODED_FILTERS = {"stage": "PROPERTY_STAGE", "source": "LEAD_SOURCE", "recommendation": "RECOMMENDATION", "geographic_scale": "GEOGRAPHIC_SCALE"}
+CODED_FILTERS = {"stage": "PROPERTY_STAGE", "source": "LEAD_SOURCE", "recommendation": "RECOMMENDATION", "geographic_scale": "GEOGRAPHIC_SCALE", "pending": "PENDING_STATE"}
 
 
 def needs_service(which: str) -> str:
@@ -268,7 +270,9 @@ LIST_EXTRAS = (
     # The oldest open question: a screen shows it as the next task when no open task has a due date.
     f" {questions.NEXT_QUESTION},"
     # The service whose scores are the company's, by the name it has now (specs/110-service-scores/spec.md).
-    " (SELECT json_object('id', id, 'name', name) FROM service WHERE id = company.lead_service_id) AS lead_service"
+    " (SELECT json_object('id', id, 'name', name) FROM service WHERE id = company.lead_service_id) AS lead_service,"
+    # The items of work whose data has not arrived yet (specs/127-pending-data/spec.md).
+    f" {pending.PENDING_COUNT} AS pending"
 )
 
 
@@ -380,6 +384,7 @@ Recommendations = Annotated[list[str] | None, several("Only companies with this 
 Scales = Annotated[list[str] | None, several("Only companies with this code of the SRT domain GEOGRAPHIC_SCALE: LOCAL, REGIONAL, NATIONAL, INTERNATIONAL, or UNKNOWN.")]
 Places = Annotated[list[str] | None, several('Only companies in this city and state, written as the facets give it, such as "Atlanta, GA". UNKNOWN is the companies with neither.')]
 PostalCodes = Annotated[list[str] | None, several("Only companies with this ZIP or postal code, exactly as stored. UNKNOWN is the companies with none.")]
+Pendings = Annotated[list[str] | None, several("Only companies in this state, a code of the SRT domain PENDING_STATE: PENDING for those with work whose data has not arrived yet (GET /api/v1/companies/{id}/pending), NOT_PENDING for the others.")]
 Needed = Annotated[list[str] | None, several("Only companies whose Need for this service is at or above the setting score.reach_out.min_need.")]
 Archived = Annotated[bool, Query(description="With true, the list holds only archived companies. Default false: only those that are not archived.")]
 CompanySort = Annotated[
@@ -443,6 +448,7 @@ async def list_companies(
     geographic_scale: Scales = None,
     place: Places = None,
     postal_code: PostalCodes = None,
+    pending: Pendings = None,
     need_service_id: Needed = None,
     owner_id: str | None = None,
     archived: Archived = False,
@@ -452,7 +458,7 @@ async def list_companies(
     limit: int = Query(50, ge=1, le=200),
     cursor: Cursor = 0,
 ) -> JSONResponse:
-    chosen = {"stage": stage or [], "source": source or [], "recommendation": recommendation or [], "geographic_scale": geographic_scale or [], "place": place or [], "postal_code": postal_code or []}
+    chosen = {"stage": stage or [], "source": source or [], "recommendation": recommendation or [], "geographic_scale": geographic_scale or [], "place": place or [], "postal_code": postal_code or [], "pending": pending or []}
     where, params = company_where(chosen, need_service_id or [], owner_id, archived, q)
     contact_binds: list[str] = [q, q, phone_digits(q), phone_digits(q)] if q else []
     matched = MATCHED_CONTACTS if q else "'[]' AS matched_contacts"
@@ -483,13 +489,14 @@ async def company_facets(
     geographic_scale: Scales = None,
     place: Places = None,
     postal_code: PostalCodes = None,
+    pending: Pendings = None,
     need_service_id: Needed = None,
     owner_id: str | None = None,
     archived: Archived = False,
     q: str | None = None,
 ) -> JSONResponse:
     database = db(request)
-    chosen = {"stage": stage or [], "source": source or [], "recommendation": recommendation or [], "geographic_scale": geographic_scale or [], "place": place or [], "postal_code": postal_code or []}
+    chosen = {"stage": stage or [], "source": source or [], "recommendation": recommendation or [], "geographic_scale": geographic_scale or [], "place": place or [], "postal_code": postal_code or [], "pending": pending or []}
     needs = need_service_id or []
     statements: list[Any] = []
     for name, domain in CODED_FILTERS.items():

@@ -60,7 +60,16 @@ have = {r[0] for r in c.execute("select distinct domain from srt")}
 for d in sorted(used - have):
     failures += 1
     print(f"  [FAIL] trigger domain {d} missing from srt")
-for d in sorted(have - used):
+# A domain whose codes are in an API answer and in no column (specs/127-pending-data/spec.md) is marked in its migration
+# with the line "-- SRT domain of an answer: X". It has no trigger, and a column may not hold it.
+answers = {m for _, _, path in files for m in re.findall(r"^-- SRT domain of an answer: ([A-Z_]+)$", path.read_text(), re.MULTILINE)}
+for d in sorted(answers - have):
+    failures += 1
+    print(f"  [FAIL] srt domain of an answer {d} has no codes in srt")
+for d in sorted(answers & used):
+    failures += 1
+    print(f"  [FAIL] srt domain of an answer {d} is held by a column")
+for d in sorted(have - used - answers):
     failures += 1
     print(f"  [FAIL] srt domain {d} is not enforced by any trigger")
 
