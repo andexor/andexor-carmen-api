@@ -15,8 +15,9 @@ entity ai_model {
 entity ai_run {
   * id : TEXT <<PK>>
   --
-  * company_id : TEXT <<FK>>
+  * property_id : TEXT <<FK>>
   * kind : TEXT <<SRT AI_RUN_KIND>>
+  * run_trigger : TEXT <<SRT RUN_TRIGGER>>
   * ai_model_id : TEXT <<FK>>
     model_id_used : TEXT
     input_run_id : TEXT <<FK>>
@@ -26,6 +27,7 @@ entity ai_run {
     need_score : INTEGER
     confidence : INTEGER
     recommendation : TEXT <<SRT RECOMMENDATION>>
+    lead_service_id : TEXT <<FK>>
     input_tokens : INTEGER
     output_tokens : INTEGER
     search_count : INTEGER
@@ -33,24 +35,19 @@ entity ai_run {
     model_ms : INTEGER
     user_rating : INTEGER
     user_note : TEXT
+  * auto_apply : INTEGER
     applied_at : TEXT
+  * applied_manually : INTEGER
+    applied_by : TEXT <<FK>>
+    apply_skipped : TEXT <<SRT APPLY_SKIP>>
+    proposals_start : TEXT
+    sites_checked_at : TEXT
+    held_at : TEXT
     requested_by : TEXT <<FK>>
     error : TEXT
   * created_at : TEXT
     started_at : TEXT
     finished_at : TEXT
-  * by_proposals : INTEGER
-  * auto_apply : INTEGER
-  * applied_manually : INTEGER
-    applied_by : TEXT <<FK>>
-    apply_skipped : TEXT <<SRT APPLY_SKIP>>
-    proposals_start : TEXT
-    lead_service_id : TEXT <<FK>>
-  * by_first_score : INTEGER
-    held_at : TEXT
-    run_trigger : TEXT <<SRT RUN_TRIGGER>>
-    property_id : TEXT <<FK>>
-    sites_checked_at : TEXT
 }
 
 entity ai_run_answer {
@@ -78,10 +75,6 @@ entity app_user {
   * id : TEXT <<PK>>
 }
 
-entity company {
-  * id : TEXT <<PK>>
-}
-
 entity enrichment_fact {
   * id : TEXT <<PK>>
   --
@@ -101,12 +94,14 @@ entity property {
 entity qna {
   * id : TEXT <<PK>>
   --
-  * company_id : TEXT <<FK>>
     ai_run_id : TEXT <<FK>>
     previous_run_id : TEXT <<FK>>
 }
 
 entity rubric_answer {
+  * property_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<PK>> <<FK>>
+  --
     ai_run_id : TEXT <<FK>>
 }
 
@@ -114,22 +109,19 @@ entity service {
   * id : TEXT <<PK>>
 }
 
-ai_run }o--o| property : property_id
-ai_run }o--o| service : lead_service_id
-ai_run }o--o| app_user : applied_by
 ai_run }o--o| app_user : requested_by
+ai_run }o--o| app_user : applied_by
+ai_run }o--o| service : lead_service_id
 ai_run }o--o| ai_run : input_run_id
 ai_run }o--|| ai_model : ai_model_id
-ai_run }o--|| company : company_id
+ai_run }o--|| property : property_id
 ai_run_answer }o--|| ai_run : ai_run_id
 ai_run_fact }o--|| ai_run : ai_run_id
 ai_run_service }o--|| ai_run : ai_run_id
 ai_run_unknown }o--|| ai_run : ai_run_id
 enrichment_fact }o--o| ai_run : ai_run_id
 ownership_conflict }o--o| ai_run : ai_run_id
-qna }o--|| ai_run : company_id
 qna }o--o| ai_run : previous_run_id
-qna }o--|| ai_run : company_id
 qna }o--o| ai_run : ai_run_id
 rubric_answer }o--o| ai_run : ai_run_id
 @enduml

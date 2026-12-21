@@ -12,18 +12,14 @@ entity app_user {
   * id : TEXT <<PK>>
 }
 
-entity company {
-  * id : TEXT <<PK>>
-}
-
 entity property {
   * id : TEXT <<PK>>
 }
 
 entity rubric_cleared {
-  * company_id : TEXT <<FK>>
-    property_id : TEXT <<FK>>
-  * criterion_id : TEXT <<FK>>
+  * property_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<PK>> <<FK>>
+  --
     cleared_by : TEXT <<FK>>
   * cleared_at : TEXT
 }
@@ -34,6 +30,5 @@ entity rubric_criterion {
 
 rubric_cleared }o--o| app_user : cleared_by
 rubric_cleared }o--|| rubric_criterion : criterion_id
-rubric_cleared }o--o| property : property_id
-rubric_cleared }o--|| company : company_id
+rubric_cleared }o--|| property : property_id
 @enduml

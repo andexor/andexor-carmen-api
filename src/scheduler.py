@@ -69,8 +69,8 @@ DIGEST_ROWS = 50  # the most rows of one list in a digest, and the most alerts o
 EVER = "1970-01-01"
 
 ALERTS_DUE = (
-    f"SELECT a.*, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
-    " JOIN company c ON c.id = a.company_id WHERE a.status = 'ACTIVE' AND a.end_date >= ?"
+    f"SELECT a.*, p.company_id, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
+    " JOIN property p ON p.id = a.property_id JOIN company c ON c.id = p.company_id WHERE a.status = 'ACTIVE' AND a.end_date >= ?"
     f" AND {NOTICE_DATE} <= ? AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.kind = 'RENEWAL_ALERT'"
     f" AND n.agreement_id = a.id AND n.subject LIKE '%ends ' || a.end_date)"
     " AND (? = 0 OR a.pipeline_test = 1) ORDER BY a.end_date, a.id LIMIT ?"
@@ -109,7 +109,10 @@ async def end_agreements(env: Any, date: str, pipeline: bool = False) -> dict[st
     Returns how many of each. A completed one gets its proposals job (specs/025-service-proposals/spec.md).
     A pipeline's run ends only the agreements that the pipeline created."""
     database = env.DB
-    sql = "SELECT * FROM agreement WHERE status = 'ACTIVE' AND end_date < ? AND renewal_policy IN ('ONE_TIME', 'APPROVAL') AND (? = 0 OR pipeline_test = 1) LIMIT ?"
+    sql = (
+        "SELECT a.*, p.company_id FROM agreement a JOIN property p ON p.id = a.property_id WHERE a.status = 'ACTIVE' AND a.end_date < ?"
+        " AND a.renewal_policy IN ('ONE_TIME', 'APPROVAL') AND (? = 0 OR a.pipeline_test = 1) LIMIT ?"
+    )
     found = await database.prepare(sql).bind(date, 1 if pipeline else 0, DIGEST_ROWS).all()
     statements: list[Any] = []
     places: list[int] = []
@@ -213,7 +216,7 @@ async def renewal_alerts(env: Any, provider: notify.Provider, date: str, notice_
 # The runs that wait for the daily AI budget, held last first (specs/123-daily-ai-budget/spec.md).
 RUNS_HELD = (
     "SELECT r.kind, r.held_at, m.label AS model_label, c.name AS company_name FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id"
-    " JOIN company c ON c.id = r.company_id WHERE r.status = 'HELD' ORDER BY r.held_at DESC, r.id"
+    " JOIN property p ON p.id = r.property_id JOIN company c ON c.id = p.company_id WHERE r.status = 'HELD' ORDER BY r.held_at DESC, r.id"
 )
 
 

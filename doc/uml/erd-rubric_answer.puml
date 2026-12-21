@@ -16,18 +16,14 @@ entity app_user {
   * id : TEXT <<PK>>
 }
 
-entity company {
-  * id : TEXT <<PK>>
-}
-
 entity property {
   * id : TEXT <<PK>>
 }
 
 entity rubric_answer {
-  * company_id : TEXT <<FK>>
-    property_id : TEXT <<FK>>
-  * criterion_id : TEXT <<FK>>
+  * property_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<PK>> <<FK>>
+  --
   * value : TEXT
   * points : REAL
   * source : TEXT <<SRT ANSWER_SOURCE>>
@@ -43,6 +39,5 @@ entity rubric_criterion {
 rubric_answer }o--o| app_user : answered_by
 rubric_answer }o--o| ai_run : ai_run_id
 rubric_answer }o--|| rubric_criterion : criterion_id
-rubric_answer }o--o| property : property_id
-rubric_answer }o--|| company : company_id
+rubric_answer }o--|| property : property_id
 @enduml

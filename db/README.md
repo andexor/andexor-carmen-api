@@ -40,7 +40,7 @@ New migration: `./tools/new_migration.sh short_name`, write the changes, then `.
 
 The `srt` table, `(domain, code, label, description, sort_order, active)`, is the authoritative list of every finite-value code. Codes are UPPERCASE. Each column that holds a code has a pair of generated triggers that reject any value not present and active in `srt` (the update trigger checks only when the column's value changes, so a row that holds a retired code can still be edited), and a `-- SRT domain: X` comment on its column definition naming the domain (SQLite has no column comment syntax, so a SQL comment is the only form). The comments are the only source: `build_schema.py` generates the triggers from the comments in each migration file, and `check_schemas.py` verifies every comment has its triggers and every SRT trigger has a comment. Adding or retiring a value is a migration that touches `srt`, never a code edit. The UI reads labels and order from `srt` through the API.
 
-A rejected value fails the statement with a message that names the table, column, value, and domain, for example `SRT violation: company.stage value 'HOT' is not in COMPANY_STAGE`. The message is built from the row, which needs SQLite 3.47 or later. Both databases have it. When the SQLite in your `python3` is older, `build_schema.sh` and `check_schemas.py` re-run themselves on a Python that `uv` manages, so `uv` must be installed.
+A rejected value fails the statement with a message that names the table, column, value, and domain, for example `SRT violation: property.stage value 'HOT' is not in PROPERTY_STAGE`. The message is built from the row, which needs SQLite 3.47 or later. Both databases have it. When the SQLite in your `python3` is older, `build_schema.sh` and `check_schemas.py` re-run themselves on a Python that `uv` manages, so `uv` must be installed.
 
 | Domain | Codes |
 | --- | --- |
@@ -86,22 +86,31 @@ Roles on `app_user`: the first row in an empty table is always `ADMIN` (a trigge
 
 ```
 company ─┬─ contact
-         ├─ enrichment_fact            (accepted facts, each with a source)
-         ├─ rubric_answer ── rubric_criterion ── rubric_criterion_service ── service
-         ├─ company_service ── service (the scores of each service)
-         ├─ company_offering ── service_offering ── service (the Need of each offering)
-         ├─ company_stage_history      (every change of the stage; written by triggers, append-only)
-         ├─ ai_run ─┬─ ai_run_fact     (RESEARCH: proposed facts)
-         │          ├─ ai_run_answer   (SCORING: the run's answers)
-         │          ├─ ai_run_unknown  (SCORING: questions left unknown, with a note)
-         │          └─ ai_run_service  (SCORING: the run's Need per service)
-         ├─ deal ── deal_service ── service
-         ├─ agreement ─┬─ agreement (parent: SOW under MSA)
-         │             ├─ agreement_service ── service
-         │             └─ document     (bytes in R2)
+         ├─ property ─┬─ property_stage_history      (every change of its stage; written by triggers, append-only)
+         │            ├─ property_ownership_history  (every decision about who holds it)
+         │            ├─ enrichment_fact             (accepted facts, each with a source)
+         │            ├─ fact_cleared                (keys a person took away)
+         │            ├─ rubric_answer ── rubric_criterion ── rubric_criterion_service ── service
+         │            ├─ rubric_cleared              (questions a person cleared)
+         │            ├─ ai_run ─┬─ ai_run_fact      (RESEARCH: proposed facts)
+         │            │          ├─ ai_run_answer    (SCORING: the run's answers)
+         │            │          ├─ ai_run_unknown   (SCORING: questions left unknown, with a note)
+         │            │          └─ ai_run_service   (SCORING: the run's Need per service)
+         │            ├─ deal ── deal_service ── service
+         │            ├─ agreement ─┬─ agreement (parent: SOW under MSA)
+         │            │             └─ agreement_service ── service
+         │            └─ uptime_check                (one daily check of its website)
+         ├─ company_service ── service (the combined scores of each service)
+         ├─ company_offering ── service_offering ── service (the combined Need of each offering)
+         ├─ property_not_related       (hosts a person decided are not the company's)
+         ├─ ownership_conflict         (a found site that another company's property holds)
+         ├─ document                   (bytes in R2; may name an agreement)
+         ├─ qna                        (questions about a report)
          ├─ activity
-         ├─ task
-         └─ uptime_check               (one daily check of the website)
+         └─ task
+
+Every company has a primary property from its creation (`specs/126-properties/spec.md`, decision 28): one with no
+website has a property of the kind `NO_WEBSITE`. The rows under a property name it alone, with no `company_id`.
 
 app_user ── user_preference            (how a person likes to see each view)
 ```
@@ -135,9 +144,9 @@ An unanswered criterion has no row. The scoring formulas are in master PRD secti
 ## Research and scoring runs
 
 - `ai_run.kind = 'RESEARCH'` writes `dossier` and rows in `ai_run_fact` with `decision = 'PROPOSED'`. Accepting a fact copies it, including its `notes`, into `enrichment_fact` with `source = 'AI'` and the run's id, and sets `decision = 'ACCEPTED'`.
-- `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read the company's accepted facts. A question that the run left unknown (Jev's evidence was weak, or it was not sure either way) is a row of `ai_run_unknown`: a note, and the reason, the leaning and its probability, the evidence score and the threshold, and the question as asked. It has no value, counts in no score, and is not applied. A question that is tied to a fact (`enrichment_key`) is answered by code, with the basis `FACT`, when a fact of a suiting type states an answer; then no model is asked it. A fact that a person entered (`source = 'MANUAL'`, which a fact also gets when a person changes its key or value) beats the research run's; when the two differ, the answer keeps the research's value in `research_value`.
-- Research and scoring need no approval (`andexor-carmen-api`, `specs/073-no-approval/spec.md`). A run with `ai_run.auto_apply` 1 changes the company by itself: research has its facts accepted as it succeeds (`observed_at` is the run's `created_at`), and scoring is applied after its result is stored. `applied_manually` is 1 for a person's apply, and `applied_by` names the person when there is one. `apply_skipped` says why an automatic apply did not happen.
-- Applying a scoring run makes the run's answers the company's `rubric_answer` rows (`source = 'AI'`, `ai_run_id` set). It replaces only the answers to the questions that the run answers; every other current answer stays. It never replaces a `MANUAL` answer or fills a question in `rubric_cleared`, and what a person's current fact states is stored in place of the run's answer; `ai_run_answer.kept_reason` and `kept_value` record each difference. It recomputes `company_service` and the scores on `company`, and stamps `ai_run.applied_at`.
+- `ai_run.kind = 'SCORING'` writes rows in `ai_run_answer` and `ai_run_service` and the run's own `fit_score`, `need_score`, `confidence`, and `recommendation`. `input_run_id` names the research run whose dossier it read; NULL means it read its property's accepted facts. A question that the run left unknown (Jev's evidence was weak, or it was not sure either way) is a row of `ai_run_unknown`: a note, and the reason, the leaning and its probability, the evidence score and the threshold, and the question as asked. It has no value, counts in no score, and is not applied. A question that is tied to a fact (`enrichment_key`) is answered by code, with the basis `FACT`, when a fact of a suiting type states an answer; then no model is asked it. A fact that a person entered (`source = 'MANUAL'`, which a fact also gets when a person changes its key or value) beats the research run's; when the two differ, the answer keeps the research's value in `research_value`.
+- Research and scoring need no approval (`andexor-carmen-api`, `specs/073-no-approval/spec.md`). A run with `ai_run.auto_apply` 1 changes its property by itself: research has its facts accepted as it succeeds (`observed_at` is the run's `created_at`), and scoring is applied after its result is stored. `applied_manually` is 1 for a person's apply, and `applied_by` names the person when there is one. `apply_skipped` says why an automatic apply did not happen.
+- Applying a scoring run makes the run's answers its property's `rubric_answer` rows (`source = 'AI'`, `ai_run_id` set). It replaces only the answers to the questions that the run answers; every other current answer stays. It never replaces a `MANUAL` answer or fills a question in `rubric_cleared`, and what a person's current fact states is stored in place of the run's answer; `ai_run_answer.kept_reason` and `kept_value` record each difference. It recomputes the scores of the property and the company's combined scores (`company_service`, `company_offering`), and stamps `ai_run.applied_at`.
 - `rubric_cleared` holds a question that a person cleared. `fact_cleared` holds a fact key whose current fact a person deleted. The current fact of a key is a person's (`MANUAL`) before any other, then the newest; while the key is in `fact_cleared`, only a person's fact can be current. `uptime_percent` is the uptime checker's, and neither rule applies to it. `ai_run_fact.kept_reason` and `kept_value` record where a research fact differs from what a person decided.
 - `agreement.proposals_chosen` is a JSON object with the moment of the last start of each choice of a proposals job that named a result (`<run id>:<0 or 1 for a test>`); `proposals_chosen_at` is the moment of the last such start. A choice holds back only itself.
 - Runs are never updated after they finish, except for `user_rating`, `user_note`, `applied_at`, and fact decisions. That is what makes them comparable.
@@ -176,19 +185,19 @@ An offering is one thing that is sold under a service (`specs/114-offerings/spec
 
 `company_offering` holds how much a company needs an offering: `need_score` and `confidence`, by the formula of a service's Need over the `NEED` questions about the offering. An offering has no Fit of its own. The rows are written with the company's scores, under `score_token`.
 
-## The first score of a company
+## The first score of a property
 
-A company with no score is researched and scored by Carmen itself, once (`specs/112-first-scores/spec.md`). The research run of such a start carries `ai_run.by_first_score`, and the unique index `ai_run_company_id_first_uq` holds one such run for a company. The starts of the last 24 hours are counted from these runs against the setting `first_score.daily_cap`.
+A property with a website and no score is researched and scored by Carmen itself, once (`specs/125-run-rules/spec.md`). The research run of such a start has `ai_run.run_trigger` `FIRST_SCORE`, and the unique index `ai_run_property_id_first_uq` holds one such run for a property. The counted runs of a day are held under the setting `auto_run.daily_cap`.
 
 `company.pipeline_test` is 1 for a company that a test made: Carmen starts no run for it by itself. It is set when the company is made, in the preview alone, and never changes. `import_batch.pipeline_test` hands the mark to every company of an import. Migration `0062` gave the mark to every company that existed then.
 
-## The history of a company's stage
+## The history of a property's stage
 
-`company_stage_history` holds one row for each stage a company came to (`specs/111-stage-history/spec.md`). Triggers on `company` write it: `company_stage_history_first` after an insert, and `company_stage_history_change` after an update that really changed `stage`. A row holds the stage before (none in the first row), the stage after, the company's `recommendation`, `fit_score`, `need_score`, and `lead_service_id` at that moment, and who or what made the change: `source` is a code of `STAGE_CHANGE_SOURCE` (`PERSON`, `AUTOMATIC`), held by a check of the table, `changed_by` is set only with `PERSON`, and `reason` is at most 2000 characters.
+A stage is a property's (`specs/126-properties/spec.md`); a company shows the combined stage of its properties, computed when it is read. `property_stage_history` holds one row for each stage a property came to (`specs/111-stage-history/spec.md`). Triggers on `property` write it: after an insert, and after an update that really changed `stage`. A row holds the stage before (none in the first row), the stage after, the property's `recommendation`, `fit_score`, `need_score`, and `lead_service_id` at that moment, and who or what made the change: `source` is a code of `STAGE_CHANGE_SOURCE` (`PERSON`, `AUTOMATIC`), held by a check of the table, `changed_by` is set only with `PERSON`, and `reason` is at most 2000 characters.
 
-The writer of a stage tells the trigger the source, the person, and the reason in three hand-off columns of `company`: `stage_change_source`, `stage_changed_by`, and `stage_change_reason`, set in the statement that changes the stage. The trigger empties them again, and `company_stage_handoff_unused` empties a hand-off that came with no change, so the three are empty in every row that is read. A stage changed with no hand-off is recorded as `AUTOMATIC`. With no reason, a move to `DISQUALIFIED` takes `disqualified_reason`.
+The writer of a stage tells the trigger the source, the person, and the reason in three hand-off columns of `property`: `stage_change_source`, `stage_changed_by`, and `stage_change_reason`, set in the statement that changes the stage. The trigger empties them again, so the three are empty in every row that is read. A stage changed with no hand-off is recorded as `AUTOMATIC`. With no reason, a move to `DISQUALIFIED` takes `disqualified_reason`.
 
-Rows are only added. `company_stage_history_no_update` refuses every update, and `company_stage_history_no_delete` refuses a delete while the row's company exists. The delete of a company removes its rows through the foreign key. So a migration that makes `company` again (drop and create) copies the history aside first, drops these triggers, and restores the rows and the triggers at its end; otherwise the history is emptied and every company gets a false first row. `from_stage`, `to_stage`, and `recommendation` are copies of the company's columns and carry no SRT check of their own, so that a code retired later never stops a company from leaving a stage.
+Rows are only added: triggers refuse every update, and a delete while the row's property exists. The delete of a property removes its rows through the foreign key. So a migration that makes `property` again (drop and create) copies the history aside first, drops these triggers, and restores the rows and the triggers at its end; otherwise the history is emptied and every property gets a false first row. `from_stage`, `to_stage`, and `recommendation` carry no SRT check of their own, so that a code retired later never stops a property from leaving a stage.
 
 ## The version mark of a company's scores
 

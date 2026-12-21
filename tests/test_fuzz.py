@@ -43,16 +43,17 @@ EXAMPLES = 25  # for each operation and kind of data; the same ones on every run
 # One record of each kind, so that a request reaches past "no such record".
 SEEDS = """
 INSERT INTO app_user (id, email) VALUES ('u1', 'fuzz@test.example');
-INSERT INTO company (id, name, stage, website, domain) VALUES ('c1', 'Acme', 'LEAD', 'https://acme.example', 'acme.example');
+INSERT INTO company (id, name) VALUES ('c1', 'Acme');
+INSERT INTO property (id, company_id, website, domain, kind, stage, is_primary, ownership) VALUES ('p-c1', 'c1', 'https://acme.example', 'acme.example', 'OWN_DOMAIN', 'LEAD', 1, 'CONFIRMED');
 INSERT INTO contact (id, company_id, name) VALUES ('p1', 'c1', 'Ann');
-INSERT INTO deal (id, company_id, name, stage, owner_id) VALUES ('d1', 'c1', 'Renewal', 'QUALIFYING', 'u1');
-INSERT INTO agreement (id, company_id, type, owner_id) VALUES ('a1', 'c1', 'SOW', 'u1');
+INSERT INTO deal (id, property_id, name, stage, owner_id) VALUES ('d1', 'p-c1', 'Renewal', 'QUALIFYING', 'u1');
+INSERT INTO agreement (id, property_id, type, owner_id) VALUES ('a1', 'p-c1', 'SOW', 'u1');
 INSERT INTO task (id, company_id, title, owner_id) VALUES ('t1', 'c1', 'Call', 'u1');
 INSERT INTO activity (id, company_id, kind, body) VALUES ('n1', 'c1', 'CALL', 'Seen');
-INSERT INTO enrichment_fact (id, company_id, key, value, source) VALUES ('f1', 'c1', 'founded', '1999', 'MANUAL');
+INSERT INTO enrichment_fact (id, property_id, key, value, source) VALUES ('f1', 'p-c1', 'founded', '1999', 'MANUAL');
 INSERT INTO document (id, company_id, r2_key, file_name, content_type, size_bytes, sha256, uploaded_by) VALUES ('o1', 'c1', 'c1/o1', 'a.pdf', 'application/pdf', 1, 'x', 'u1');
 INSERT INTO import_batch (id, source, file_name, created_by) VALUES ('i1', 'CSV', 'leads.csv', 'u1');
-INSERT INTO ai_run (id, company_id, kind, ai_model_id, status) SELECT 'r1', 'c1', 'SCORING', id, 'SUCCEEDED' FROM ai_model WHERE provider = 'STUB';
+INSERT INTO ai_run (id, property_id, kind, ai_model_id, status, run_trigger) SELECT 'r1', 'p-c1', 'SCORING', id, 'SUCCEEDED', 'MANUAL' FROM ai_model WHERE provider = 'STUB';
 """
 PATH_IDS = {
     "activity_id": "n1", "agreement_id": "a1", "company_id": "c1", "contact_id": "p1", "deal_id": "d1", "document_id": "o1",

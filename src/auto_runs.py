@@ -27,13 +27,13 @@ NO_CAP = 10**9  # the stub costs nothing
 
 # The condition of FIRST_SCORE, on a property p of a company c: the property has no score and has never had a run, by
 # a person or by Carmen, so it is started once and a failed run is not started again; the company is not archived; and
-# no RESEARCH rule blocks the property (its domain, or its stage: DISQUALIFIED is a built-in rule). A property is a
-# site, so a company with none waits until it has one (specs/126-properties/spec.md, decision 25).
+# no RESEARCH rule blocks the property (its domain, or its stage: DISQUALIFIED is a built-in rule). A property of kind
+# NO_WEBSITE waits until it has a website (specs/126-properties/spec.md, decisions 25 and 28).
 # Binds: 1 for the properties of the pipeline's companies and 0 for all others. The pipeline's start uses the stub,
 # which the rules do not hold: its websites are reserved names.
 SCREENED = screens.blocked("RESEARCH", {"DOMAIN": "p.domain", "PROPERTY_STAGE": "p.stage"})
 ELIGIBLE = (
-    "c.archived_at IS NULL AND p.fit_score IS NULL AND p.need_score IS NULL AND c.pipeline_test = ?"
+    "c.archived_at IS NULL AND p.kind != 'NO_WEBSITE' AND p.fit_score IS NULL AND p.need_score IS NULL AND c.pipeline_test = ?"
     " AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.property_id = p.id)"
     f" AND (c.pipeline_test = 1 OR NOT {SCREENED})"
 )
@@ -50,16 +50,19 @@ CANDIDATES = f"SELECT p.id FROM property p JOIN company c ON c.id = p.company_id
 # ai_run_property_id_first_uq is the last line.
 # Binds: the run's id, the model's id and name, the moment, the property, ELIGIBLE, UNDER_CAP, UNDER_BUDGET.
 START_RESEARCH = (
-    "INSERT OR IGNORE INTO ai_run (id, company_id, property_id, run_trigger, kind, ai_model_id, model_id_used, auto_apply, created_at)"
-    f" SELECT ?, c.id, p.id, '{TRIGGER}', 'RESEARCH', ?, ?, 1, ? FROM property p JOIN company c ON c.id = p.company_id"
+    "INSERT OR IGNORE INTO ai_run (id, property_id, run_trigger, kind, ai_model_id, model_id_used, auto_apply, created_at)"
+    f" SELECT ?, p.id, '{TRIGGER}', 'RESEARCH', ?, ?, 1, ? FROM property p JOIN company c ON c.id = p.company_id"
     f" WHERE p.id = ? AND {ELIGIBLE} AND {UNDER_CAP} AND {UNDER_BUDGET}"
 )
 # The scoring run that waits for the research, with its trigger, and the timeline entry: both only when the research run was made.
 START_SCORING = (
-    "INSERT INTO ai_run (id, company_id, property_id, run_trigger, kind, ai_model_id, model_id_used, input_run_id, auto_apply, created_at)"
-    " SELECT ?, company_id, property_id, run_trigger, 'SCORING', ?, ?, id, 1, ? FROM ai_run WHERE id = ?"
+    "INSERT INTO ai_run (id, property_id, run_trigger, kind, ai_model_id, model_id_used, input_run_id, auto_apply, created_at)"
+    " SELECT ?, property_id, run_trigger, 'SCORING', ?, ?, id, 1, ? FROM ai_run WHERE id = ?"
 )
-ENTRY = "INSERT INTO activity (id, company_id, kind, body) SELECT ?, company_id, 'SYSTEM', ? || (SELECT COALESCE(domain, website) FROM property WHERE id = r.property_id) || ' has no score.' FROM ai_run r WHERE r.id = ?"
+ENTRY = (
+    "INSERT INTO activity (id, company_id, kind, body) SELECT ?, p.company_id, 'SYSTEM', ? || COALESCE(p.domain, p.website) || ' has no score.'"
+    " FROM ai_run r JOIN property p ON p.id = r.property_id WHERE r.id = ?"
+)
 STARTED = "SELECT id FROM ai_run WHERE id IN (SELECT value FROM json_each(?))"
 STUB_RESEARCH = "SELECT * FROM ai_model WHERE provider = 'STUB' AND active = 1 AND can_research = 1 ORDER BY sort_order, id LIMIT 1"
 

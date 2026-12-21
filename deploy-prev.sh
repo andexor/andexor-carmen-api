@@ -169,7 +169,7 @@ done
 RUN="${RANDOM}${RANDOM}"
 # Companies and contacts (specs/002-companies-and-contacts/spec.md).
 JSON=(-H "Content-Type: application/json")
-expect 200 '"domain":"COMPANY_STAGE"' "${BASE}/srt"
+expect 200 '"domain":"PROPERTY_STAGE"' "${BASE}/srt"
 expect 200 '"items":\[\]' "${BASE}/companies?q=smoke-${RUN}.invalid"
 # Longer than a LIKE pattern may be on D1 (specs/071-audit-quality-fixes/spec.md).
 expect 200 '"items":\[\]' "${BASE}/companies?q=a-search-that-is-far-longer-than-fifty-bytes-${RUN}.invalid"
@@ -238,6 +238,9 @@ expect 404 '"error":"NOT_FOUND"' -X POST "${JSON[@]}" -d "{\"company_id\":\"${OW
 expect 200 "\"company_id\":\"${OWNER_B}\"" -X POST "${JSON[@]}" -d "{\"company_id\":\"${OWNER_B}\",\"reason\":\"Smoke move\"}" "${BASE}/properties/${OWNED}/move"
 jq -e '.ownership == "CONFIRMED" and .is_primary == 1' "${BODY}" > /dev/null \
     || { echo "FAILED: the moved property ${OWNED} is not the confirmed primary property of company ${OWNER_B}" >&2; exit 1; }
+# Owner B's property with no website held nothing, so the moved property took its place (decision 28).
+expect 200 '"total":1' "${BASE}/companies/${OWNER_B}/properties"
+expect 200 "\"website\":\"https://own-shop-${RUN}.invalid\"" "${BASE}/companies/${OWNER_B}"
 expect 200 '"reason":"Smoke move"' "${BASE}/properties/${OWNED}/ownership-history"
 jq -e --arg a "${OWNER_A}" '.total == 4 and .items[0].from_company_id == $a' "${BODY}" > /dev/null \
     || { echo "FAILED: the ownership history of property ${OWNED} is not its creation, unconfirming, hold, and move" >&2; exit 1; }
@@ -960,9 +963,11 @@ fi
 expect 200 '"source":"UPTIME_CHECK"' "${BASE}/companies/${UPCO}/facts?key=uptime_percent"
 expect 200 '"checks":1' "${BASE}/companies/${UPCO}/uptime?property_id=${UPSHOP}"
 expect 200 "\"property_id\":\"${UPSHOP}\"" "${BASE}/companies/${UPCO}/facts?key=uptime_percent&property_id=${UPSHOP}"
-# A company with no website cannot be measured, and an unknown company is not found.
+# A company with no website has a property with no website (decision 28), which cannot be measured, and an unknown
+# company is not found.
 expect 201 '"stage":"LEAD"' "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"No site ${STAG}\"}" "${BASE}/companies"
 NOSITE=$(jq -r '.id' "${BODY}")
+expect 200 '"kind":"NO_WEBSITE"' "${BASE}/companies/${NOSITE}/properties"
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${NOSITE}/uptime"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-00000000dead/uptime"
 # The logo (specs/102-company-logo/spec.md). A scheduler run looked for the icon of the new lead's site,

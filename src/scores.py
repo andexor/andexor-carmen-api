@@ -78,7 +78,8 @@ SCORE_TRIES = 5  # enough for five writers of one company at the same moment; me
 
 # What a writer of scores reads of the company. score_writes needs all of it.
 SCORED_COMPANY = (
-    "SELECT id, name, domain, fit_score, need_score, recommendation, score_token, lead_service_id,"
+    "SELECT id, name, (SELECT p.domain FROM property p WHERE p.company_id = company.id AND p.is_primary = 1) AS domain,"
+    " fit_score, need_score, recommendation, score_token, lead_service_id,"
     " (SELECT name FROM service WHERE id = company.lead_service_id) AS lead_service_name FROM company"
 )
 
@@ -103,7 +104,11 @@ SCORED_PROPERTIES = "SELECT id, company_id, is_primary, created_at, ownership FR
 
 
 # The answers of every property of a company, which a writer of its scores reads with SCORED_COMPANY.
-COMPANY_ANSWERS = "SELECT property_id, criterion_id, value FROM rubric_answer WHERE company_id = ? AND property_id IS NOT NULL"
+COMPANY_ANSWERS = "SELECT property_id, criterion_id, value FROM rubric_answer WHERE property_id IN (SELECT id FROM property WHERE company_id = ?)"
+
+
+# The companies with an answer, which a rescoring of all reads.
+ANSWERED = "SELECT p.company_id FROM rubric_answer a JOIN property p ON p.id = a.property_id"
 
 
 def answers_by_property(rows: list[Row]) -> dict[str, dict[str, Any]]:
@@ -198,8 +203,7 @@ def score_writes(request: Request, company: Row, scores: Row) -> list[Any]:
 
 async def rescore_company(request: Request, company_id: str) -> None:
     """Recompute and store one company's scores from what is stored: after a change that moves its combined scores and
-    no answer, such as the removal of a property (specs/126-properties/spec.md). A company with no property has no
-    score. It never raises: the change is stored, and a failure is in the Worker log, until the next rescoring."""
+    no answer, such as the removal of a property (specs/126-properties/spec.md). It never raises: the change is stored, and a failure is in the Worker log, until the next rescoring."""
     database = db(request)
     for attempt in range(SCORE_TRIES):
         company: Row | None = None
@@ -522,9 +526,9 @@ async def rescore_all(request: Request) -> int:
     for _ in range(SCORE_TRIES):
         criteria, services, thresholds, (rows, found, holdings) = await read_for_scoring(
             database,
-            database.prepare("SELECT company_id, property_id, criterion_id, value, points FROM rubric_answer WHERE property_id IS NOT NULL"),
-            database.prepare(f"{SCORED_COMPANY} WHERE id IN (SELECT company_id FROM rubric_answer WHERE property_id IS NOT NULL)"),
-            database.prepare(f"{SCORED_PROPERTIES} WHERE company_id IN (SELECT company_id FROM rubric_answer WHERE property_id IS NOT NULL)"),
+            database.prepare("SELECT p.company_id, a.property_id, a.criterion_id, a.value, a.points FROM rubric_answer a JOIN property p ON p.id = a.property_id"),
+            database.prepare(f"{SCORED_COMPANY} WHERE id IN ({ANSWERED})"),
+            database.prepare(f"{SCORED_PROPERTIES} WHERE company_id IN ({ANSWERED})"),
         )
         by_id = {criterion["id"]: criterion for criterion in criteria}
         answers = answers_by_property(rows)

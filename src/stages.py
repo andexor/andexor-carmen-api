@@ -62,11 +62,12 @@ def reason_of(body: dict[str, Any]) -> str | None:
 
 
 def property_label(property_: Row) -> str:
-    return f"the property {property_.get('domain') or property_.get('website') or property_['id']}"
+    """How a sentence names a property: its domain, else its website, else that it has none (NO_WEBSITE)."""
+    return f"the property {property_.get('domain') or property_.get('website') or 'with no website'}"
 
 
 # The words of a property in SQL, as property_label gives them.
-LABEL_SQL = "'the property ' || COALESCE(domain, website, id)"
+LABEL_SQL = "'the property ' || COALESCE(domain, website, 'with no website')"
 
 
 def property_stage_move(request: Request, company_id: str, property_id: str, old: str, new: str, why: str, sure: bool = True) -> list[Any]:

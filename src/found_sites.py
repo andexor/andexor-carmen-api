@@ -41,8 +41,8 @@ SCHEDULER_RUNS = 20  # the most runs the scheduler queues at once
 # A research run whose found sites are checked: its result is the company's (one research model, applied by itself),
 # never a comparison, which changes nothing.
 RUN = (
-    "SELECT r.id, r.company_id, r.property_id, r.kind, r.status, r.auto_apply, r.sites_checked_at, c.name AS company_name, c.pipeline_test"
-    " FROM ai_run r JOIN company c ON c.id = r.company_id WHERE r.id = ?"
+    "SELECT r.id, p.company_id, r.property_id, r.kind, r.status, r.auto_apply, r.sites_checked_at, c.name AS company_name, c.pipeline_test"
+    " FROM ai_run r JOIN property p ON p.id = r.property_id JOIN company c ON c.id = p.company_id WHERE r.id = ?"
 )
 FOUND = "SELECT value, notes, source_url FROM ai_run_fact WHERE ai_run_id = ? AND key = ? ORDER BY id"
 PROPERTIES = "SELECT id, website, domain, kind, ownership FROM property WHERE company_id = ? ORDER BY is_primary DESC, created_at, id"

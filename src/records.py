@@ -49,6 +49,11 @@ COMPANY_FIELDS: dict[str, type] = {
     ),
     "employee_count": int,
 }
+# The fields of a company's create and edit that are its primary property's (specs/126-properties/spec.md): a company has
+# no website, stage, or reason of its own (migration 0086).
+ON_PRIMARY_PROPERTY = ("website", "stage", "disqualified_reason")
+# The columns of the company itself among its fields.
+COMPANY_COLUMNS: dict[str, type] = {column: kind for column, kind in COMPANY_FIELDS.items() if column not in ON_PRIMARY_PROPERTY}
 CONTACT_FIELDS: dict[str, type] = {
     **dict.fromkeys(("name", "title", "email", "phone", "role", "notes"), str),
     "is_primary": bool,
@@ -396,7 +401,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "owner_id": ("app_user", "COALESCE(display_name, 'a user with no name')"),
     "contact_id": ("contact", "COALESCE(name, email)"),
     "primary_contact_id": ("contact", "COALESCE(name, email)"),
-    "company_id": ("company", "COALESCE(name, domain)"),
+    "company_id": ("company", "COALESCE(name, (SELECT p.domain FROM property p WHERE p.company_id = company.id AND p.is_primary = 1))"),
     "property_id": ("property", "COALESCE(domain, website)"),
     "deal_id": ("deal", "name"),
     "agreement_id": ("agreement", "COALESCE(title, type)"),
@@ -406,7 +411,7 @@ LINKS: dict[str, tuple[str, str]] = {
     "offering_ids": ("service_offering", "name"),
     "ai_run_id": ("ai_run", "'the report of ' || substr(created_at, 1, 10)"),  # the report a question is about
 }
-SWITCHES = frozenset({"by_proposals", "by_first_score", "pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search", "scored"})
+SWITCHES = frozenset({"pipeline_test", "is_primary", "offered", "active", "can_research", "can_score", "web_search", "scored"})
 
 
 def field_label(column: str) -> str:

@@ -14,18 +14,6 @@ entity activity {
   * company_id : TEXT <<FK>>
 }
 
-entity agreement {
-  * id : TEXT <<PK>>
-  --
-  * company_id : TEXT <<FK>>
-}
-
-entity ai_run {
-  * id : TEXT <<PK>>
-  --
-  * company_id : TEXT <<FK>>
-}
-
 entity app_user {
   * id : TEXT <<PK>>
 }
@@ -34,9 +22,6 @@ entity company {
   * id : TEXT <<PK>>
   --
     name : TEXT
-    website : TEXT
-    domain : TEXT
-  * stage : TEXT <<SRT COMPANY_STAGE>>
   * source : TEXT <<SRT LEAD_SOURCE>>
     source_ref : TEXT
     import_batch_id : TEXT <<FK>>
@@ -56,23 +41,16 @@ entity company {
     need_score : INTEGER
     confidence : INTEGER
     recommendation : TEXT <<SRT RECOMMENDATION>>
+    lead_service_id : TEXT <<FK>>
     scored_at : TEXT
-    disqualified_reason : TEXT
+    score_token : TEXT
     owner_id : TEXT <<FK>>
+  * geographic_scale : TEXT <<SRT GEOGRAPHIC_SCALE>>
+  * geographic_scale_by_person : INTEGER
+  * pipeline_test : INTEGER
   * created_at : TEXT
   * updated_at : TEXT
     archived_at : TEXT
-    score_token : TEXT
-    logo_website : TEXT
-    logo_at : TEXT
-    logo_key : TEXT
-  * geographic_scale : TEXT <<SRT GEOGRAPHIC_SCALE>>
-  * geographic_scale_by_person : INTEGER
-    lead_service_id : TEXT <<FK>>
-    stage_change_source : TEXT <<SRT STAGE_CHANGE_SOURCE>>
-    stage_changed_by : TEXT <<FK>>
-    stage_change_reason : TEXT
-  * pipeline_test : INTEGER
 }
 
 entity company_note {
@@ -91,19 +69,7 @@ entity company_service {
   * service_id : TEXT <<PK>> <<FK>>
 }
 
-entity company_stage_history {
-  * id : TEXT <<PK>>
-  --
-  * company_id : TEXT <<FK>>
-}
-
 entity contact {
-  * id : TEXT <<PK>>
-  --
-  * company_id : TEXT <<FK>>
-}
-
-entity deal {
   * id : TEXT <<PK>>
   --
   * company_id : TEXT <<FK>>
@@ -112,16 +78,6 @@ entity deal {
 entity document {
   * id : TEXT <<PK>>
   --
-  * company_id : TEXT <<FK>>
-}
-
-entity enrichment_fact {
-  * id : TEXT <<PK>>
-  --
-  * company_id : TEXT <<FK>>
-}
-
-entity fact_cleared {
   * company_id : TEXT <<FK>>
 }
 
@@ -146,22 +102,9 @@ entity property_not_related {
   * host : TEXT <<PK>>
 }
 
-entity property_removed {
-  * company_id : TEXT <<PK>> <<FK>>
-  * host : TEXT <<PK>>
-}
-
 entity qna {
   * id : TEXT <<PK>>
   --
-  * company_id : TEXT <<FK>>
-}
-
-entity rubric_answer {
-  * company_id : TEXT <<FK>>
-}
-
-entity rubric_cleared {
   * company_id : TEXT <<FK>>
 }
 
@@ -175,35 +118,18 @@ entity task {
     company_id : TEXT <<FK>>
 }
 
-entity uptime_check {
-  * id : TEXT <<PK>>
-  --
-  * company_id : TEXT <<FK>>
-}
-
 activity }o--|| company : company_id
-agreement }o--|| company : company_id
-ai_run }o--|| company : company_id
-company }o--o| app_user : stage_changed_by
-company }o--o| service : lead_service_id
 company }o--o| app_user : owner_id
+company }o--o| service : lead_service_id
 company }o--o| import_batch : import_batch_id
 company_note }o--|| company : company_id
 company_offering }o--|| company : company_id
 company_service }o--|| company : company_id
-company_stage_history }o--|| company : company_id
 contact }o--|| company : company_id
-deal }o--|| company : company_id
 document }o--|| company : company_id
-enrichment_fact }o--|| company : company_id
-fact_cleared }o--|| company : company_id
 ownership_conflict }o--|| company : company_id
 property }o--|| company : company_id
 property_not_related }o--|| company : company_id
-property_removed }o--|| company : company_id
 qna }o--|| company : company_id
-rubric_answer }o--|| company : company_id
-rubric_cleared }o--|| company : company_id
 task }o--o| company : company_id
-uptime_check }o--|| company : company_id
 @enduml

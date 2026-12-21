@@ -23,7 +23,6 @@ entity company
 entity company_note
 entity company_offering
 entity company_service
-entity company_stage_history
 entity contact
 entity deal
 entity deal_service
@@ -39,7 +38,6 @@ entity property
 entity property_not_related
 entity property_offering
 entity property_ownership_history
-entity property_removed
 entity property_service
 entity property_stage_history
 entity public_suffix
@@ -64,20 +62,18 @@ activity }o--o| app_user
 activity }o--o| contact
 activity }o--o| deal
 activity }o--|| company
-agreement }o--o| property
 agreement }o--o| app_user
 agreement }o--o| agreement
 agreement }o--o| deal
-agreement }o--|| company
+agreement }o--|| property
 agreement_service }o--|| service
 agreement_service }o--|| agreement
-ai_run }o--o| property
+ai_run }o--o| app_user
+ai_run }o--o| app_user
 ai_run }o--o| service
-ai_run }o--o| app_user
-ai_run }o--o| app_user
 ai_run }o--o| ai_run
 ai_run }o--|| ai_model
-ai_run }o--|| company
+ai_run }o--|| property
 ai_run_answer }o--|| rubric_criterion
 ai_run_answer }o--|| ai_run
 ai_run_fact }o--|| ai_run
@@ -87,7 +83,6 @@ ai_run_unknown }o--|| rubric_criterion
 ai_run_unknown }o--|| ai_run
 company }o--o| app_user
 company }o--o| service
-company }o--o| app_user
 company }o--o| import_batch
 company_note }o--o| app_user
 company_note }o--|| company
@@ -97,26 +92,20 @@ company_offering }o--|| company
 company_service }o--o| property
 company_service }o--|| service
 company_service }o--|| company
-company_stage_history }o--o| service
-company_stage_history }o--o| app_user
-company_stage_history }o--|| company
 contact }o--o| import_batch
 contact }o--|| company
-deal }o--o| property
 deal }o--o| app_user
 deal }o--o| contact
-deal }o--|| company
+deal }o--|| property
 deal_service }o--|| service
 deal_service }o--|| deal
 document }o--o| app_user
 document }o--o| agreement
 document }o--|| company
-enrichment_fact }o--o| property
 enrichment_fact }o--o| ai_run
-enrichment_fact }o--|| company
+enrichment_fact }o--|| property
 fact_cleared }o--o| app_user
-fact_cleared }o--o| property
-fact_cleared }o--|| company
+fact_cleared }o--|| property
 import_batch }o--o| app_user
 notification }o--o| agreement
 ownership_conflict }o--o| app_user
@@ -134,30 +123,24 @@ property_offering }o--|| service_offering
 property_offering }o--|| property
 property_ownership_history }o--o| app_user
 property_ownership_history }o--|| property
-property_removed }o--o| app_user
-property_removed }o--|| company
 property_service }o--|| service
 property_service }o--|| property
 property_stage_history }o--o| service
 property_stage_history }o--o| app_user
 property_stage_history }o--|| property
-qna }o--|| ai_run
-qna }o--o| ai_run
-qna }o--|| ai_run
-qna }o--o| ai_run
 qna }o--o| app_user
+qna }o--o| ai_run
+qna }o--o| ai_run
 qna }o--|| company
 qna_answer }o--o| app_user
 qna_answer }o--|| qna
 rubric_answer }o--o| app_user
 rubric_answer }o--o| ai_run
 rubric_answer }o--|| rubric_criterion
-rubric_answer }o--o| property
-rubric_answer }o--|| company
+rubric_answer }o--|| property
 rubric_cleared }o--o| app_user
 rubric_cleared }o--|| rubric_criterion
-rubric_cleared }o--o| property
-rubric_cleared }o--|| company
+rubric_cleared }o--|| property
 rubric_criterion_offering }o--|| service_offering
 rubric_criterion_offering }o--|| rubric_criterion
 rubric_criterion_service }o--|| service
@@ -168,7 +151,6 @@ task }o--o| app_user
 task }o--o| agreement
 task }o--o| deal
 task }o--o| company
-uptime_check }o--o| property
-uptime_check }o--|| company
+uptime_check }o--|| property
 user_preference }o--o| app_user
 @enduml

@@ -63,6 +63,7 @@ from core import (
     read_page,
     Cursor,
     FACT_COLUMNS,
+    FACT_COMPANY,
     MOVED,
     CHECKER_FACTS,
     COMPANY_ROW,
@@ -124,7 +125,9 @@ from records import (
     AUTOMATIC_KINDS,
     BadBody,
     COMPANY_CODES,
+    COMPANY_COLUMNS,
     COMPANY_FIELDS,
+    ON_PRIMARY_PROPERTY,
     CONTACT_CODES,
     CONTACT_FIELDS,
     CRITERION_CODES,
@@ -312,7 +315,9 @@ def company_where(chosen: dict[str, list[str]], needs: list[str], owner_id: str 
         digits = phone_digits(q)
         where.append(
             # Not LIKE: D1 refuses a LIKE pattern over 50 bytes. The database lowercases both sides.
-            f"(instr(lower(name), lower(?)) OR instr(lower(domain), lower(?)) OR {phone_match('company.phone')}"
+            "(instr(lower(name), lower(?))"
+            " OR EXISTS (SELECT 1 FROM property WHERE property.company_id = company.id AND instr(lower(property.domain), lower(?)))"
+            f" OR {phone_match('company.phone')}"
             f" OR EXISTS (SELECT 1 FROM contact WHERE contact.company_id = company.id AND {CONTACT_MATCH}))"
         )
         params += [q, q, digits, digits, q, q, digits, digits]
@@ -369,7 +374,7 @@ def several(description: str) -> Any:
 
 
 # Declared in the annotation, so that the default is a plain value and a handler can be called by a test.
-Stages = Annotated[list[str] | None, several("Only companies in this combined stage, a code of the SRT domain PROPERTY_STAGE: DISQUALIFIED when any property is, else the most advanced stage of its properties; LEAD for a company with no property.")]
+Stages = Annotated[list[str] | None, several("Only companies in this combined stage, a code of the SRT domain PROPERTY_STAGE: DISQUALIFIED when any property is, else the most advanced stage of its properties.")]
 Sources = Annotated[list[str] | None, several("Only companies from this source, a code of the SRT domain LEAD_SOURCE.")]
 Recommendations = Annotated[list[str] | None, several("Only companies with this code of the SRT domain RECOMMENDATION. UNKNOWN is the companies with none yet.")]
 Scales = Annotated[list[str] | None, several("Only companies with this code of the SRT domain GEOGRAPHIC_SCALE: LOCAL, REGIONAL, NATIONAL, INTERNATIONAL, or UNKNOWN.")]
@@ -391,9 +396,9 @@ SortOrder = Annotated[
 # specs/110-service-scores/spec.md, specs/126-properties/spec.md).
 # Binds: the ids of the companies, as one JSON list.
 REASON_ANSWERS = (
-    "SELECT a.company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json"
-    " FROM rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id JOIN company o ON o.id = a.company_id"
-    " WHERE a.company_id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND c.scored = 1"
+    "SELECT o.id AS company_id, a.value, a.points, c.id, c.section, c.prompt, c.answer_type, c.weight, c.sort_order, c.config_json"
+    " FROM company o JOIN rubric_answer a JOIN rubric_criterion c ON c.id = a.criterion_id"
+    " WHERE o.id IN (SELECT value FROM json_each(?)) AND c.active = 1 AND c.scored = 1"
     # the answers of the property the company's scores are from, else of its primary property (specs/126-properties/spec.md)
     " AND a.property_id = COALESCE((SELECT property_id FROM company_service WHERE company_id = o.id AND service_id = o.lead_service_id),"
     " (SELECT id FROM property WHERE company_id = o.id AND is_primary = 1))"
@@ -533,12 +538,15 @@ async def company_facets(
     return JSONResponse(answer)
 
 
-# The company that holds the site, archived or not: its own domain, or a property with the domain or, for a
-# platform page, the page itself (specs/126-properties/spec.md, FR-007). Binds: the domain, or the page when it has none.
-HOLDS_SITE = "((archived_at IS NULL AND domain = ?1) OR id IN (SELECT company_id FROM property WHERE domain = ?1 OR (kind = 'PLATFORM_PAGE' AND website = ?1)))"
+# The company that holds the site, archived or not: a property with the domain or, for a platform page, the page itself
+# (specs/126-properties/spec.md, FR-007). Binds: the domain, or the page when it has none.
+HOLDS_SITE = "id IN (SELECT company_id FROM property WHERE domain = ?1 OR (kind = 'PLATFORM_PAGE' AND website = ?1))"
+# The company from the same record of the same source, which the unique index company_source_source_ref_active_uq holds
+# to one among the unarchived. Binds: [source, source_ref] as one JSON list.
+SAME_SOURCE = "source_ref IS NOT NULL AND source = json_extract(?1, '$[0]') AND source_ref = json_extract(?1, '$[1]')"
 
 
-@app.post("/api/v1/companies", response_model=models.Company, status_code=201)
+@app.post("/api/v1/companies", response_model=contract.CompanyOut, status_code=201)
 @action(WRITE)
 @takes(contract.CompanyCreateBody)
 async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse:
@@ -554,18 +562,15 @@ async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse
     except BadBody as e:
         return failed(request, "read_company", e)
     values["id"] = str(uuid.uuid4())
-    # The stage and its reason are the primary property's: a company has no stage of its own, and one with no website
-    # has no property and is a LEAD (specs/126-properties/spec.md, decisions 5 and 25).
-    stage, reason = values.pop("stage", None), values.pop("disqualified_reason", None)
-    if not values.get("website") and (stage not in (None, "LEAD") or reason):
-        return failed(request, "read_company", BadBody("a stage other than LEAD needs a website: a company with no property is a LEAD"))
+    # The website, the stage, and its reason are the primary property's, which every company has, of kind NO_WEBSITE
+    # while its website is not known (specs/126-properties/spec.md, decisions 5 and 28).
+    website, stage, reason = values.pop("website", None), values.pop("stage", None), values.pop("disqualified_reason", None)
     try:
-        found = await properties.match(db(request), values.get("website")) if values.get("website") else None
+        found = await properties.match(db(request), website) if website else None
     except Exception as e:
         return failed(request, "match_property", e)
     if found and (other := properties.other_company(found, None)):
         return held_by(request, other)
-    values["domain"] = found.site.domain if found else None
     if test:
         values["pipeline_test"] = 1
     if values.get("geographic_scale"):
@@ -585,7 +590,9 @@ async def create_company(request: Request, body: dict[str, Any]) -> JSONResponse
         row = results[-1]["results"][0]
     except Exception as e:
         if db_status(e) == 409:
-            return await duplicate(request, HOLDS_SITE, values["domain"] or values.get("website"), archived_too=True)
+            if found:
+                return await duplicate(request, HOLDS_SITE, found.site.domain or website, archived_too=True)
+            return await duplicate(request, SAME_SOURCE, json.dumps([values.get("source") or "MANUAL", values.get("source_ref")]))
         return failed(request, "insert_company", e)
     # A new property has no score: Carmen researches and scores it by itself (specs/125-run-rules/spec.md, FR-014).
     # The company is stored whatever happens here; the scheduler starts what this could not.
@@ -622,7 +629,7 @@ async def get_company(request: Request, company_id: str) -> JSONResponse:
     )
 
 
-@app.patch("/api/v1/companies/{company_id}", response_model=models.Company)
+@app.patch("/api/v1/companies/{company_id}", response_model=contract.CompanyOut)
 @action(WRITE)
 @takes(contract.CompanyEdit)
 @reread
@@ -632,37 +639,34 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
         reason = stages.reason_of(body)  # why the stage changes, for its history (specs/111-stage-history/spec.md)
     except BadBody as e:
         return failed(request, "read_company", e)
-    # The stage and its reason are the primary property's, as the website is (specs/126-properties/spec.md, FR-014): the
-    # company has no stage of its own. Another property's stage is changed on the property.
-    door = {column: values.pop(column) for column in ("stage", "disqualified_reason") if column in values}
+    # The website, the stage, and its reason are the primary property's (specs/126-properties/spec.md, FR-014): the
+    # company has none of its own. Another property's are changed on the property.
+    door = {column: values.pop(column) for column in ON_PRIMARY_PROPERTY if column in values}
     database = db(request)
     try:
         current = await database.prepare(f"SELECT {COMPANY_ROW} FROM company WHERE id = ?").bind(company_id).first()
         primary = await database.prepare("SELECT * FROM property WHERE company_id = ? AND is_primary = 1").bind(company_id).first()
-        found = await properties.match(database, values["website"]) if values.get("website") else None
+        found = await properties.match(database, door["website"]) if door.get("website") else None
     except Exception as e:
         return failed(request, "load_company", e)
-    if not current:
+    if not current or not primary:
         return error(request, 404)
-    if door and not primary:
-        # A company with no property is a LEAD, and has no stage to change until it has a website (decision 25).
-        return error(request, 409)
-    if "website" in values:
-        values["domain"] = found.site.domain if found else None
     if not values and not door:
         return JSONResponse(current)
 
     # Only a changed code is checked, so a company that holds a retired code can still be edited.
     changed = {column: value for column, value in values.items() if value != current[column]}
-    moved = {column: value for column, value in door.items() if primary and value != primary[column]}
+    moved = {column: value for column, value in door.items() if value != primary[column]}
     try:
         column = await unknown_code(database, {**changed, **moved}, COMPANY_CODES)
     except Exception as e:
         return failed(request, "check_company_codes", e)
     if column:
         return error(request, 400)
-    if found and changed.get("website") and (other := properties.other_company(found, company_id)):
+    if found and moved.get("website") and (other := properties.other_company(found, company_id)):
         return held_by(request, other)
+    if found and moved.get("website") and found.property_id and found.property_id != primary["id"]:
+        return held_by(request, company_id, found.property_id)  # another property of this company is that site
 
     # A scale a person names is theirs from then on: research never replaces it (specs/104-geographic-scale/spec.md).
     # That holds also for the value the company already has: naming UNKNOWN says "do not guess".
@@ -684,15 +688,17 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
     # The mark is no field of the entry, so it is added after audit read the change.
     if changed or mark:
         statements.append(update(database, "company", {**changed, **mark}, company_id))
-    if primary and "disqualified_reason" in moved:
-        label = stages.property_label(primary)
-        statements += await audit(request, label, company_id, primary, {"disqualified_reason": moved["disqualified_reason"]}, guard=("property", primary["id"]))
+    site = {"website": found.site.website, "domain": found.site.domain} if found else {"website": None, "domain": None}
+    edits = {**({"disqualified_reason": moved["disqualified_reason"]} if "disqualified_reason" in moved else {}), **(site if "website" in moved else {})}
+    if edits:
+        statements += await audit(request, stages.property_label(primary), company_id, primary, edits, guard=("property", primary["id"]))
+    if "disqualified_reason" in moved:
         statements.append(update(database, "property", {"disqualified_reason": moved["disqualified_reason"]}, primary["id"]))
-    if primary and "stage" in moved:
+    if "stage" in moved:
         # Its own guard, entry, and statement, which also tells the history who changed it and why.
         statements += properties.stage_statements(request, primary, moved["stage"], reason)
-    if "website" in changed or "domain" in changed:
-        # The website is the primary property's (specs/126-properties/spec.md), made with it when it is the first.
+    if "website" in moved:
+        # The website is the primary property's (specs/126-properties/spec.md), NO_WEBSITE when it is cleared.
         statements += properties.primary_writes(database, company_id, found.site if found else None, request.state.identity["id"], properties.entered_by(request.state.identity))
     # Read in the same batch, after the triggers: a stage's hand-off columns are empty again by then.
     statements.append(database.prepare(f"SELECT {COMPANY_ROW} FROM company WHERE id = ?").bind(company_id))
@@ -700,13 +706,13 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
         results = await database.batch(statements)
         row = results[-1]["results"][0]
     except Exception as e:
-        if db_status(e) == 409 and values.get("website"):
-            again = await properties.match(database, values["website"])
+        if db_status(e) == 409 and moved.get("website"):
+            again = await properties.match(database, moved["website"])
             return held_by(request, again.company_id or company_id, again.property_id)
         return failed(request, "update_company", e)
     # A property that waited for a website is started the moment it gets one (specs/125-run-rules/spec.md, FR-014).
     # start decides in its own statement whether it still may: a property with a score or a run is left alone.
-    if changed.get("website"):
+    if moved.get("website"):
         await auto_runs.after_write(request.scope["env"], company_id)  # never raises: the edit is stored
     return JSONResponse(row)
 
@@ -716,7 +722,7 @@ async def update_company(request: Request, company_id: str, body: dict[str, Any]
 @reread
 async def delete_company(request: Request, company_id: str) -> Response:
     sql = (
-        "SELECT *, (SELECT COUNT(*) FROM agreement WHERE company_id = ?1)"
+        f"SELECT {COMPANY_ROW}, (SELECT COUNT(*) FROM agreement a JOIN property p ON p.id = a.property_id WHERE p.company_id = ?1)"
         " + (SELECT COUNT(*) FROM document WHERE company_id = ?1) AS blocked FROM company WHERE id = ?1"
     )
     try:
@@ -736,7 +742,7 @@ async def delete_company(request: Request, company_id: str) -> Response:
         # The timeline is deleted with the company, so the Worker log is the only record of this delete.
         # audit names the owner and keeps the stored values in the line; with no company it gives only the guard, so
         # the delete is written only while the company still holds all of that.
-        guard = await audit(request, company_label(row), None, {"id": company_id, **held(row, COMPANY_FIELDS)}, None, guard=("company", company_id))
+        guard = await audit(request, company_label(row), None, {"id": company_id, **held(row, COMPANY_COLUMNS)}, None, guard=("company", company_id))
         # Everything else under the company goes with it: the foreign keys cascade. The icon is named by the row as it
         # is deleted: the logo job may have stored a new one since the read.
         # The icons of its properties go with them, named in the same transaction.
@@ -744,10 +750,10 @@ async def delete_company(request: Request, company_id: str) -> Response:
             [
                 *guard,
                 db(request).prepare("SELECT logo_key FROM property WHERE company_id = ? AND logo_key IS NOT NULL").bind(company_id),
-                db(request).prepare("DELETE FROM company WHERE id = ? RETURNING logo_key").bind(company_id),
+                db(request).prepare("DELETE FROM company WHERE id = ? RETURNING id").bind(company_id),
             ]
         )
-        gone: list[Row] = results[-2]["results"] + results[-1]["results"] if results[-1]["results"] else []
+        gone: list[Row] = results[-2]["results"] if results[-1]["results"] else []
     except Exception as e:
         return failed_delete(request, "delete_company", e)
     await logos.remove(request.scope["env"], [row["logo_key"] for row in gone])  # the row first, then the object; never raises
@@ -784,19 +790,19 @@ async def set_archived(request: Request, company_id: str, archive: bool) -> JSON
         row = results[-1]["results"][0]
     except Exception as e:
         if db_status(e) == 409:
-            return await duplicate(request, "domain = (SELECT domain FROM company WHERE id = ?)", company_id)
+            return await duplicate(request, SAME_SOURCE, json.dumps([current["source"], current["source_ref"]]))
         return failed(request, "archive_company", e)
     return JSONResponse(row)
 
 
-@app.post("/api/v1/companies/{company_id}/archive", response_model=models.Company)
+@app.post("/api/v1/companies/{company_id}/archive", response_model=contract.CompanyOut)
 @action(WRITE)
 @reread
 async def archive_company(request: Request, company_id: str) -> JSONResponse:
     return await set_archived(request, company_id, True)
 
 
-@app.post("/api/v1/companies/{company_id}/unarchive", response_model=models.Company)
+@app.post("/api/v1/companies/{company_id}/unarchive", response_model=contract.CompanyOut)
 @action(WRITE)
 @reread
 async def unarchive_company(request: Request, company_id: str) -> JSONResponse:
@@ -994,7 +1000,7 @@ async def outside_company(database: Any, values: Values, company_id: str) -> str
     """The first link whose record is not under the company, or None."""
     for column, table in ACTIVITY_LINKS.items():
         if values.get(column) is not None:
-            sql = f"SELECT 1 AS found FROM {table} WHERE id = ? AND company_id = ?"
+            sql = UNDER_COMPANY[table] if table in UNDER_COMPANY else f"SELECT 1 AS found FROM {table} WHERE id = ? AND company_id = ?"
             if not await database.prepare(sql).bind(values[column], company_id).first():
                 return column
     return None
@@ -1153,7 +1159,8 @@ async def linked_company(database: Any, task: Values) -> str | None:
     for column, table in TASK_LINKS.items():
         if task.get(column) is None:
             continue
-        row = await database.prepare(f"SELECT company_id FROM {table} WHERE id = ?").bind(task[column]).first()
+        sql = f"SELECT p.company_id FROM {table} t JOIN property p ON p.id = t.property_id WHERE t.id = ?"
+        row = await database.prepare(sql).bind(task[column]).first()
         if not row:
             raise BadBody(f"{column} is unknown")
         company_id = company_id or row["company_id"]
@@ -1652,7 +1659,7 @@ async def recompute_scores(request: Request) -> JSONResponse:
     # asked (specs/052-recompute-on-queue/spec.md). The answer is how many companies will be rescored.
     database = db(request)
     try:
-        counting = database.prepare("SELECT COUNT(DISTINCT company_id) AS companies FROM rubric_answer")
+        counting = database.prepare("SELECT COUNT(DISTINCT p.company_id) AS companies FROM rubric_answer a JOIN property p ON p.id = a.property_id")
         results = await database.batch([rescore_mark(database), counting])
         count = results[1]["results"][0]["companies"]
     except Exception as e:
@@ -1987,7 +1994,7 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
     if not exists:
         return error(request, 404)
     if not property_id:
-        log_error(request, "read_answers", RuntimeError("the company has no property, so its questions have no answers yet"))
+        log_error(request, "read_answers", RuntimeError("the company has no primary property, which every company has (decision 28)"))
         return error(request, 409)
     for attempt in range(SCORE_TRIES):
         try:
@@ -2055,10 +2062,10 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                     if given_back and value_back is not None and earned is not None:
                         answers[cid] = value_back
                         sql = (
-                            "INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source, ai_run_id, answered_by)"
-                            " VALUES (?, ?, ?, ?, ?, 'AI', ?, ?)"
+                            "INSERT INTO rubric_answer (property_id, criterion_id, value, points, source, ai_run_id, answered_by)"
+                            " VALUES (?, ?, ?, ?, 'AI', ?, ?)"
                         )
-                        statements.append(database.prepare(sql).bind(company_id, property_id, cid, value_back, earned, given_back["ai_run_id"], caller))
+                        statements.append(database.prepare(sql).bind(property_id, cid, value_back, earned, given_back["ai_run_id"], caller))
                     if old is not None and old != answers.get(cid):
                         before[cid], after[cid] = old, answers.get(cid)
                     notes.append(f"The question {criterion['prompt']} was handed back to automation.")
@@ -2073,8 +2080,8 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                         continue
                     else:
                         notes.append(f"The question {criterion['prompt']} is to stay unanswered.")
-                    remember = "INSERT OR IGNORE INTO rubric_cleared (company_id, property_id, criterion_id, cleared_by) VALUES (?, ?, ?, ?)"
-                    statements.append(database.prepare(remember).bind(company_id, property_id, cid, caller))
+                    remember = "INSERT OR IGNORE INTO rubric_cleared (property_id, criterion_id, cleared_by) VALUES (?, ?, ?)"
+                    statements.append(database.prepare(remember).bind(property_id, cid, caller))
                     continue
                 if cid in cleared:
                     statements.append(forget)
@@ -2091,13 +2098,13 @@ async def set_answers(request: Request, company_id: str, body: dict[str, Any]) -
                     before[criterion["id"]], after[criterion["id"]] = answers[criterion["id"]], text
                 answers[criterion["id"]] = text
                 sql = (
-                    "INSERT INTO rubric_answer (company_id, property_id, criterion_id, value, points, source, answered_by)"
-                    " VALUES (?, ?, ?, ?, ?, 'MANUAL', ?) ON CONFLICT (property_id, criterion_id) DO UPDATE SET"
+                    "INSERT INTO rubric_answer (property_id, criterion_id, value, points, source, answered_by)"
+                    " VALUES (?, ?, ?, ?, 'MANUAL', ?) ON CONFLICT (property_id, criterion_id) DO UPDATE SET"
                     " value = excluded.value, points = excluded.points, source = 'MANUAL', ai_run_id = NULL,"
                     f" answered_by = excluded.answered_by, answered_at = {NOW}"
                 )
                 caller = request.state.identity["id"]
-                statements.append(database.prepare(sql).bind(company_id, property_id, criterion["id"], text, earned, caller))
+                statements.append(database.prepare(sql).bind(property_id, criterion["id"], text, earned, caller))
             scores = score_company(criteria, {**answers_by_property(every), property_id: answers}, services, thresholds, holdings)
         except BadBody as e:
             return failed(request, "read_answers", e)
@@ -2167,7 +2174,7 @@ async def list_facts(
     cursor: Cursor = 0,
     property_id: ForProperty = None,
 ) -> JSONResponse:
-    """The facts of one property of the company (specs/126-properties/spec.md). A company with no property has none."""
+    """The facts of one property of the company (specs/126-properties/spec.md)."""
     if latest:
         # The current fact of each key, by key.
         sql = current_facts(FACT_COLUMNS) + " ORDER BY key"
@@ -2188,17 +2195,17 @@ def remember_delete(request: Request, fact: Row, key: str, fact_id: str) -> list
     fact from automation takes its place. The statement itself decides whether the fact is the current one, so it comes
     before the write that takes it away. None for a key the uptime checker owns."""
     sql = (
-        "INSERT OR IGNORE INTO fact_cleared (company_id, property_id, key, cleared_by) SELECT ?, ?, ?, ?"
+        "INSERT OR IGNORE INTO fact_cleared (property_id, key, cleared_by) SELECT ?, ?, ?"
         f" WHERE ? = (SELECT id FROM ({current_facts('id', 'property_id = ? AND key = ?')}))"
     )
     if key in CHECKER_FACTS:
         return []
     caller = request.state.identity["id"]
-    return [db(request).prepare(sql).bind(fact["company_id"], fact["property_id"], key, caller, fact_id, fact["property_id"], key)]
+    return [db(request).prepare(sql).bind(fact["property_id"], key, caller, fact_id, fact["property_id"], key)]
 
 
-def fact_inserts(database: Any, company_id: str, given: object, source: str, types: dict[str, str], property_id: str | None = None) -> list[Any]:
-    """One INSERT for each fact of a request. types holds the value type of each well-known key.
+def fact_inserts(database: Any, property_id: str, given: object, source: str, types: dict[str, str]) -> list[Any]:
+    """One INSERT for each fact of a request, for the property. types holds the value type of each well-known key.
     Raises BadBody for anything but a list of facts that each have a key and a value."""
     if not isinstance(given, list) or not given:
         raise BadBody("facts must be a list with at least one fact")
@@ -2210,7 +2217,7 @@ def fact_inserts(database: Any, company_id: str, given: object, source: str, typ
             raise BadBody("a fact needs a key and a value")
         owned_fact(values["key"])
         values["value"] = fact_value(values["value"], types.get(values["key"]))
-        values.update(id=str(uuid.uuid4()), company_id=company_id, property_id=property_id, source=source)
+        values.update(id=str(uuid.uuid4()), property_id=property_id, source=source)
         statements.append(insert(database, "enrichment_fact", values))
     return statements
 
@@ -2232,14 +2239,11 @@ async def create_facts(request: Request, company_id: str, body: dict[str, Any]) 
     try:
         # Many facts under "facts", or the body is one fact.
         listed: Any = body.get("facts", [{key: value for key, value in body.items() if key != "property_id"}])
-        statements = fact_inserts(db(request), company_id, listed, "MANUAL", types, property_id)
+        statements = fact_inserts(db(request), property_id or "", listed, "MANUAL", types)
     except BadBody as e:
         return failed(request, "read_facts", e)
-    if not company:
+    if not company or not property_id:
         return error(request, 404)
-    if not property_id:
-        log_error(request, "read_facts", RuntimeError("the company has no property, so it has no facts yet"))
-        return error(request, 409)
 
     try:
         # All of them or none: one transaction. A key a person enters is theirs again, so its remembered delete goes.
@@ -2267,7 +2271,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
         return failed(request, "read_fact", e)
 
     try:
-        current = await db(request).prepare(f"SELECT {FACT_COLUMNS} FROM enrichment_fact WHERE id = ?").bind(fact_id).first()
+        current = await db(request).prepare(f"SELECT {FACT_COLUMNS}, {FACT_COMPANY} FROM enrichment_fact WHERE id = ?").bind(fact_id).first()
     except Exception as e:
         return failed(request, "load_fact", e)
     if not current:
@@ -2289,7 +2293,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
             return failed(request, "check_fact", e)
     changed = {column: value for column, value in values.items() if value != current[column]}
     if not changed:
-        return JSONResponse(current)
+        return JSONResponse({column: value for column, value in current.items() if column != "company_id"})  # a fact is answered as stored
 
     try:
         # The record of the old values is written first, in the same transaction as the edit.
@@ -2308,7 +2312,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
             statements.append(db(request).prepare(sql).bind(current["property_id"], changed.get("key", current["key"])))
         statements.append(move_score_mark(db(request), current["company_id"]))
         results = await db(request).batch(statements)
-        row = results[written]["results"][0]
+        row = {column: value for column, value in results[written]["results"][0].items()}
     except Exception as e:
         return failed(request, "update_fact", e)
     return JSONResponse(row)
@@ -2318,7 +2322,7 @@ async def update_fact(request: Request, fact_id: str, body: dict[str, Any]) -> J
 @action(WRITE)
 @reread
 async def delete_fact(request: Request, fact_id: str) -> Response:
-    sql = "SELECT company_id, property_id, key, value, source, source_detail, notes, observed_at FROM enrichment_fact WHERE id = ?"
+    sql = f"SELECT {FACT_COMPANY}, property_id, key, value, source, source_detail, notes, observed_at FROM enrichment_fact WHERE id = ?"
     try:
         current = await db(request).prepare(sql).bind(fact_id).first()
     except Exception as e:
@@ -2461,16 +2465,16 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200), cursor: 
         ),
         # Open deals with nothing planned, the one touched last first, as every list by date.
         "deals_without_task": (
-            "SELECT d.*, c.name AS company_name FROM deal d JOIN company c ON c.id = d.company_id"
-            " WHERE d.stage NOT IN ('WON', 'LOST') AND NOT EXISTS"
+            "SELECT d.*, p.company_id, c.name AS company_name FROM deal d JOIN property p ON p.id = d.property_id"
+            " JOIN company c ON c.id = p.company_id WHERE d.stage NOT IN ('WON', 'LOST') AND NOT EXISTS"
             " (SELECT 1 FROM task t WHERE t.deal_id = d.id AND t.status = 'OPEN') ORDER BY d.updated_at DESC, d.id",
             [],
         ),
         "agreements_renewing": (TODAY_RENEWING, [notice_days, notice_days, date]),
         # The dossier is left out: it can be long.
         "runs_in_progress": (
-            "SELECT r.id, r.company_id, c.name AS company_name, r.kind, r.ai_model_id, r.status, r.created_at,"
-            " r.started_at FROM ai_run r JOIN company c ON c.id = r.company_id"
+            "SELECT r.id, p.company_id, r.property_id, c.name AS company_name, r.kind, r.ai_model_id, r.status, r.created_at,"
+            " r.started_at FROM ai_run r JOIN property p ON p.id = r.property_id JOIN company c ON c.id = p.company_id"
             " WHERE r.status IN ('QUEUED', 'RUNNING', 'HELD') ORDER BY r.created_at DESC, r.id",
             [],
         ),
@@ -2488,17 +2492,17 @@ async def today(request: Request, limit: int = Query(50, ge=1, le=200), cursor: 
 # ---- Deals ---------------------------------------------------------------------------------------
 
 DEAL_SELECT = (
-    "SELECT d.*, c.name AS company_name,"
+    "SELECT d.*, p.company_id, c.name AS company_name,"
     " (SELECT group_concat(service_id) FROM deal_service ds WHERE ds.deal_id = d.id) AS service_ids,"
     # The latest stage entry of the deal, which is permanent; a deal that never moved entered its stage
     # when it was made (specs/090-deal-stage-entered/spec.md).
     " COALESCE((SELECT MAX(a.created_at) FROM activity a WHERE a.deal_id = d.id AND a.kind = 'STAGE_CHANGE'), d.created_at)"
     " AS stage_entered_at"
-    " FROM deal d JOIN company c ON c.id = d.company_id"
+    " FROM deal d JOIN property p ON p.id = d.property_id JOIN company c ON c.id = p.company_id"
 )
 
 
-OPEN_DEALS_OF = f"{DEAL_SELECT} WHERE d.company_id = ? AND d.stage NOT IN ('WON', 'LOST') ORDER BY d.created_at DESC, d.id"
+OPEN_DEALS_OF = f"{DEAL_SELECT} WHERE p.company_id = ? AND d.stage NOT IN ('WON', 'LOST') ORDER BY d.created_at DESC, d.id"
 
 
 def with_services(row: Row) -> Row:
@@ -2535,7 +2539,7 @@ async def list_deals(
 ) -> JSONResponse:
     where = ["d.stage NOT IN ('WON', 'LOST')" if open else "1 = 1"]
     params: list[Any] = []
-    for condition, value in {"d.stage = ?": stage, "d.company_id = ?": company_id, "d.owner_id = ?": owner_id}.items():
+    for condition, value in {"d.stage = ?": stage, "p.company_id = ?": company_id, "d.owner_id = ?": owner_id}.items():
         if value is not None:
             where.append(condition)
             params.append(value)
@@ -2559,12 +2563,11 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
             raise BadBody("company_id is required")
     except BadBody as e:
         return failed(request, "read_deal", e)
-    company_id = values["company_id"]
+    company_id = values.pop("company_id")  # a deal is a property's (decision 11), so the company names its property
 
     database = db(request)
     try:
-        sql = "SELECT id, name, domain FROM company WHERE id = ?"
-        company = await database.prepare(sql).bind(company_id).first()
+        company = await database.prepare(f"SELECT {COMPANY_ROW} FROM company WHERE id = ?").bind(company_id).first()
         column = await unknown_code(database, values, DEAL_CODES)
         outside = await contact_outside(database, values, company_id)
         # A deal is for one property (specs/126-properties/spec.md, decision 11): the one named, or the company's only one.
@@ -2574,7 +2577,7 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
         return failed(request, "read_deal", e)
     except Exception as e:
         return failed(request, "check_deal", e)
-    if not company or column or outside or (values["property_id"] and not target):
+    if not company or column or outside or not target:
         return error(request, 400)
 
     values["id"] = str(uuid.uuid4())
@@ -2582,10 +2585,8 @@ async def create_deal(request: Request, body: dict[str, Any]) -> JSONResponse:
     values.setdefault("owner_id", request.state.identity["id"])  # the creator owns it unless the body says otherwise
     statements = [insert(database, "deal", values), *service_links(database, "deal", values["id"], services)]
     # The first deal means the property is in conversation. The change is on the timeline. Always added: the
-    # statements apply only to a lead, and the stage that was read may be old. A deal of a company with no property
-    # moves nothing: the company is a LEAD until it has one (decision 25). No other property moves (decision 4).
-    if target:
-        statements += property_stage_move(request, company_id, target["id"], target["stage"], "PROSPECT", "a deal was created", sure=target["stage"] == "LEAD")
+    # statements apply only to a lead, and the stage that was read may be old. No other property moves (decision 4).
+    statements += property_stage_move(request, company_id, target["id"], target["stage"], "PROSPECT", "a deal was created", sure=target["stage"] == "LEAD")
     try:
         await database.batch(statements)
         # Read back: the database sets closed_at for a deal created as WON or LOST.
@@ -2711,17 +2712,23 @@ async def delete_deal(request: Request, deal_id: str) -> Response:
 # ---- Agreements ----------------------------------------------------------------------------------
 
 AGREEMENT_SELECT = (
-    "SELECT a.*, c.name AS company_name,"
+    "SELECT a.*, p.company_id, c.name AS company_name,"
     " (SELECT group_concat(service_id) FROM agreement_service s WHERE s.agreement_id = a.id) AS service_ids"
-    " FROM agreement a JOIN company c ON c.id = a.company_id"
+    " FROM agreement a JOIN property p ON p.id = a.property_id JOIN company c ON c.id = p.company_id"
 )
 
 
-ACTIVE_AGREEMENTS_OF = f"{AGREEMENT_SELECT} WHERE a.company_id = ? AND a.status = 'ACTIVE' ORDER BY a.end_date IS NULL, a.end_date, a.id"
+ACTIVE_AGREEMENTS_OF = f"{AGREEMENT_SELECT} WHERE p.company_id = ? AND a.status = 'ACTIVE' ORDER BY a.end_date IS NULL, a.end_date, a.id"
 
 
-# What an agreement may point to. Each must be a record of the agreement's own company.
+# What an agreement may point to. Each must be a record of the agreement's own company: the property itself, or the
+# property of a deal or an agreement.
 AGREEMENT_LINKS = {"parent_agreement_id": "agreement", "deal_id": "deal", "property_id": "property"}
+UNDER_COMPANY = {
+    "agreement": "SELECT 1 AS found FROM agreement t JOIN property p ON p.id = t.property_id WHERE t.id = ? AND p.company_id = ?",
+    "deal": "SELECT 1 AS found FROM deal t JOIN property p ON p.id = t.property_id WHERE t.id = ? AND p.company_id = ?",
+    "property": "SELECT 1 AS found FROM property WHERE id = ? AND company_id = ?",
+}
 
 
 DOCUMENT_COLUMNS = "id, company_id, agreement_id, file_name, content_type, size_bytes, sha256, uploaded_by, uploaded_at"
@@ -2735,8 +2742,7 @@ async def link_outside(database: Any, values: Values, company_id: str) -> str | 
     """The first link (parent agreement, deal, property) whose record is not under the company, or None."""
     for column, table in AGREEMENT_LINKS.items():
         if values.get(column) is not None:
-            sql = f"SELECT 1 AS found FROM {table} WHERE id = ? AND company_id = ?"
-            if not await database.prepare(sql).bind(values[column], company_id).first():
+            if not await database.prepare(UNDER_COMPANY[table]).bind(values[column], company_id).first():
                 return column
     return None
 
@@ -2755,7 +2761,7 @@ async def list_agreements(
 ) -> JSONResponse:
     where = ["1 = 1"]
     params: list[Any] = []
-    filters = {"a.company_id = ?": company_id, "a.type = ?": type, "a.status = ?": status, "a.engagement_model = ?": engagement_model}
+    filters = {"p.company_id = ?": company_id, "a.type = ?": type, "a.status = ?": status, "a.engagement_model = ?": engagement_model}
     for condition, value in filters.items():
         if value is not None:
             where.append(condition)
@@ -2793,7 +2799,7 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
             values["pipeline_test"] = 1
     except BadBody as e:
         return failed(request, "read_agreement", e)
-    company_id = values["company_id"]
+    company_id = values.pop("company_id")  # an agreement is a property's (decision 11), so the company names its property
 
     database = db(request)
     try:
@@ -2811,7 +2817,7 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
         return failed(request, "read_agreement", e)
     except Exception as e:
         return failed(request, "check_agreement", e)
-    if not company or column or (values["property_id"] and not target):
+    if not company or column or not target:
         return error(request, 400)
 
     values["id"] = str(uuid.uuid4())
@@ -2821,7 +2827,7 @@ async def create_agreement(request: Request, body: dict[str, Any]) -> JSONRespon
     elif not values.get("terminated_at"):
         values["terminated_at"] = utc_now()
     statements = [insert(database, "agreement", values), *service_links(database, "agreement", values["id"], services)]
-    if values.get("status") == "ACTIVE" and target:
+    if values.get("status") == "ACTIVE":
         # Always added: the statements do nothing for a customer, and the stage that was read may be old. Only the
         # agreement's property moves (decision 4).
         statements += property_stage_move(
@@ -3058,7 +3064,7 @@ async def delete_agreement(request: Request, agreement_id: str) -> Response:
         return error(request, 409)  # only a draft with no children can be deleted
 
     current = with_services(found)
-    was = {**held(current, AGREEMENT_FIELDS), "service_ids": current["service_ids"]}
+    was = {**{column: value for column, value in held(current, AGREEMENT_FIELDS).items() if column != "company_id"}, "service_ids": current["service_ids"]}
     try:
         statements = [
             *await audit(request, agreement_label(current), current["company_id"], was, None, guard=("agreement", agreement_id)),
@@ -3104,8 +3110,7 @@ async def upload_document(
         max_size = whole_setting(limit and limit["value"], 26214400)
         attached = True
         if agreement_id is not None:
-            sql = "SELECT 1 AS found FROM agreement WHERE id = ? AND company_id = ?"
-            attached = bool(await database.prepare(sql).bind(agreement_id, company_id).first())
+            attached = bool(await database.prepare(UNDER_COMPANY["agreement"]).bind(agreement_id, company_id).first())
     except Exception as e:
         return failed(request, "check_document", e)
     if not company:
@@ -3448,7 +3453,6 @@ async def create_lead(env: Any, body: Row) -> Row:
 
     for attempt in (1, 2):
         company, site = await find_lead(database, lead.get("website"), source, lead.get("source_ref"))
-        domain = site.domain if site else None
         company_id: str = company["id"] if company else str(uuid.uuid4())
         statements: list[Any] = []
         known: list[Row] = []
@@ -3459,12 +3463,13 @@ async def create_lead(env: Any, body: Row) -> Row:
             except Exception as e:
                 raise StepFailed("load_contacts", e) from e
         else:
-            values = {"id": company_id, "name": name, "website": lead.get("website"), "domain": domain}
+            values = {"id": company_id, "name": name}
             statements.append(insert(database, "company", {**values, "source": source, "source_ref": lead.get("source_ref"), "pipeline_test": 1 if test else None}))
-            # The facts of a new company come before its property, which takes them as its own (properties.ADOPT).
+            # Its primary property, NO_WEBSITE when the lead gave no website, and then the facts, which are its own.
+            new_property = str(uuid.uuid4())
+            statements += properties.primary_writes(database, company_id, site, None, properties.GIVEN_WITH_LEAD, property_id=new_property)
             if body.get("facts"):
-                statements += fact_inserts(database, company_id, body["facts"], fact_source, types)
-            statements += properties.primary_writes(database, company_id, site, None, properties.GIVEN_WITH_LEAD)
+                statements += fact_inserts(database, new_property, body["facts"], fact_source, types)
 
         # The same person is not added twice: matched on the email, or on the name when there is no email.
         who = "email" if contact.get("email") else "name"
@@ -3483,13 +3488,12 @@ async def create_lead(env: Any, body: Row) -> Row:
             entry = {"id": str(uuid.uuid4()), "company_id": company_id, "contact_id": contact_id, "kind": "SYSTEM", "body": f"A message came with the lead: {lead['note']}"}
             statements.append(insert(database, "activity", entry))
         if company and body.get("facts"):
-            # The facts are the property's that is the lead's site, else the company's primary property's. A company
-            # with no property keeps them under none until it has one, which takes them (properties.ADOPT).
+            # The facts are the property's that is the lead's site, else the company's primary property's.
             try:
                 own = company.get("property_id") or (await property_of(database, company_id, None))[1]
             except Exception as e:
                 raise StepFailed("load_property", e) from e
-            statements += fact_inserts(database, company_id, body["facts"], fact_source, types, own)
+            statements += fact_inserts(database, own or "", body["facts"], fact_source, types)
 
         try:
             if statements:
@@ -3508,8 +3512,8 @@ async def create_lead(env: Any, body: Row) -> Row:
 
 async def add_facts(env: Any, body: Row) -> Row:
     """Add facts to the company with an id, on its primary property, or to the property with a domain of an unarchived
-    company (specs/126-properties/spec.md). A company with no property keeps them under none until it has one, which
-    takes them (properties.ADOPT). Raises BadBody, LookupError for no such company, and StepFailed when the database fails."""
+    company (specs/126-properties/spec.md). Raises BadBody, LookupError for no such company, and StepFailed when the
+    database fails."""
     database = env.DB
     wanted = clean(body, dict.fromkeys(("company_id", "domain", "source"), str))
     if not wanted.get("source"):
@@ -3530,7 +3534,7 @@ async def add_facts(env: Any, body: Row) -> Row:
         raise LookupError("no such company")
     types, _ = await fact_types(database, wanted["source"])
     source: str = "API" if wanted["source"] in MACHINE_REFUSED else wanted["source"]
-    statements = fact_inserts(database, company["id"], body.get("facts"), source, types, company["property_id"])
+    statements = fact_inserts(database, company["property_id"], body.get("facts"), source, types)
     try:
         await database.batch(statements)
     except Exception as e:

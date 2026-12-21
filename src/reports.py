@@ -67,7 +67,7 @@ async def model_report(
 ) -> JSONResponse:
     where, params = chosen(ai_model_id, criterion_id, finding, since, until)
     sql = (
-        f"SELECT {FINDING_COLUMNS}, {ANSWER} AS answer, COUNT(*) AS findings, COUNT(DISTINCT r.company_id) AS companies"
+        f"SELECT {FINDING_COLUMNS}, {ANSWER} AS answer, COUNT(*) AS findings, COUNT(DISTINCT (SELECT x.company_id FROM property x WHERE x.id = r.property_id)) AS companies"
         f"{FINDINGS_FROM}{where}"
         f" GROUP BY r.ai_model_id, c.id, f.finding, f.counted, {ANSWER}"
         " ORDER BY m.sort_order, m.label, m.id, c.section, c.sort_order, c.id, f.finding, f.counted DESC, answer"
@@ -102,13 +102,17 @@ FREE_TEXT = "NOT IN (SELECT key FROM enrichment_key WHERE value_type != 'TEXT')"
 IDENTIFIERS = (
     "WITH asked AS (SELECT value AS id FROM json_each(?))"
     " SELECT c.id AS company_id, 'COMPANY' AS kind, j.key AS key, j.value AS value FROM company c,"
-    " json_each(json_object('name', c.name, 'website', c.website, 'domain', c.domain, 'email', c.email, 'phone', c.phone,"
+    " json_each(json_object('name', c.name, 'email', c.email, 'phone', c.phone,"
     " 'street', c.street, 'city', c.city, 'postal_code', c.postal_code)) j WHERE c.id IN (SELECT id FROM asked)"
+    # The sites of every property of the company (specs/126-properties/spec.md).
+    " UNION ALL SELECT p.company_id, 'COMPANY', j.key, j.value FROM property p,"
+    " json_each(json_object('website', p.website, 'domain', p.domain)) j WHERE p.company_id IN (SELECT id FROM asked)"
     " UNION ALL SELECT p.company_id, 'CONTACT', j.key, j.value FROM contact p,"
     " json_each(json_object('name', p.name, 'email', p.email, 'phone', p.phone)) j WHERE p.company_id IN (SELECT id FROM asked)"
-    f" UNION ALL SELECT company_id, 'FACT', key, value FROM enrichment_fact WHERE company_id IN (SELECT id FROM asked) AND key {FREE_TEXT}"
-    " UNION ALL SELECT x.company_id, 'FACT', n.key, n.value FROM ai_run_fact n JOIN ai_run x ON x.id = n.ai_run_id"
-    f" WHERE x.company_id IN (SELECT id FROM asked) AND n.key {FREE_TEXT}"
+    " UNION ALL SELECT p.company_id, 'FACT', f.key, f.value FROM enrichment_fact f JOIN property p ON p.id = f.property_id"
+    f" WHERE p.company_id IN (SELECT id FROM asked) AND f.key {FREE_TEXT}"
+    " UNION ALL SELECT p.company_id, 'FACT', n.key, n.value FROM ai_run_fact n JOIN ai_run x ON x.id = n.ai_run_id JOIN property p ON p.id = x.property_id"
+    f" WHERE p.company_id IN (SELECT id FROM asked) AND n.key {FREE_TEXT}"
 )
 
 
@@ -160,7 +164,7 @@ async def model_findings(
     where, params = chosen(ai_model_id, criterion_id, finding, since, until)
     sql = (
         f"SELECT {FINDING_COLUMNS}, {ANSWER} AS answer, f.asked AS question_asked, f.probability, f.evidence, f.evidence_needed,"
-        " f.words AS explanation, substr(r.created_at, 1, 10) AS run_date, r.user_rating AS run_rating, r.company_id"
+        " f.words AS explanation, substr(r.created_at, 1, 10) AS run_date, r.user_rating AS run_rating, (SELECT x.company_id FROM property x WHERE x.id = r.property_id) AS company_id"
         f"{FINDINGS_FROM}{where} ORDER BY r.created_at DESC, r.id, c.section, c.sort_order, c.id"
     )
     try:

@@ -5,10 +5,9 @@
 """The properties of a company (specs/126-properties/spec.md): its own domains and subdomains, its sites on platforms, and
 its pages on platforms, each with its own stage, research, facts, and scores.
 
-A company's primary property is written with the company's website: when a company is made with one (a person, a lead,
-an import) and when an edit gives it one or changes it. Everything the company held before its first property (its
-runs, facts, answers, scores, deals, agreements, uptime checks) becomes that property's, as migration 0079 did for
-the companies it found. One function, match, tells which property a website is (FR-006), for every door that writes
+Every company has a primary property from the moment it is made (decision 28), written with the company: its website
+when it is made with one (a person, a lead, an import), else a property of the kind NO_WEBSITE, which the website that
+an edit or a new property gives it later fills. One function, match, tells which property a website is (FR-006), for every door that writes
 one. Nothing here writes company columns."""
 
 import json
@@ -30,6 +29,7 @@ import screens
 import stages
 from contract import Page, takes
 from core import (
+    COMPANY_ROW,
     NOW,
     Cursor,
     app,
@@ -56,7 +56,7 @@ from roles import DELETE, READ, WRITE, action
 from scoring import Row
 
 # The kinds of a property: the codes of the SRT domain PROPERTY_KIND.
-OWN_DOMAIN, OWN_SUBDOMAIN, PLATFORM_SITE, PLATFORM_PAGE = "OWN_DOMAIN", "OWN_SUBDOMAIN", "PLATFORM_SITE", "PLATFORM_PAGE"
+OWN_DOMAIN, OWN_SUBDOMAIN, PLATFORM_SITE, PLATFORM_PAGE, NO_WEBSITE = "OWN_DOMAIN", "OWN_SUBDOMAIN", "PLATFORM_SITE", "PLATFORM_PAGE", "NO_WEBSITE"
 FIRST_STAGE = "LEAD"  # a new property's stage, unless a person names another
 
 # ---- Matching a website to a property (FR-006) ------------------------------------------------------
@@ -168,39 +168,30 @@ def other_company(found: Match, company_id: str | None) -> str | None:
 
 # ---- The primary property ---------------------------------------------------------------------------
 
-# A company's first property is its primary property, and takes the company's scores and logo, so the company reads the
-# same. Nothing is made when the company already has its primary property. Binds: the property, the website, the
-# domain, the kind, the caller (none for automation), the company, the stage, its reason, and the reason it is
-# confirmed. A person's property starts its histories as theirs. A site that a person entered, an import brought, or a
-# lead gave is CONFIRMED, whatever its kind (decision 19).
+# A company always has its primary property (specs/126-properties/spec.md, decision 28): it is made with the company,
+# of kind NO_WEBSITE while the company's website is not known, and the website fills it later. Nothing is made when the
+# company already has its primary property. Binds: the property, the website, the domain, the kind, the caller (none
+# for automation), the company, the stage, its reason, and the reason it is confirmed. A person's property starts its
+# histories as theirs. A site that a person entered, an import brought, or a lead gave is CONFIRMED, whatever its kind
+# (decision 19), and so is the property of a company with no website.
 PRIMARY_INSERT = (
-    "INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason, is_primary, fit_score, need_score,"
-    " confidence, recommendation, lead_service_id, scored_at, score_token, logo_website, logo_at, logo_key,"
+    "INSERT INTO property (id, company_id, website, domain, kind, stage, disqualified_reason, is_primary,"
     " stage_change_source, stage_changed_by, ownership, ownership_change_source, ownership_changed_by, ownership_change_reason, created_by)"
-    " SELECT ?1, c.id, ?2, ?3, ?4, ?7, ?8, 1, c.fit_score, c.need_score, c.confidence, c.recommendation,"
-    " c.lead_service_id, c.scored_at, c.score_token, c.logo_website, c.logo_at, c.logo_key,"
+    " SELECT ?1, c.id, ?2, ?3, ?4, ?7, ?8, 1,"
     " CASE WHEN ?5 IS NOT NULL THEN 'PERSON' ELSE 'AUTOMATIC' END, ?5, 'CONFIRMED',"
     " CASE WHEN ?5 IS NOT NULL THEN 'PERSON' ELSE 'AUTOMATIC' END, ?5, ?9, ?5 FROM company c"
     " WHERE c.id = ?6 AND NOT EXISTS (SELECT 1 FROM property p WHERE p.company_id = c.id AND p.is_primary = 1)"
 )
-# A new website of a company is its primary property's. Binds: the company, the website, the domain, the kind.
+# A new website of a company is its primary property's, and a company whose website is cleared keeps its primary
+# property as NO_WEBSITE. Binds: the company, the website, the domain, the kind.
 PRIMARY_UPDATE = (
     f"UPDATE property SET website = ?2, domain = ?3, kind = ?4, updated_at = {NOW}"
-    " WHERE company_id = ?1 AND is_primary = 1 AND (website IS NOT ?2 OR domain IS NOT ?3)"
+    " WHERE company_id = ?1 AND is_primary = 1 AND (website IS NOT ?2 OR domain IS NOT ?3 OR kind IS NOT ?4)"
 )
+# The primary property of a company, in SQL. Binds: the company, as ?1.
 PRIMARY = "(SELECT id FROM property WHERE company_id = ?1 AND is_primary = 1)"
-# What the company held before its first property becomes the property's. Binds: the company.
-ADOPTED = ("deal", "agreement", "ai_run", "enrichment_fact", "fact_cleared", "rubric_answer", "rubric_cleared", "uptime_check")
-ADOPT = [f"UPDATE {table} SET property_id = {PRIMARY} WHERE company_id = ?1 AND property_id IS NULL AND {PRIMARY} IS NOT NULL" for table in ADOPTED]
-ADOPT_SCORES = [
-    "INSERT OR IGNORE INTO property_service (property_id, service_id, fit_score, need_score, confidence, recommendation)"
-    f" SELECT {PRIMARY}, service_id, fit_score, need_score, confidence, recommendation FROM company_service WHERE company_id = ?1 AND {PRIMARY} IS NOT NULL",
-    "INSERT OR IGNORE INTO property_offering (property_id, offering_id, need_score, confidence)"
-    f" SELECT {PRIMARY}, offering_id, need_score, confidence FROM company_offering WHERE company_id = ?1 AND {PRIMARY} IS NOT NULL",
-    # The company's combined scores are then from its one property (specs/126-properties/spec.md, decision 6).
-    f"UPDATE company_service SET property_id = {PRIMARY} WHERE company_id = ?1 AND property_id IS NULL AND {PRIMARY} IS NOT NULL",
-    f"UPDATE company_offering SET property_id = {PRIMARY} WHERE company_id = ?1 AND property_id IS NULL AND {PRIMARY} IS NOT NULL",
-]
+# What a company with no website is: a property of kind NO_WEBSITE.
+NO_SITE = Site(None, NO_WEBSITE, None, None)
 
 
 CONFIRMED, UNCONFIRMED = "CONFIRMED", "UNCONFIRMED"  # the codes of the SRT domain PROPERTY_OWNERSHIP
@@ -220,33 +211,40 @@ def imported_from(file_name: str | None) -> str:
 
 
 def primary_writes(
-    database: Any, company_id: str, site: Site | None, by: str | None, confirmed: str, stage: str | None = None, reason: str | None = None
+    database: Any,
+    company_id: str,
+    site: Site | None,
+    by: str | None,
+    confirmed: str,
+    stage: str | None = None,
+    reason: str | None = None,
+    property_id: str | None = None,
 ) -> list[Any]:
-    """The statements that make the company's primary property for its website, or give the primary property a new
-    website, and that make what the company held before the property's. None for a company with no website: a property
-    is a site, and the company is a LEAD that waits for one (decision 25). Each goes in the batch of the company's own
-    write, after it. A site that another company's property holds fails the batch with a unique index, also when the
-    read that matched it is old: companies are never merged (decision 8). stage and reason are the new property's (LEAD
-    unless a person named another); a property that exists keeps its own. confirmed is the reason a new property is
-    CONFIRMED (entered_by, imported_from, GIVEN_WITH_LEAD)."""
-    if site is None or (site.website is None and site.domain is None):
-        return []
+    """The statements that make the company's primary property, or give it a new website (NO_WEBSITE for none). Each goes
+    in the batch of the company's own write, after it, and before anything that names the property. A site that another
+    company's property holds fails the batch with a unique index, also when the read that matched it is old: companies
+    are never merged (decision 8). stage and reason are the new property's (LEAD unless a person named another); a
+    property that exists keeps its own. confirmed is the reason a new property is CONFIRMED (entered_by, imported_from,
+    GIVEN_WITH_LEAD). property_id is the id of a new property, when the caller needs it."""
+    site = site if site and (site.website or site.domain) else NO_SITE
     return [
         database.prepare(PRIMARY_UPDATE).bind(company_id, site.website, site.domain, site.kind),
-        database.prepare(PRIMARY_INSERT).bind(str(uuid.uuid4()), site.website, site.domain, site.kind, by, company_id, stage or FIRST_STAGE, reason, confirmed),
-        *(database.prepare(sql).bind(company_id) for sql in [*ADOPT, *ADOPT_SCORES]),
+        database.prepare(PRIMARY_INSERT).bind(property_id or str(uuid.uuid4()), site.website, site.domain, site.kind, by, company_id, stage or FIRST_STAGE, reason, confirmed),
     ]
 
 
 # The property a deal or an agreement is for (decision 11): the one named, or the company's only property. Binds: the
-# company. A company with several properties names one; a company with none has none, and nothing moves its stage.
+# company. A company with several properties names one.
 PROPERTIES_OF_COMPANY = "SELECT id FROM property WHERE company_id = ? ORDER BY is_primary DESC, created_at, id LIMIT 2"
 
 
 async def property_for(database: Any, company_id: str, given: str | None) -> str | None:
-    """The property a deal or an agreement of the company is for. Raises BadBody when the company has more than one
-    property and none is named; a property of another company is refused by the database (deal_property_company_ins)."""
+    """The property a deal or an agreement of the company is for, None for no such company. Raises BadBody when the
+    company has more than one property and none is named, and for a property of another company."""
     if given:
+        named = await database.prepare("SELECT 1 AS found FROM property WHERE id = ? AND company_id = ?").bind(given, company_id).first()
+        if not named:
+            raise BadBody("property_id names no property of the company")
         return given
     found = await database.prepare(PROPERTIES_OF_COMPANY).bind(company_id).all()
     rows: list[Row] = found["results"]
@@ -259,9 +257,14 @@ async def property_for(database: Any, company_id: str, given: str | None) -> str
 
 PROPERTY = "SELECT * FROM property WHERE id = ?"
 OF_COMPANY = "SELECT * FROM property WHERE company_id = ? ORDER BY is_primary DESC, created_at DESC, id"
-COMPANY_OF = "SELECT * FROM company WHERE id = ?"
-# A property is a customer, or was one, while it has an agreement: it is then not deleted. A deal holds it too.
+COMPANY_OF = f"SELECT {COMPANY_ROW} FROM company WHERE id = ?"
+# A property is a customer, or was one, while it has an agreement: it is then not deleted. A deal holds it too, and so
+# does being the company's only property: a company always has one (decision 28).
 BLOCKERS = "(SELECT COUNT(*) FROM deal WHERE property_id = ?1) + (SELECT COUNT(*) FROM agreement WHERE property_id = ?1)"
+# The same for a delete, read FROM property: the company's only property is not deleted either.
+DELETE_BLOCKERS = f"{BLOCKERS} + NOT EXISTS (SELECT 1 FROM property o WHERE o.company_id = property.company_id AND o.id != ?1)"
+# Fails a batch that would leave a company with no property. Binds: the company.
+KEEPS_A_PROPERTY = "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM property WHERE company_id = ?) THEN abs(-9223372036854775808) END"
 
 
 def primary_moves(database: Any, property_id: str, company_id: str, chosen: bool) -> list[Any]:
@@ -304,6 +307,7 @@ async def create_property(request: Request, company_id: str, body: dict[str, Any
     database = db(request)
     try:
         company = await database.prepare(COMPANY_OF).bind(company_id).first()
+        waiting = await database.prepare(WAITING).bind(company_id).first()
         column = await unknown_code(database, values, PROPERTY_CODES)
         found = await match(database, values["website"])
     except Exception as e:
@@ -316,6 +320,9 @@ async def create_property(request: Request, company_id: str, body: dict[str, Any
         return held_by(request, other)
     if found.property_id:
         return held_by(request, company_id, found.property_id)
+    if waiting:
+        # The company's first site fills its primary property of kind NO_WEBSITE, which keeps all it holds (decision 28).
+        return await fill_waiting(request, waiting, values, found.site, reason)
     site = found.site
     new_id = str(uuid.uuid4())
     row = {
@@ -360,6 +367,35 @@ async def create_property(request: Request, company_id: str, body: dict[str, Any
     return JSONResponse(made, status_code=201)
 
 
+# The primary property of a company that waits for its website. Binds: the company.
+WAITING = "SELECT * FROM property WHERE company_id = ? AND is_primary = 1 AND kind = 'NO_WEBSITE'"
+
+
+async def fill_waiting(request: Request, current: Row, values: Row, site: Site, reason: str | None) -> JSONResponse:
+    """Give the company's primary property of kind NO_WEBSITE its first website, and the stage and reason the body names:
+    the answer of a create, 201 with the property."""
+    database = db(request)
+    company_id: str = current["company_id"]
+    edits: Row = {"website": site.website, "domain": site.domain, "kind": site.kind}
+    if "disqualified_reason" in values and values["disqualified_reason"] != current["disqualified_reason"]:
+        edits["disqualified_reason"] = values["disqualified_reason"]
+    statements = await audit(request, stages.property_label(current), company_id, current, edits, guard=("property", current["id"]))
+    statements.append(update(database, "property", edits, current["id"]))
+    if values.get("stage") and values["stage"] != current["stage"]:
+        statements += stage_statements(request, current, values["stage"], reason)
+    statements.append(database.prepare(PROPERTY).bind(current["id"]))
+    try:
+        results = await database.batch(statements)
+        made = results[-1]["results"][0]
+    except Exception as e:
+        if db_status(e) == 409:
+            again = await match(database, site.website)
+            return held_by(request, again.company_id or company_id, again.property_id)
+        return failed(request, "fill_property", e)
+    await auto_runs.after_write(request.scope["env"], company_id)  # a property with no score is started; never raises
+    return JSONResponse(made, status_code=201)
+
+
 @app.get("/api/v1/properties/{property_id}", response_model=models.Property)
 @action(READ)
 async def get_property(request: Request, property_id: str) -> JSONResponse:
@@ -398,7 +434,12 @@ async def update_property(request: Request, property_id: str, body: dict[str, An
     if not changed:
         return JSONResponse(current)
     company_id: str = current["company_id"]
-    if "website" in changed:
+    if "website" in changed and not changed["website"]:
+        # Only the primary property can lose its website: it then waits for one, as NO_WEBSITE (decision 28).
+        if not current["is_primary"]:
+            return failed(request, "read_property", BadBody("only the primary property can be without a website: delete this one instead"))
+        changed.update({"website": None, "domain": None, "kind": NO_WEBSITE})
+    elif "website" in changed:
         try:
             found = await match(database, changed["website"])
         except Exception as e:
@@ -432,7 +473,7 @@ async def update_property(request: Request, property_id: str, body: dict[str, An
             again = await match(database, changed["website"])
             return held_by(request, again.company_id or company_id, again.property_id)
         return failed(request, "update_property", e)
-    if "website" in changed:
+    if changed.get("website"):
         await auto_runs.after_write(request.scope["env"], company_id)  # never raises: the edit is stored
     return JSONResponse(row)
 
@@ -458,11 +499,11 @@ def stage_statements(request: Request, current: Row, new: str, reason: str | Non
 async def delete_property(request: Request, property_id: str) -> Response:
     """Delete a property and everything about it: its runs, facts, answers, scores, uptime checks, and stage history. The
     company's combined scores are then made again from its other properties.
-    Refused with 409 while a deal or an agreement names it. Its host goes to property_not_related, so automation never
+    Refused with 409 while a deal or an agreement names it, and for the company's only property. Its host goes to property_not_related, so automation never
     adds it to the company again (decision 26). A company's primary property goes to its oldest other property."""
     database = db(request)
     try:
-        row = await database.prepare(f"SELECT *, {BLOCKERS} AS blocked FROM property WHERE id = ?1").bind(property_id).first()
+        row = await database.prepare(f"SELECT *, {DELETE_BLOCKERS} AS blocked FROM property WHERE id = ?1").bind(property_id).first()
     except Exception as e:
         return failed(request, "load_property", e)
     if not row:
@@ -477,7 +518,7 @@ async def delete_property(request: Request, property_id: str) -> Response:
         return failed(request, "load_stage_history", e)
     fields = {**PROPERTY_FIELDS, "domain": str, "kind": str}
     host = row["domain"] or row["website"]
-    removed = "INSERT OR IGNORE INTO property_not_related (company_id, host, decided_by) SELECT company_id, ?2, ?3 FROM property WHERE id = ?1"
+    removed = "INSERT OR IGNORE INTO property_not_related (company_id, host, decided_by) SELECT company_id, ?2, ?3 FROM property WHERE id = ?1 AND ?2 != ''"
     successor = (
         f"UPDATE property SET is_primary = 1, updated_at = {NOW} WHERE id = (SELECT id FROM property WHERE company_id = ?1 ORDER BY created_at, id LIMIT 1)"
         " AND NOT EXISTS (SELECT 1 FROM property WHERE company_id = ?1 AND is_primary = 1)"
@@ -490,9 +531,10 @@ async def delete_property(request: Request, property_id: str) -> Response:
                 database.prepare(removed).bind(property_id, (host or "").lower(), request.state.identity["id"]),
                 database.prepare("DELETE FROM property WHERE id = ? RETURNING logo_key").bind(property_id),
                 database.prepare(successor).bind(company_id),
+                database.prepare(KEEPS_A_PROPERTY).bind(company_id),
             ]
         )
-        gone: list[Row] = results[-2]["results"]
+        gone: list[Row] = results[-3]["results"]
     except Exception as e:
         return failed_delete(request, "delete_property", e)
     await logos.remove(request.scope["env"], [one["logo_key"] for one in gone])  # the row first, then the object; never raises

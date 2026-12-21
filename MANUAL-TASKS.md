@@ -117,6 +117,13 @@ Decided by Ed on 2026-12-20: migration `0084` makes `property` again with no row
 - [X] (2026-12-20) Delete the databases `andexor-carmen-api-prev` and `andexor-carmen-api-prod` and create them again, empty, in the `us` jurisdiction (`cf d1 delete <id>`, `cf d1 create --name <name> --jurisdiction us`). Their new ids are in `wrangler.jsonc` from the pull request of Part 2e-1, which migrates the preview database in its check and production when it merges.
 - [X] (2026-12-20) Empty the four buckets in place, so they stay in the `us` jurisdiction: `cf r2 buckets jobs create <bucket> --cf-r2-jurisdiction us --body '{"jobType":"prefixDelete","prefix":""}'`.
 
+## A clean start for Part 3 of spec 126
+
+Decided by Ed on 2026-12-21: migration `0086` makes every table under a company again (every company has a primary property, and `company_id` leaves the 8 tables that name their property), so both databases are built again from the migrations alone first, as in Part 2e-1. Migration `0086` stops a database that still holds a company.
+
+- [x] Delete the databases `andexor-carmen-api-prev` and `andexor-carmen-api-prod` and create them again, empty, in the `us` jurisdiction (`cf d1 delete <id> --force`, `cf d1 create --name <name> --jurisdiction us`). Their new ids go in `wrangler.jsonc` with the pull request of Part 3, which migrates the preview database in its check and production when it merges. Done 2026-12-21 with `bash reset.sh`.
+- [x] Empty the four buckets in place, so they stay in the `us` jurisdiction: `cf r2 buckets jobs create <bucket> --cf-r2-jurisdiction us --body '{"jobType":"prefixDelete","prefix":""}'`. Done 2026-12-21 with `bash reset.sh`.
+
 ## Launch Plan
 
 - [ ] Build the UI and do initial testing.
