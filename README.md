@@ -100,6 +100,7 @@ Nothing is served from `workers.dev`.
 | `test-carmen-preview.sh` | Prints the HTTP status that the preview answers to the same token |
 | `health.sh` | Health check through Cloudflare Access: `./health.sh [preview\|production] [tries]` |
 | `deploy-prod.sh` | Production deploy by hand: runs `deploy-prev.sh` first, then migrates and deploys production |
+| `reset.sh` | Highly destructive, for a reset Ed decided: deletes both databases that `wrangler.jsonc` names and creates them again, empty, in the `us` jurisdiction, writes their new ids into `wrangler.jsonc`, and empties every bucket in place. It asks you to type RESET first. Kept with mode 644, so it is run on purpose: `bash reset.sh` |
 
 ## The data model
 
