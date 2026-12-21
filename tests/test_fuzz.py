@@ -10,8 +10,11 @@ bucket, and the runtime's JavaScript are stand-ins.
 
 import asyncio
 import collections
+import concurrent.futures
 import importlib
+import itertools
 import logging
+import os
 import pathlib
 import sqlite3
 import sys
@@ -153,8 +156,9 @@ def tidy(body: Any, ids: dict[str, str], known: dict[str, str]) -> None:
             fields[key] = "2027-01-15"
 
 
-def fuzz() -> tuple[dict[str, list[str]], set[str], int]:
-    """Every operation but DELETE. Returns (the faults of each; those never answered with success; how many)."""
+def fuzz(part: int, parts: int) -> tuple[dict[str, list[str]], set[str], set[str]]:
+    """Every operation but DELETE, or one part of them: each operation is in exactly one part. Returns (the
+    faults of each; those never answered with success; all of this part)."""
     env = Env()
     env.fresh()
 
@@ -171,7 +175,7 @@ def fuzz() -> tuple[dict[str, list[str]], set[str], int]:
     faults: dict[str, list[str]] = collections.defaultdict(list)
     succeeded: set[str] = set()
     operations: set[str] = set()
-    for result in schema.exclude(method="DELETE").get_all_operations():
+    for result in itertools.islice(schema.exclude(method="DELETE").get_all_operations(), part, None, parts):
         operation = result.ok()
         label = f"{operation.method.upper()} {operation.path}"
         operations.add(label)
@@ -202,20 +206,35 @@ def fuzz() -> tuple[dict[str, list[str]], set[str], int]:
                 options(given(case=operation.as_strategy(generation_mode=mode))(one))()
             except Exception as e:
                 faults[label].append(f"{type(e).__name__}: {e}"[:600])
-    return faults, operations - succeeded, len(operations)
+    return dict(faults), operations - succeeded, operations
+
+
+def fuzz_apart(part: int, parts: int) -> tuple[dict[str, list[str]], set[str], set[str]]:
+    """One part in a process of its own, with the stand-ins of the runtime. No website is asked anything."""
+    site = unittest.mock.AsyncMock(return_value={"up": 1})
+    with unittest.mock.patch.dict(sys.modules, runtime()), unittest.mock.patch.object(access, "js_module", unittest.mock.MagicMock()), unittest.mock.patch.object(pages, "check_site", site), unittest.mock.patch.object(pages, "find_icon", unittest.mock.AsyncMock(return_value=None)):
+        logging.disable(logging.CRITICAL)  # thousands of refusals are the point; their lines are not
+        try:
+            return fuzz(part, parts)
+        finally:
+            logging.disable(logging.NOTSET)
 
 
 class Fuzz(unittest.TestCase):
     def test_no_generated_request_is_a_server_error_or_gets_an_undescribed_answer(self) -> None:
-        site = unittest.mock.AsyncMock(return_value={"up": 1})  # no website is asked anything
-        with unittest.mock.patch.dict(sys.modules, runtime()), unittest.mock.patch.object(access, "js_module", unittest.mock.MagicMock()), unittest.mock.patch.object(pages, "check_site", site), unittest.mock.patch.object(pages, "find_icon", unittest.mock.AsyncMock(return_value=None)):
-            logging.disable(logging.CRITICAL)  # thousands of refusals are the point; their lines are not
-            try:
-                faults, never, count = fuzz()
-            finally:
-                logging.disable(logging.NOTSET)
+        parts = os.process_cpu_count() or 1  # the operations are split over the processors (specs/130-faster-ci/spec.md)
+        faults: dict[str, list[str]] = {}
+        never: set[str] = set()
+        operations: list[str] = []
+        with concurrent.futures.ProcessPoolExecutor(parts) as pool:
+            for found, unreached, asked in pool.map(fuzz_apart, range(parts), itertools.repeat(parts)):
+                faults |= found
+                never |= unreached
+                operations += asked
+        count = len(operations)
+        self.assertEqual(count, len(set(operations)))  # no operation is in two parts
         self.assertGreater(count, 60)
-        self.assertEqual(dict(faults), {})
+        self.assertEqual(faults, {})
         self.assertGreaterEqual(count - len(never), LEAST_REACHED, sorted(never))
 
 

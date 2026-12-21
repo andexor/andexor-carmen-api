@@ -39,7 +39,7 @@ fi
 
 # The previous version can still answer for a while. The smoke test starts only when the new one does.
 echo "Health check: waiting for version ${VERSION}..."
-./health.sh preview 60 "${VERSION}"
+./health.sh preview 180 "${VERSION}"
 
 # Smoke test. Each feature adds its calls here.
 if [[ -f .env ]]; then

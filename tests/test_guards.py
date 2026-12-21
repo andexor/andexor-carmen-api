@@ -154,6 +154,70 @@ class Guards(unittest.TestCase):
         job = (ROOT / ".github" / "workflows" / "ci.yml").read_text().split("\n  production:\n")[0]
         self.assertRegex(job, r"group: preview-environment\n\s+cancel-in-progress: false\n\s+queue: max")
 
+    def test_main_skips_the_tests_only_when_the_same_files_passed(self):
+        # specs/130-faster-ci/spec.md. The preview job is a required check, and GitHub counts a skipped one as passed.
+        text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        preview, production = text.split("\n  preview:\n")[1].split("\n  production:\n")
+        self.assertIn("if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tested.outputs.tested != 'true') }}", preview)
+        self.assertIn("(needs.preview.result == 'success' || (needs.preview.result == 'skipped' && needs.tested.outputs.tested == 'true'))", production)
+
+    def test_only_a_merge_that_changed_no_file_and_passed_counts_as_tested(self):
+        # tools/tested.sh on a small repository, with a stand-in for gh that answers from its environment.
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / "tools").mkdir()
+            (root / "bin").mkdir()
+            (root / "tools/tested.sh").write_text((ROOT / "tools/tested.sh").read_text())
+            gh = root / "bin/gh"
+            gh.write_text('#!/bin/bash\n[[ -n "${LOST:-}" ]] && exit 1\n[[ "$2" == */pulls* ]] && echo "${BASES}" || echo "${RESULT}"\n')
+            gh.chmod(0o755)
+            clean = {"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "HOME": folder, "GITHUB_REPOSITORY": "a/b", "GIT_CONFIG_NOSYSTEM": "1"}
+            names = {f"GIT_{who}_{what}": "test@test.example" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+
+            def git(*words: str) -> str:
+                return subprocess.run(["git", *words], cwd=root, env={**clean, **names}, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+
+            def commit(name: str) -> None:
+                (root / name).write_text(name)
+                git("add", name)
+                git("commit", "-m", name)
+
+            def tested(commit: str, **answers: str) -> str:
+                env = {**clean, "BASES": "main", "RESULT": "success https://run.example", **answers}
+                done = subprocess.run(["bash", "tools/tested.sh", commit], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return done.stdout.strip()
+
+            git("init", "-b", "main")
+            commit("one")
+            self.assertEqual(tested("HEAD"), "tested=false")  # not a merge
+            git("checkout", "-b", "current")
+            commit("two")
+            git("checkout", "main")
+            git("merge", "--no-ff", "-m", "merge", "current")
+            self.assertEqual(tested("HEAD"), "tested=true")
+            for answers in ({"RESULT": "failure x"}, {"RESULT": "null null"}, {"RESULT": ""}, {"BASES": "main other"}, {"BASES": ""}, {"LOST": "1"}):
+                self.assertEqual(tested("HEAD", **answers), "tested=false", answers)
+            git("checkout", "-b", "behind")
+            commit("three")
+            git("checkout", "main")
+            commit("four")
+            git("merge", "--no-ff", "-m", "merge", "behind")
+            self.assertEqual(tested("HEAD"), "tested=false")  # main had a file that the branch did not
+            git("checkout", "-b", "edited")
+            commit("five")
+            git("checkout", "main")
+            git("merge", "--no-ff", "--no-commit", "edited")
+            commit("six")
+            self.assertEqual(tested("HEAD"), "tested=false")  # the merge itself changed a file
+
+    def test_every_test_file_is_run_once(self):
+        # test-unit.sh runs two sets of files at the same time (specs/130-faster-ci/spec.md).
+        patterns = re.findall(r"^units '([^']+)'", (ROOT / "test-unit.sh").read_text(), re.MULTILINE)
+        self.assertEqual(len(patterns), 2)
+        for path in (ROOT / "tests").glob("test*.py"):
+            self.assertEqual(sum(path.match(pattern) for pattern in patterns), 1, path.name)
+
     def test_an_address_is_judged_by_how_it_starts(self):
         found = [path.name for path in (ROOT / "src").glob("*.py") if '"://" in ' in path.read_text()]
         self.assertEqual(found, [])  # records.has_scheme

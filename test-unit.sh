@@ -12,6 +12,10 @@
 #
 # The type check is Pyright in strict mode (pyrightconfig.json), the checker behind Pylance, so the
 # command line and the editor agree. The version is pinned; raise it on purpose.
+#
+# Usage: ./test-unit.sh [arguments of unittest, such as -k name]
+#
+# With arguments, only the unit tests that they name are run.
 
 set -Eeuo pipefail
 trap 'echo "FAILED: $0 stopped at line ${LINENO}" >&2' ERR
@@ -25,15 +29,48 @@ unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 export UV_MANAGED_PYTHON=1
 
 cd "$(dirname "$0")"
-
-echo "Schema checks..."
-python3 tools/check_schemas.py > "${TMPDIR:-/tmp}/carmen-schema-checks.log" 2>&1 || { cat "${TMPDIR:-/tmp}/carmen-schema-checks.log"; exit 1; }
-tail -1 "${TMPDIR:-/tmp}/carmen-schema-checks.log"
-
-echo "Type check..."
 ./tools/node.sh
-npx --no-install pyright
 
-echo "Unit tests..."
-# The throwaway databases of the tests are closed by the garbage collector, which would warn for each.
-uv run python -W ignore::ResourceWarning -m unittest discover -s tests "$@"
+# With arguments (-k, -v) only the unit tests that they name are run, in one process.
+if [[ $# -gt 0 ]]; then
+    exec uv run python -W ignore::ResourceWarning -m unittest discover -s tests "$@"
+fi
+
+LOGS=$(mktemp -d)
+trap 'rm -rf "${LOGS}"' EXIT
+
+# units <pattern>: the unit tests in the files that match. The throwaway databases of the tests are closed
+# by the garbage collector, which would warn for each.
+units() {
+    uv run --no-sync python -W ignore::ResourceWarning -m unittest discover -s tests -p "$1"
+}
+
+# The checks do not depend on one another, so they run at the same time (specs/130-faster-ci/spec.md). Each
+# writes to a log of its own, which is shown when it ends. The last two patterns are opposites, so every test
+# file is in exactly one; test_fuzz.py takes the longest and splits itself over the processors.
+uv sync --locked --quiet
+python3 tools/check_schemas.py > "${LOGS}/schema" 2>&1 & SCHEMA=$!
+npx --no-install pyright > "${LOGS}/types" 2>&1 & TYPES=$!
+units 'test_[!f]*.py' > "${LOGS}/units" 2>&1 & UNITS=$!
+units 'test_f*.py' > "${LOGS}/generated" 2>&1 & GENERATED=$!
+
+# result <title> <log> <process>: wait for a check and show what it said. All are waited for, so one run
+# shows every failure.
+FAILED=()
+result() {
+    echo "$1..."
+    if wait "$3"; then
+        tail -n "${4:-1000000}" "${LOGS}/$2"
+    else
+        cat "${LOGS}/$2"
+        FAILED+=("$1")
+    fi
+}
+result "Schema checks" schema "${SCHEMA}" 1
+result "Type check" types "${TYPES}"
+result "Unit tests" units "${UNITS}"
+result "Generated requests" generated "${GENERATED}"
+if [[ ${#FAILED[@]} -gt 0 ]]; then
+    printf 'FAILED: %s\n' "${FAILED[@]}" >&2
+    exit 1
+fi
