@@ -293,7 +293,7 @@ class ClaudeRequests(unittest.TestCase):
             ai.render("research", services="s", company="c", max_searches="5", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", site_owner=""),
         ):
-            for wanted in ("when the business answers its phone", "emergencies only", "voicemail after hours", "opening hours"):
+            for wanted in ("when the business answers its phone", "emergencies only", "voicemail after hours", "opening hours", "who may call it"):
                 self.assertIn(wanted, prompt)
 
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):

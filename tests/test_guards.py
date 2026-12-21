@@ -461,6 +461,7 @@ class ResearchedQuestions(unittest.TestCase):
         key = database.execute("SELECT * FROM enrichment_key WHERE key = 'phone_answered_any_hour' AND active = 1").fetchone()
         self.assertEqual((question["enrichment_key"], question["company_wide"]), ("phone_answered_any_hour", 1))
         self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
+        self.assertIn("enterprise customers only is not a YES", key["description"])  # FR-009
         self.assertEqual(key["research_may_say_no"], 1)  # limited hours that were found are a NO
         for value in ("YES", "NO"):
             answer = scoring.fact_answer(question, {"phone_answered_any_hour": value}, {"phone_answered_any_hour": key["value_type"]})
