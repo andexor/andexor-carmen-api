@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-21
 
-**Status**: Part 1 (migration `0090`) built.
+**Status**: Built: Part 1 (migration `0090`) and Part 2 (prompts); the real runs on the preview are in the pull request of Part 2.
 
 **Input**: Issue #321. In the real runs of 2026-12-09 most models left the question "Is their phone answered at any hour?" (`00000000-0000-4000-8000-000000000224`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. It is the question of the offering AI Phone Assistant. Carmen reads what is published; it never places a call.
 
