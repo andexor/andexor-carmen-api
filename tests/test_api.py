@@ -52,7 +52,7 @@ def shared_rules(*hosts: str) -> list[dict[str, object]]:
     return [{"id": host, "purpose": "PLATFORM_PAGE_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": host, "effect": "BLOCK", "active": 1} for host in hosts]
 
 
-SHARED = shared_rules("facebook.com", "fb.com", "instagram.com", "linkedin.com", "x.com", "twitter.com", "youtube.com", "tiktok.com", "yelp.com", "linktr.ee", "nextdoor.com", "pinterest.com", "google.com")
+SHARED = shared_rules("facebook.com", "fb.com", "instagram.com", "linkedin.com", "x.com", "twitter.com", "youtube.com", "tiktok.com", "yelp.com", "linktr.ee", "nextdoor.com", "pinterest.com", "google.com", "github.com")
 
 class RoleRule(unittest.TestCase):
     def test_every_role_against_every_action(self):
@@ -392,7 +392,7 @@ class Records(unittest.TestCase):
 
     def test_a_page_of_a_shared_site_gives_no_domain(self):
         # Two businesses on Facebook are two companies: neither gets the domain facebook.com.
-        for website in ("facebook.com/joes-plumbing", "https://www.facebook.com/anns-bakery", "m.facebook.com/x", "https://sites.google.com/view/acme", "linktr.ee/acme", "X.com/acme"):
+        for website in ("facebook.com/joes-plumbing", "https://www.facebook.com/anns-bakery", "m.facebook.com/x", "https://sites.google.com/view/acme", "linktr.ee/acme", "X.com/acme", "https://github.com/cloudflare"):
             self.assertIsNone(records.derive_domain(website, SHARED), website)
         self.assertEqual(records.derive_domain("fox.com", SHARED), "fox.com")  # ends in x.com, and is not x.com
         self.assertEqual(records.derive_domain("notfacebook.com", SHARED), "notfacebook.com")
