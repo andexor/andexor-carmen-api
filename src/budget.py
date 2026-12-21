@@ -140,7 +140,7 @@ REHOLD = "UPDATE ai_run SET status = 'HELD' WHERE id = ? AND status = 'QUEUED'"
 # Binds: the start of the day, for the counted runs that began today.
 WAITING_PROPERTIES = (
     f"SELECT (SELECT COUNT(*) FROM ai_run c WHERE {counted('c')} AND c.started_at >= ?) AS counted, COUNT(*) AS n FROM property p JOIN company o ON o.id = p.company_id WHERE o.archived_at IS NULL AND o.pipeline_test = 0"
-    " AND p.fit_score IS NULL AND p.need_score IS NULL AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.property_id = p.id)"
+    " AND p.kind != 'NO_WEBSITE' AND p.fit_score IS NULL AND p.need_score IS NULL AND NOT EXISTS (SELECT 1 FROM ai_run r WHERE r.property_id = p.id)"
 )
 # A proposals job that waits for room, or for its next try (specs/025-service-proposals/spec.md).
 WAITING_PROPOSALS = "(SELECT COUNT(*) FROM agreement WHERE proposals_due_at IS NOT NULL AND status = 'COMPLETED' AND pipeline_test = 0)"

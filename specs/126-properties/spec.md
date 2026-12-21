@@ -8,7 +8,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-19
 
-**Status**: Part 1 (PR 349), Part 2a (PR 350), Part 2b (PR 351), and Part 2c (PR 352) merged: runs, facts, answers, and scores per property, and the combined scores of a company. Migration 0082 keys answers and cleared rows by property. Found sites and ownership: Part 1 is migration 0083 (PR 362); Part 2e-1 is migration 0084, the renamed kinds and purposes.
+**Status**: Part 1 (PR 349), Part 2a (PR 350), Part 2b (PR 351), and Part 2c (PR 352) merged: runs, facts, answers, and scores per property, and the combined scores of a company. Migration 0082 keys answers and cleared rows by property. Found sites and ownership: Part 1 is migration 0083 (PR 362); Part 2e-1 is migration 0084, the renamed kinds and purposes. Part 3 is migration 0086 with its code: every company has a primary property, and the columns that a property took over are gone.
 
 **Input**: Ed, 2026-12-19, in the design doc "Carmen run rules: properties, screening, and run triggers", with every question answered. It ships with `specs/125-run-rules/spec.md`, in the same four parts. It changes `specs/111-stage-history/spec.md` (a stage is a property's), `specs/110-service-scores/spec.md` (scores are a property's, the company's are combined), `specs/102-company-logo/spec.md` and `specs/026-uptime-checker/spec.md` (a property's site), and `specs/112-first-scores/spec.md` (a property is started).
 
@@ -173,6 +173,26 @@ Part 2d needs no migration: `property` has had its logo columns and `uptime_chec
 - A company shows the logo of its primary property (decision 7): `core.COMPANY_ROW` answers the primary property's `logo_website`, `logo_at`, and `logo_key`. The company's own logo columns are no longer written and go in Part 3.
 - A delete of a company, or an undo of an import, deletes the icons of its properties, named in the delete's own transaction.
 
+## Decisions on Part 3 (Ed, 2026-12-21)
+
+Decided one question at a time in the thread "Make every run follow one set of rules". Decision 28 amends decisions 5 and 25.
+
+28. Every company always has a primary property. A company with no website gets one of the kind `NO_WEBSITE` (SRT `PROPERTY_KIND`), with no website and no domain, which takes its stage, deals, agreements, facts, and answers; the website it is given later fills that property. `property_id` is required in `deal`, `agreement`, `ai_run`, `enrichment_fact`, `fact_cleared`, `rubric_answer`, `rubric_cleared`, and `uptime_check`.
+29. `company_id` is dropped from those 8 tables: each row reaches its company through its property. The API still answers `company_id` on a deal, an agreement, and a run, read through the property.
+30. Part 3 ships as one pull request, migration `0086` and its code, which Ed reviews. Ed wipes both databases and empties the buckets first, as for migration `0084`; the migration refuses to run while `company` has rows. It also drops `company.website`, `domain`, `stage`, `disqualified_reason`, the logo columns, `company_stage_history`, `property.score_token`, `ai_run.by_first_score`, `ai_run.by_proposals`, and the SRT domain `COMPANY_STAGE`.
+
+## How Part 3 reads what was not asked (2026-12-21)
+
+- A company with no website may have any stage: its property with no website holds it. The refusal of a stage other than `LEAD` for a company with no property is gone.
+- A property with no website has no run (409) and no uptime check or logo; Carmen starts no run of it (`FIRST_SCORE` skips it). Research by a company's name stays later work (decision 13).
+- The first website that `POST /companies/{id}/properties` adds to a company whose primary property has no website fills that property (201), as an edit of the company's website does. Clearing the website of the primary property makes it `NO_WEBSITE` again; only the primary property may lose its website, and another is refused with 400.
+- A property is not deleted when it is its company's only one (409), checked again in the delete's own batch.
+- A property moved to a company whose primary property has no website becomes that company's primary property; the property with no website is deleted when it holds no deal, agreement, fact, answer, or cleared row, and stays as a property that is not primary otherwise. A company left with no property by a move gets a new property with no website, with the reason "Left with no site when <host> moved".
+- A property with no website is named "the property with no website" in the timeline.
+- Two companies from one source record (`source`, `source_ref`) are refused by the unique index of `company`, and the 409 names the company that has it.
+- A deal's `property_id` cascades with its property, as its `company_id` did; an agreement's restricts the delete. `qna` keeps its `company_id`: a question is about a company's report.
+- A fact is answered without `company_id`.
+
 ## How this breaks
 
 | What goes wrong | What happens |
@@ -181,7 +201,7 @@ Part 2d needs no migration: `property` has had its logo columns and `uptime_chec
 | A platform is missing from both | A subdomain joins a company only when the company has a property under the same registrable domain. A person adds a `PLATFORM_SITE_HOST` rule (a migration) and moves the wrong property; stage is per property, so no other property changed |
 | Research attaches a partner's, a vendor's, or a parent company's site | A found site is attached only when it links back to a property the company has, or is under the same registrable domain |
 | Two companies hold properties under one registrable domain | The website is refused with 409, naming the other company |
-| A company with no website | A `LEAD` with no property; no run today |
+| A company with no website | Its primary property has the kind `NO_WEBSITE` (decision 28): a `LEAD` until a person moves it, with no run today |
 
 ## Success Criteria
 

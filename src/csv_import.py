@@ -21,7 +21,7 @@ import logos
 import models
 from contract import Page, takes
 from core import Cursor, NOW, page, pipeline_mark, app, bucket, company_label, db, db_status, error, failed, held, insert, log_change, log_error, logger, may_delete, platform_page_rules, read_page
-from records import BadBody, COMPANY_FIELDS, RESERVED_SOURCES, describe_change, file_name_of, whole_setting
+from records import BadBody, COMPANY_COLUMNS, RESERVED_SOURCES, describe_change, file_name_of, whole_setting
 from roles import READ, WRITE, action
 from runs import STUCK_RUN_FLOOR
 from scoring import Row
@@ -46,12 +46,15 @@ PREVIEW_ROWS = 10
 # so each is looked at itself: a fact or a contact that the file did not bring.
 UNTOUCHED = (
     "import_batch_id = ?1 AND archived_at IS NULL AND updated_at = created_at"
+    + "".join(f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE company_id = company.id)" for table in ("activity", "company_note", "qna", "task", "document"))
+    # The records of a property (specs/126-properties/spec.md).
     + "".join(
-        f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE company_id = company.id)"
-        for table in ("activity", "company_note", "qna", "task", "deal", "agreement", "document", "ai_run", "rubric_answer", "rubric_cleared", "fact_cleared")
+        f" AND NOT EXISTS (SELECT 1 FROM {table} t JOIN property p ON p.id = t.property_id WHERE p.company_id = company.id)"
+        for table in ("deal", "agreement", "ai_run", "rubric_answer", "rubric_cleared", "fact_cleared")
     )
     # A fact that the importer or the uptime checker wrote is no person's work (RESERVED_SOURCES).
-    + f" AND NOT EXISTS (SELECT 1 FROM enrichment_fact WHERE company_id = company.id AND source NOT IN {RESERVED_SOURCES})"
+    + " AND NOT EXISTS (SELECT 1 FROM enrichment_fact t JOIN property p ON p.id = t.property_id"
+    + f" WHERE p.company_id = company.id AND t.source NOT IN {RESERVED_SOURCES})"
     + " AND NOT EXISTS (SELECT 1 FROM contact WHERE company_id = company.id AND import_batch_id IS NOT ?1)"
     # No property of it is in another stage than LEAD, or ever moved: the history of each holds the row of its creation
     # alone (specs/111-stage-history/spec.md, specs/126-properties/spec.md), and no property was added after the import.
@@ -199,8 +202,6 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int
     for number, cells in rows:
         try:
             company, contact, facts = imports.row_values(headers, cells, mapping, types, shared)
-            if not company.get("website") and (company.get("stage") not in (None, "LEAD") or company.get("disqualified_reason")):
-                raise BadBody("A stage other than LEAD needs a website: a company with no property is a lead")
         except BadBody as e:
             errors.append({"row": number, "error": str(e)})
             continue
@@ -224,15 +225,19 @@ async def import_rows(database: Any, batch: Row, given: Row, result: Row) -> int
             continue
         for key in keys:
             taken[key] = {"of_row": number}
+        # The website, the stage, and its reason are the primary property's (specs/126-properties/spec.md).
         stage, reason = company.pop("stage", None), company.pop("disqualified_reason", None)
-        company.update(id=str(uuid.uuid4()), domain=domain, source="CSV", import_batch_id=import_id, pipeline_test=1 if batch["pipeline_test"] else None)
+        company.pop("website", None)
+        company.pop("domain", None)
+        company.update(id=str(uuid.uuid4()), source="CSV", import_batch_id=import_id, pipeline_test=1 if batch["pipeline_test"] else None)
+        property_id = str(uuid.uuid4())
         statements = [insert(database, "company", company)]
-        # The facts come before the company's property, which takes them as its own (properties.ADOPT).
+        statements += properties.primary_writes(database, company["id"], site, None, properties.imported_from(batch["file_name"]), stage, reason, property_id)
+        # The facts are the primary property's, made just before them.
         for key, value in facts:
-            fact = {"id": str(uuid.uuid4()), "company_id": company["id"], "key": key, "value": value}
+            fact = {"id": str(uuid.uuid4()), "property_id": property_id, "key": key, "value": value}
             fact.update(source="CSV", source_detail=batch["file_name"])
             statements.append(insert(database, "enrichment_fact", fact))
-        statements += properties.primary_writes(database, company["id"], site, None, properties.imported_from(batch["file_name"]), stage, reason)
         if contact:
             contact.update(id=str(uuid.uuid4()), company_id=company["id"], is_primary=1, import_batch_id=import_id)
             statements.append(insert(database, "contact", contact))
@@ -408,7 +413,7 @@ async def undo_import(request: Request, import_id: str) -> JSONResponse:
         rows: list[Row] = found["results"]
         for row in rows:
             # The timeline is deleted with the company, so the Worker log is the only record of this delete.
-            was = held(row, COMPANY_FIELDS)
+            was = held(row, COMPANY_COLUMNS)
             log_change(request, describe_change(company_label(row), was, None), row["id"], {"before": was, "after": None})
         outcome = await database.batch(
             [

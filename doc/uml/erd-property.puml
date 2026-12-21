@@ -11,13 +11,13 @@ skinparam ranksep 60
 entity agreement {
   * id : TEXT <<PK>>
   --
-    property_id : TEXT <<FK>>
+  * property_id : TEXT <<FK>>
 }
 
 entity ai_run {
   * id : TEXT <<PK>>
   --
-    property_id : TEXT <<FK>>
+  * property_id : TEXT <<FK>>
 }
 
 entity app_user {
@@ -45,17 +45,18 @@ entity company_service {
 entity deal {
   * id : TEXT <<PK>>
   --
-    property_id : TEXT <<FK>>
+  * property_id : TEXT <<FK>>
 }
 
 entity enrichment_fact {
   * id : TEXT <<PK>>
   --
-    property_id : TEXT <<FK>>
+  * property_id : TEXT <<FK>>
 }
 
 entity fact_cleared {
-    property_id : TEXT <<FK>>
+  * property_id : TEXT <<PK>> <<FK>>
+  * key : TEXT <<PK>>
 }
 
 entity ownership_conflict {
@@ -80,11 +81,10 @@ entity property {
     recommendation : TEXT <<SRT RECOMMENDATION>>
     lead_service_id : TEXT <<FK>>
     scored_at : TEXT
-    score_token : TEXT
     logo_website : TEXT
     logo_at : TEXT
     logo_key : TEXT
-    stage_change_source : TEXT
+    stage_change_source : TEXT <<SRT STAGE_CHANGE_SOURCE>>
     stage_changed_by : TEXT <<FK>>
     stage_change_reason : TEXT
   * ownership : TEXT <<SRT PROPERTY_OWNERSHIP>>
@@ -120,11 +120,13 @@ entity property_stage_history {
 }
 
 entity rubric_answer {
-    property_id : TEXT <<FK>>
+  * property_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<PK>> <<FK>>
 }
 
 entity rubric_cleared {
-    property_id : TEXT <<FK>>
+  * property_id : TEXT <<PK>> <<FK>>
+  * criterion_id : TEXT <<PK>> <<FK>>
 }
 
 entity service {
@@ -134,16 +136,16 @@ entity service {
 entity uptime_check {
   * id : TEXT <<PK>>
   --
-    property_id : TEXT <<FK>>
+  * property_id : TEXT <<FK>>
 }
 
-agreement }o--o| property : property_id
-ai_run }o--o| property : property_id
+agreement }o--|| property : property_id
+ai_run }o--|| property : property_id
 company_offering }o--o| property : property_id
 company_service }o--o| property : property_id
-deal }o--o| property : property_id
-enrichment_fact }o--o| property : property_id
-fact_cleared }o--o| property : property_id
+deal }o--|| property : property_id
+enrichment_fact }o--|| property : property_id
+fact_cleared }o--|| property : property_id
 ownership_conflict }o--|| property : property_id
 property }o--o| app_user : created_by
 property }o--o| app_user : ownership_changed_by
@@ -154,7 +156,7 @@ property_offering }o--|| property : property_id
 property_ownership_history }o--|| property : property_id
 property_service }o--|| property : property_id
 property_stage_history }o--|| property : property_id
-rubric_answer }o--o| property : property_id
-rubric_cleared }o--o| property : property_id
-uptime_check }o--o| property : property_id
+rubric_answer }o--|| property : property_id
+rubric_cleared }o--|| property : property_id
+uptime_check }o--|| property : property_id
 @enduml

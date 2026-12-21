@@ -61,12 +61,14 @@ class Counted(Items[T], Generic[T]):
 
 
 class DealOut(models.Deal):
+    company_id: str = Field(description="The company of the record's property")
     company_name: str
     service_ids: list[str]
     stage_entered_at: str
 
 
 class AgreementOut(models.Agreement):
+    company_id: str = Field(description="The company of the record's property")
     company_name: str
     service_ids: list[str]
 
@@ -128,7 +130,20 @@ class Question(models.Qna):
     answers: list[models.QnaAnswer]
 
 
-class CompanyListItem(models.Company):
+class CompanyOut(models.Company):
+    """A company as it is answered: its row, with what is its primary property's and the combined stage of its properties
+    (specs/126-properties/spec.md). Every company has a primary property, of kind NO_WEBSITE while its website is not known."""
+
+    website: str | None = Field(description="The website of the primary property; null while it is of kind NO_WEBSITE")
+    domain: str | None = Field(description="The domain of the primary property; null for a platform page and for NO_WEBSITE")
+    stage: str = Field(description="The combined stage of the company's properties, a code of the SRT domain PROPERTY_STAGE: DISQUALIFIED when any property is, else the most advanced")
+    disqualified_reason: str | None = Field(description="The reason of a disqualified property, the primary one first")
+    logo_website: str | None = Field(description="The website the primary property's icon was last looked for at")
+    logo_at: str | None = Field(description="When the primary property's icon was stored, a time in UTC, ISO 8601")
+    logo_key: str | None = Field(description="The key of the primary property's stored icon")
+
+
+class CompanyListItem(CompanyOut):
     next_task: NextTask | None
     next_question: Question | None  # the oldest open question
     last_activity_at: str | None
@@ -278,7 +293,7 @@ class OwnershipReviewItem(Row):
     site_owner: dict[str, str] = Field(description="UNCONFIRMED: who runs the site, as research found it: the current facts site_owner_name, site_owner_email, site_owner_phone, and site_owner_address that it holds")
 
 
-class CompanyDetail(models.Company):
+class CompanyDetail(CompanyOut):
     properties: list[models.Property] = Field(description="The company's properties, its primary property first. The company's stage is their combined stage")
     contacts: list[models.Contact]
     open_tasks: list[models.Task]
@@ -319,7 +334,7 @@ class RubricQuestion(Criterion):
 class Answer(Criterion):
     """A criterion with the property's answer to it, if it has one."""
 
-    property_id: str | None = Field(description="The property whose answer this is. Null when the company has no property")
+    property_id: str | None = Field(description="The property whose answer this is. Null when the property has no answer to the question")
     value: str | None
     points: float | None
     source: str | None
@@ -406,6 +421,7 @@ class ModelStats(Row):
 
 
 class RunOut(models.AiRun):
+    company_id: str = Field(description="The company of the run's property")
     model_label: str
     cost_usd: float | None = Field(
         description="What the run cost in US dollars at the model's list price. Null while it is under way, and when its tokens or the model's price are not known"
@@ -522,7 +538,7 @@ class Proposal(Row):
 
 
 class Proposals(Row):
-    property_id: str | None = Field(description="The property whose scores these are (specs/126-properties/spec.md). Null when the company has no property")
+    property_id: str | None = Field(description="The property whose scores these are (specs/126-properties/spec.md)")
     scored_at: str | None = Field(description="When the property was scored")
     items: list[Proposal]
 
@@ -594,10 +610,12 @@ class TaskOfCompany(models.Task):
 
 
 class DealOfCompany(models.Deal):
+    company_id: str = Field(description="The company of the record's property")
     company_name: str
 
 
 class AgreementRenewing(models.Agreement):
+    company_id: str = Field(description="The company of the record's property")
     company_name: str
     notice_date: str
 
@@ -605,6 +623,7 @@ class AgreementRenewing(models.Agreement):
 class RunInProgress(Row):
     id: str
     company_id: str
+    property_id: str
     company_name: str
     kind: str
     ai_model_id: str
@@ -619,7 +638,7 @@ class NeedService(Row):
     need_score: int | None  # none: the lead service is scored by its Fit alone
 
 
-class TodayLead(models.Company):
+class TodayLead(CompanyOut):
     need_service: NeedService | None
 
 
@@ -641,7 +660,7 @@ class Today(Row):
     time_zone: str
     tasks_overdue: list[TaskOfCompany]
     tasks_due: list[TaskOfCompany]
-    leads_unscored: list[models.Company]
+    leads_unscored: list[CompanyOut]
     top_leads: list[TodayLead]
     deals_without_task: list[DealOfCompany]
     agreements_renewing: list[AgreementRenewing]
@@ -733,7 +752,7 @@ class FactIn(BaseModel):
     observed_at: str | None = None
 
 
-PROPERTY_BODY = "The property of the company that this is about. Default: the company's primary property. A company with no property has none (409)"
+PROPERTY_BODY = "The property of the company that this is about. Default: the company's primary property, which every company has"
 
 
 class FactsBody(FactIn):
@@ -796,7 +815,7 @@ APPLY_OPTION = (
 )
 
 
-RUN_PROPERTY = "The property to research or score, one of the company's. Without it, the company's primary property. A company with no property has no run (409)"
+RUN_PROPERTY = "The property to research or score, one of the company's. Without it, the company's primary property. A property with no website has no run yet (409)"
 
 
 class StartRunsBody(BaseModel):

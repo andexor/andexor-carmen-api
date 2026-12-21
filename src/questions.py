@@ -50,7 +50,7 @@ NEXT_QUESTION = f"(SELECT {QUESTION_JSON} FROM qna WHERE company_id = company.id
 # A report named by a question is an applied scoring run of the same company.
 ASK = (
     "INSERT INTO qna (id, company_id, kind, ai_run_id, question, created_by) SELECT ?1, id, 'ASKED', ?3, ?4, ?5 FROM company"
-    " WHERE id = ?2 AND (?3 IS NULL OR EXISTS (SELECT 1 FROM ai_run WHERE id = ?3 AND company_id = ?2 AND kind = 'SCORING' AND applied_at IS NOT NULL))"
+    " WHERE id = ?2 AND (?3 IS NULL OR EXISTS (SELECT 1 FROM ai_run r JOIN property p ON p.id = r.property_id WHERE r.id = ?3 AND p.company_id = ?2 AND r.kind = 'SCORING' AND r.applied_at IS NOT NULL))"
     " RETURNING id"
 )
 ANSWER = "INSERT INTO qna_answer (id, qna_id, body, created_by) SELECT ?1, id, ?3, ?4 FROM qna WHERE id = ?2 RETURNING *"

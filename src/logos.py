@@ -27,7 +27,7 @@ import access
 import contract
 import pages
 import screens
-from core import NOW, ForProperty, app, company_label, db, error, failed, log_change, log_error, property_of
+from core import COMPANY_ROW, NOW, ForProperty, app, company_label, db, error, failed, log_change, log_error, property_of
 from records import whole_setting
 from roles import READ, WRITE, action
 from scoring import Row
@@ -176,7 +176,7 @@ async def fetch_logo(request: Request, company_id: str, property_id: ForProperty
     database, env = db(request), request.scope["env"]
     try:
         found, chosen = await property_of(database, company_id, property_id)
-        company = await database.prepare("SELECT * FROM company WHERE id = ?").bind(company_id).first()
+        company = await database.prepare(f"SELECT {COMPANY_ROW} FROM company WHERE id = ?").bind(company_id).first()
         site = await database.prepare("SELECT * FROM property WHERE id = ?").bind(chosen).first() if chosen else None
         setting = await database.prepare("SELECT value FROM setting WHERE key = 'logo.max_bytes'").first()
     except Exception as e:
@@ -184,7 +184,7 @@ async def fetch_logo(request: Request, company_id: str, property_id: ForProperty
     if not found or not company:
         return error(request, 404)
     if not site or not may_have_logo(site):
-        return error(request, 409)  # no property, or no public website of its own
+        return error(request, 409)  # no website, or no public website of its own
     icon = await pages.find_icon(site["website"], logo_setting({"logo.max_bytes": setting["value"]} if setting else {}, "logo.max_bytes"))  # never raises
     key = None
     try:

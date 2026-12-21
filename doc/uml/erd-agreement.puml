@@ -11,7 +11,7 @@ skinparam ranksep 60
 entity agreement {
   * id : TEXT <<PK>>
   --
-  * company_id : TEXT <<FK>>
+  * property_id : TEXT <<FK>>
     deal_id : TEXT <<FK>>
     parent_agreement_id : TEXT <<FK>>
   * type : TEXT <<SRT AGREEMENT_TYPE>>
@@ -42,7 +42,6 @@ entity agreement {
     proposals_chosen : TEXT
     proposals_chosen_at : TEXT
     proposals_due_at : TEXT
-    property_id : TEXT <<FK>>
 }
 
 entity agreement_service {
@@ -51,10 +50,6 @@ entity agreement_service {
 }
 
 entity app_user {
-  * id : TEXT <<PK>>
-}
-
-entity company {
   * id : TEXT <<PK>>
 }
 
@@ -84,11 +79,10 @@ entity task {
     agreement_id : TEXT <<FK>>
 }
 
-agreement }o--o| property : property_id
 agreement }o--o| app_user : owner_id
 agreement }o--o| agreement : parent_agreement_id
 agreement }o--o| deal : deal_id
-agreement }o--|| company : company_id
+agreement }o--|| property : property_id
 agreement_service }o--|| agreement : agreement_id
 document }o--o| agreement : agreement_id
 notification }o--o| agreement : agreement_id

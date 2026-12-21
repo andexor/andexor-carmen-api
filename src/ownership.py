@@ -41,7 +41,7 @@ from core import (
     read_page,
     reread,
 )
-from properties import BLOCKERS, CONFIRMED, PROPERTY, UNCONFIRMED
+from properties import BLOCKERS, CONFIRMED, NO_SITE, NO_WEBSITE, PRIMARY_INSERT, PROPERTY, UNCONFIRMED
 from records import BadBody
 from roles import READ, WRITE, action
 from scoring import Row
@@ -50,9 +50,8 @@ OWNERSHIP_CODES = (CONFIRMED, UNCONFIRMED)
 OWNERSHIP_ENTRY = "OWNERSHIP_CHANGE"  # the ACTIVITY_KIND of a timeline entry about who holds a property
 FAILS = "abs(-9223372036854775808)"  # what a guard statement computes when its condition no longer holds (core.MOVED)
 
-# The tables whose rows are a property's and carry its company too: a move gives them the new company. A question
-# about a report (qna) names its run with the run's company, so it moves with its run.
-PROPERTY_ROWS = ("ai_run", "enrichment_fact", "uptime_check", "rubric_answer", "rubric_cleared", "fact_cleared")
+# A property's rows (runs, facts, answers, uptime checks) name only the property, so they go with it on a move. A question
+# about a report (qna) names its company, so it moves with its run.
 
 
 def text_of(body: dict[str, Any], name: str, required: bool = False) -> str | None:
@@ -178,6 +177,16 @@ SUCCESSOR = (
     f"UPDATE property SET is_primary = 1, updated_at = {NOW} WHERE id = (SELECT id FROM property WHERE company_id = ?1 ORDER BY created_at, id LIMIT 1)"
     " AND NOT EXISTS (SELECT 1 FROM property WHERE company_id = ?1 AND is_primary = 1)"
 )
+# A company whose primary property has no website gives that place to the property that moves to it (decision 28):
+# the property with no website stops being primary, and is deleted when it holds nothing. Binds: the new company.
+GIVES_WAY = (
+    f"UPDATE property SET is_primary = 0, updated_at = {NOW} WHERE company_id = ? AND is_primary = 1 AND kind = '{NO_WEBSITE}'"
+)
+# What a property with no website can hold; one that holds none of it is deleted when it gives way.
+HOLDING = ("deal", "agreement", "enrichment_fact", "rubric_answer", "fact_cleared", "rubric_cleared")
+HOLDS_NOTHING = " AND ".join(f"NOT EXISTS (SELECT 1 FROM {table} WHERE property_id = {{0}})" for table in HOLDING)
+EMPTY_NO_WEBSITE = f"SELECT id FROM property p WHERE company_id = ? AND kind = '{NO_WEBSITE}' AND is_primary = 1 AND {HOLDS_NOTHING.format('p.id')}"
+DROP_EMPTY = f"DELETE FROM property WHERE id = ?1 AND kind = '{NO_WEBSITE}' AND is_primary = 0 AND {HOLDS_NOTHING.format('?1')}"
 # The move itself: the property is CONFIRMED for the new company (a person decided), its hold ends, and it is the new
 # company's primary property when that company has none. Binds: the property, the new company, the caller, the reason.
 MOVE = (
@@ -197,7 +206,9 @@ async def move_property(request: Request, property_id: str, body: dict[str, Any]
     CONFIRMED for the new company, the move is in its ownership history and in the timelines of both companies, and
     both companies are rescored. The old company keeps its host as not related, so research does not find it for that
     company again; a host the new company had as not related is taken off its list. Refused with 409 while a deal or an
-    agreement names the property. Companies are never merged."""
+    agreement names the property. A new company whose primary property has no website gets the moved property as its
+    primary one, and the property with no website is deleted when it holds nothing (decision 28). Companies are never
+    merged."""
     try:
         target = body.get("company_id")
         if not isinstance(target, str) or not target:
@@ -209,6 +220,7 @@ async def move_property(request: Request, property_id: str, body: dict[str, Any]
     try:
         current = await database.prepare(f"SELECT *, {BLOCKERS} AS blocked FROM property WHERE id = ?1").bind(property_id).first()
         found = await database.prepare("SELECT id, name FROM company WHERE id IN (?1, ?2)").bind(target, current["company_id"] if current else None).all()
+        empty = await database.prepare(EMPTY_NO_WEBSITE).bind(target).first()
     except Exception as e:
         return failed(request, "load_move", e)
     if not current:
@@ -228,18 +240,20 @@ async def move_property(request: Request, property_id: str, body: dict[str, Any]
     by = request.state.identity["id"]
     not_related = "INSERT OR IGNORE INTO property_not_related (company_id, host, decided_by, note) VALUES (?1, ?2, ?3, ?4)"
     statements = [
-        database.prepare("PRAGMA defer_foreign_keys = ON"),  # a question about a report names the report with its company
         edit_guard(database, "property", property_id, current, {"company_id": None, "is_primary": None}),
         database.prepare(f"SELECT CASE WHEN {BLOCKERS} = 0 THEN 1 ELSE {FAILS} END").bind(property_id),
         insert(database, "activity", entry(request, source, gone)),
         insert(database, "activity", entry(request, target, came)),
+        database.prepare(GIVES_WAY).bind(target),
         database.prepare(MOVE).bind(property_id, target, by, reason),
-        *(database.prepare(f"UPDATE {table} SET company_id = ?2 WHERE property_id = ?1").bind(property_id, target) for table in PROPERTY_ROWS),
+        *([database.prepare(DROP_EMPTY).bind(empty["id"])] if empty else []),
         database.prepare("UPDATE qna SET company_id = ?2 WHERE ai_run_id IN (SELECT id FROM ai_run WHERE property_id = ?1)").bind(property_id, target),
         # The old company's combined scores from this property go; its rescoring makes them from its other properties.
         database.prepare("DELETE FROM company_service WHERE property_id = ?").bind(property_id),
         database.prepare("DELETE FROM company_offering WHERE property_id = ?").bind(property_id),
         database.prepare(SUCCESSOR).bind(source),
+        # A company always has a primary property (decision 28): one left with none gets one of kind NO_WEBSITE.
+        database.prepare(PRIMARY_INSERT).bind(str(uuid.uuid4()), NO_SITE.website, NO_SITE.domain, NO_SITE.kind, by, source, "LEAD", None, f"Left with no site when {host} moved"),
         # A conflict of the new company about this property is decided by the move.
         database.prepare(f"UPDATE ownership_conflict SET resolved_by = ?3, resolved_at = {NOW}, note = COALESCE(?4, 'Moved to this company')"
                          " WHERE property_id = ?1 AND company_id = ?2 AND resolved_at IS NULL").bind(property_id, target, by, reason),
@@ -248,6 +262,11 @@ async def move_property(request: Request, property_id: str, body: dict[str, Any]
         *(database.prepare("UPDATE company SET score_token = ? WHERE id = ?").bind(str(uuid.uuid4()), one) for one in (source, target)),
         database.prepare(PROPERTY).bind(property_id),
     ]
+    if empty:
+        try:
+            await stages.log_history(request, target, "the property with no website", empty["id"])  # the rows go with it
+        except Exception as e:
+            return failed(request, "load_stage_history", e)
     try:
         results = await database.batch(statements)
         row = results[-1]["results"][0]

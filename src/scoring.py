@@ -343,8 +343,7 @@ def score_company(criteria: list[Row], answers: dict[str, dict[str, Any]], servi
     """The scores of each property of a company and the company's combined scores (specs/126-properties/spec.md).
 
     answers maps a property's id to its answers, as score takes them; properties are the company's property rows.
-    The answer is combine's, with the score of each property under "properties". A company with no property has
-    no score."""
+    The answer is combine's, with the score of each property under "properties"."""
     own = {row["id"]: score(criteria, answers.get(row["id"], {}), services, thresholds) for row in properties}
     return {**combine(properties, own, services), "properties": own}
 

@@ -8,10 +8,6 @@ hide circle
 skinparam nodesep 40
 skinparam ranksep 60
 
-entity company {
-  * id : TEXT <<PK>>
-}
-
 entity property {
   * id : TEXT <<PK>>
 }
@@ -19,15 +15,13 @@ entity property {
 entity uptime_check {
   * id : TEXT <<PK>>
   --
-  * company_id : TEXT <<FK>>
+  * property_id : TEXT <<FK>>
   * up : INTEGER
     status : INTEGER
     duration_ms : INTEGER
     detail : TEXT
   * checked_at : TEXT
-    property_id : TEXT <<FK>>
 }
 
-uptime_check }o--o| property : property_id
-uptime_check }o--|| company : company_id
+uptime_check }o--|| property : property_id
 @enduml

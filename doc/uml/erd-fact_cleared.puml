@@ -12,14 +12,10 @@ entity app_user {
   * id : TEXT <<PK>>
 }
 
-entity company {
-  * id : TEXT <<PK>>
-}
-
 entity fact_cleared {
-  * company_id : TEXT <<FK>>
-    property_id : TEXT <<FK>>
-  * key : TEXT
+  * property_id : TEXT <<PK>> <<FK>>
+  * key : TEXT <<PK>>
+  --
     cleared_by : TEXT <<FK>>
   * cleared_at : TEXT
 }
@@ -29,6 +25,5 @@ entity property {
 }
 
 fact_cleared }o--o| app_user : cleared_by
-fact_cleared }o--o| property : property_id
-fact_cleared }o--|| company : company_id
+fact_cleared }o--|| property : property_id
 @enduml

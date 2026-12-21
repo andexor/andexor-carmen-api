@@ -16,9 +16,9 @@ entity company_offering {
   * company_id : TEXT <<PK>> <<FK>>
   * offering_id : TEXT <<PK>> <<FK>>
   --
+    property_id : TEXT <<FK>>
   * need_score : INTEGER
   * confidence : INTEGER
-    property_id : TEXT <<FK>>
 }
 
 entity property {

@@ -76,10 +76,13 @@ def proposal_log(agreement_id: str, step: str, detail: str) -> None:
     logger.info(json.dumps({"event": "carmen_proposals", "agreement_id": agreement_id, "step": step, "detail": detail[:300]}))
 
 
+# The company of the property of a row of an agreement or a run, under the alias {0}, as company_id.
+OF_PROPERTY = "(SELECT x.company_id FROM property x WHERE x.id = {0}.property_id) AS company_id"
+
+
 async def proposals_of(database: Any, company_id: str, property_id: str | None, agreement_id: str | None = None) -> Row | None:
     """The services worth proposing for one property of a company, the best match between a need and a service first,
-    each with the answers and the facts behind its score. None when there is no such company. A company with no
-    property has none to propose."""
+    each with the answers and the facts behind its score. None when there is no such company."""
     company, scored, services, answers, facts = await database.batch(
         [
             database.prepare("SELECT id FROM company WHERE id = ?").bind(company_id),
@@ -291,8 +294,8 @@ async def start_proposals(
     if (test and not run_id) or run_id == "":
         return error(request, 400)
     try:
-        found = await db(request).prepare("SELECT company_id FROM agreement WHERE id = ?").bind(agreement_id).first()
-        run = await db(request).prepare("SELECT company_id, kind, status FROM ai_run WHERE id = ?").bind(run_id).first() if run_id else None
+        found = await db(request).prepare(f"SELECT {OF_PROPERTY.format('a')} FROM agreement a WHERE a.id = ?").bind(agreement_id).first()
+        run = await db(request).prepare(f"SELECT {OF_PROPERTY.format('r')}, r.kind, r.status FROM ai_run r WHERE r.id = ?").bind(run_id).first() if run_id else None
     except Exception as e:
         return failed(request, "load_agreement", e)
     if not found:
@@ -363,7 +366,6 @@ async def proposal_run(
             raise BudgetWait(f"{kind}: today's AI budget or auto_run.daily_cap has no room")
     run: Row = {
         "id": str(uuid.uuid4()),
-        "company_id": company_id,
         "property_id": property_.get("id"),
         "run_trigger": "AGREEMENT_COMPLETED",  # the mark that lets a later job use this run again (recent_run)
         "kind": kind,
@@ -457,7 +459,7 @@ async def fresh_scores(
     database = env.DB
     runs: list[Row] = []
     if not property_id:
-        return "The company has no property, so there is nothing to research", runs, False
+        return "The agreement names no property, so there is nothing to research", runs, False
     ends = time.monotonic() + JOB_SECONDS
     if not stub:
         researchers = await scoring_order(database, settings.get("ai.default_research_model", ""), "can_research")
@@ -590,10 +592,9 @@ async def process_proposals(
     try:
         database = env.DB
         sql = (
-            "SELECT a.id, a.title, a.type, a.company_id, a.proposals_started_at, a.pipeline_test, c.name AS company_name,"
-            # The agreement's property is researched; one from before agreements named theirs is the primary property.
-            " COALESCE(a.property_id, (SELECT id FROM property WHERE company_id = a.company_id AND is_primary = 1)) AS property_id"
-            " FROM agreement a JOIN company c ON c.id = a.company_id WHERE a.id = ?"
+            "SELECT a.id, a.title, a.type, p.company_id, a.proposals_started_at, a.pipeline_test, c.name AS company_name,"
+            # The agreement's property is researched.
+            " a.property_id FROM agreement a JOIN property p ON p.id = a.property_id JOIN company c ON c.id = p.company_id WHERE a.id = ?"
         )
         agreement = await database.prepare(sql).bind(agreement_id).first()
         if not agreement:

@@ -16,11 +16,11 @@ entity company_service {
   * company_id : TEXT <<PK>> <<FK>>
   * service_id : TEXT <<PK>> <<FK>>
   --
+    property_id : TEXT <<FK>>
+    fit_score : INTEGER
     need_score : INTEGER
     confidence : INTEGER
-    fit_score : INTEGER
     recommendation : TEXT <<SRT RECOMMENDATION>>
-    property_id : TEXT <<FK>>
 }
 
 entity property {

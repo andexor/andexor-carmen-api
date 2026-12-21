@@ -700,8 +700,8 @@ def may_delete(request: Request, owner_id: object) -> bool:
 
 
 async def duplicate(request: Request, condition: str, value: str | None, archived_too: bool = False) -> JSONResponse:
-    """409 with the id of the company that already holds the domain: an unarchived one, or with archived_too any, the
-    unarchived first."""
+    """409 with the id of the company that the condition finds (the one that holds the site, or the same source record):
+    an unarchived one, or with archived_too any, the unarchived first."""
     company_id: str | None = None
     try:
         where = condition if archived_too else f"archived_at IS NULL AND {condition}"
@@ -745,7 +745,8 @@ async def platform_page_rules(database: Any) -> list[screens.Rule]:
 # ---- The combined stage of a company (specs/126-properties/spec.md, decision 5) ---------------------
 
 # The stage is a property's. A company shows DISQUALIFIED when any property is, and otherwise the most advanced stage of
-# its properties, in this order; a company with no property is a LEAD. It is computed when it is read, never stored.
+# its properties, in this order; a company always has its primary property (decision 28), and an empty list counts as a
+# LEAD. It is computed when it is read, never stored.
 # Two forms, held equal by a Hypothesis rule in tests/test_properties.py: combined_stage for pure code, stage_of in SQL.
 STAGE_ORDER = ("DISQUALIFIED", "CUSTOMER", "PROSPECT", "FORMER")
 NO_PROPERTY_STAGE = "LEAD"
@@ -764,24 +765,24 @@ def stage_of(alias: str) -> str:
     return f"(SELECT CASE {cases} ELSE '{NO_PROPERTY_STAGE}' END FROM property WHERE company_id = {alias}.id)"
 
 
-# A company as it is answered: its columns, then its combined stage under the name stage, and the reason of its
-# disqualified property (the primary one first). company.stage and company.disqualified_reason are no longer written and
-# go in Part 3 of specs/126-properties/spec.md; until then the later column of the same name is the one a row holds, in
-# D1 and in the tests (both keep the last value of a name).
+# A company as it is answered: its columns, then its combined stage under the name stage, the reason of its disqualified
+# property (the primary one first), and the website, domain, and logo of its primary property (specs/126-properties/spec.md,
+# decisions 7 and 28). Every company has a primary property; a company has no such columns of its own (migration 0086).
 DISQUALIFIED_REASON = (
     "(SELECT disqualified_reason FROM property WHERE company_id = company.id AND stage = 'DISQUALIFIED'"
     " ORDER BY is_primary DESC, created_at, id LIMIT 1)"
 )
-# A company shows the logo of its primary property (specs/126-properties/spec.md, decision 7): the logo columns of the
-# company are no longer written, and go in Part 3.
-PRIMARY_LOGO = ", ".join(
-    f"(SELECT p.{column} FROM property p WHERE p.company_id = company.id AND p.is_primary = 1) AS {column}" for column in ("logo_website", "logo_at", "logo_key")
-)
-COMPANY_ROW = f"company.*, {stage_of('company')} AS stage, {DISQUALIFIED_REASON} AS disqualified_reason, {PRIMARY_LOGO}"
+def primary(column: str, alias: str = "company") -> str:
+    """A column of the primary property of the company row named alias, in SQL."""
+    return f"(SELECT p.{column} FROM property p WHERE p.company_id = {alias}.id AND p.is_primary = 1)"
+
+
+PRIMARY_COLUMNS = ", ".join(f"{primary(column)} AS {column}" for column in ("website", "domain", "logo_website", "logo_at", "logo_key"))
+COMPANY_ROW = f"company.*, {stage_of('company')} AS stage, {DISQUALIFIED_REASON} AS disqualified_reason, {PRIMARY_COLUMNS}"
 
 
 def company_label(company: Row) -> str:
-    return f"the company {company['name'] or company['domain'] or company['id']}"
+    return f"the company {company['name'] or company.get('domain') or company['id']}"
 
 
 def utc_now() -> str:
@@ -812,7 +813,10 @@ def with_links(rows: list[Row]) -> list[Row]:
 RUBRIC_ORDER = "ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"
 
 
-FACT_COLUMNS = "id, company_id, key, value, source, source_detail, notes, ai_run_id, observed_at, created_at, property_id"
+FACT_COLUMNS = "id, property_id, key, value, source, source_detail, notes, ai_run_id, observed_at, created_at"
+# The company of the property of a fact, beside its columns (property has no column property_id, so the name is the
+# fact's, also over a subquery of facts).
+FACT_COMPANY = "(SELECT x.company_id FROM property x WHERE x.id = property_id) AS company_id"
 
 
 NEWEST_FACT = "julianday(observed_at) DESC, julianday(created_at) DESC, id"  # as moments: some are stored with milliseconds
@@ -1026,8 +1030,8 @@ TODAY_UNSCORED = TODAY_LEADS.format("fit_score IS NULL AND need_score IS NULL OR
 
 # Binds: the default notice days twice, and today's date.
 TODAY_RENEWING = (
-    f"SELECT a.*, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
-    " JOIN company c ON c.id = a.company_id WHERE a.status = 'ACTIVE' AND a.end_date IS NOT NULL"
+    f"SELECT a.*, p.company_id, c.name AS company_name, {NOTICE_DATE} AS notice_date FROM agreement a"
+    " JOIN property p ON p.id = a.property_id JOIN company c ON c.id = p.company_id WHERE a.status = 'ACTIVE' AND a.end_date IS NOT NULL"
     f" AND {NOTICE_DATE} <= ? ORDER BY a.end_date, a.id"
 )
 

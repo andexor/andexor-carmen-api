@@ -76,11 +76,11 @@ def uptime_setting(settings: dict[str, str], key: str) -> int:
 # written, in the form "100" or "92.9". Stored only when the check of this batch was stored and the value differs from
 # the latest fact of the property. Binds: the fact's id, the check's id, and the property's id.
 UPTIME_FACT = (
-    "INSERT INTO enrichment_fact (id, company_id, property_id, key, value, source, source_detail, notes)"
-    " SELECT ?1, company_id, property_id, 'uptime_percent', value, 'UPTIME_CHECK',"
+    "INSERT INTO enrichment_fact (id, property_id, key, value, source, source_detail, notes)"
+    " SELECT ?1, property_id, 'uptime_percent', value, 'UPTIME_CHECK',"
     " 'Carmen uptime checker', ups || ' of ' || checks || ' daily checks succeeded'"
-    " FROM (SELECT company_id, property_id, SUM(up) AS ups, COUNT(*) AS checks, printf('%g', round(100.0 * SUM(up) / COUNT(*), 1)) AS value"
-    " FROM uptime_check WHERE EXISTS (SELECT 1 FROM uptime_check WHERE id = ?2) AND property_id = ?3 GROUP BY company_id, property_id)"
+    " FROM (SELECT property_id, SUM(up) AS ups, COUNT(*) AS checks, printf('%g', round(100.0 * SUM(up) / COUNT(*), 1)) AS value"
+    " FROM uptime_check WHERE EXISTS (SELECT 1 FROM uptime_check WHERE id = ?2) AND property_id = ?3 GROUP BY property_id)"
     " WHERE value IS NOT (SELECT value FROM enrichment_fact WHERE property_id = ?3 AND key = 'uptime_percent'"
     " ORDER BY observed_at DESC, created_at DESC LIMIT 1)"
 )
@@ -102,7 +102,7 @@ def uptime_writes(database: Any, site: Row, check: Row, due: tuple[int, str] | N
     successful checks changed. due, for a scheduled check, is the window in days and the wait between
     checks (such as "-23 hours"); a check that is no longer due stores nothing."""
     check_id, property_id = str(uuid.uuid4()), site["id"]
-    row = {"id": check_id, "company_id": site["company_id"], "property_id": property_id, **check}
+    row = {"id": check_id, "property_id": property_id, **check}
     values = [value for value in row.values() if value is not None]
     columns = [column for column, value in row.items() if value is not None]
     condition, held_by = "1 = 1", ()
@@ -163,7 +163,7 @@ def may_measure(site: Row) -> bool:
 
 
 def no_checks(days: int) -> Row:
-    """The answer for a company with no property: nothing is measured."""
+    """The answer when the property named is not the company's: nothing is measured."""
     return {"percent": None, "checks": 0, "up": 0, "window_days": days, "measuring": False, "items": []}
 
 
@@ -212,7 +212,7 @@ async def start_uptime(request: Request, company_id: str, property_id: ForProper
     if not found:
         return error(request, 404)
     if not site or not may_measure(site):
-        return error(request, 409)  # no property, not a lead or a prospect, archived, or no public website
+        return error(request, 409)  # no website, not a lead or a prospect, archived, or no public website
     check = await pages.check_site(str(pages.site_url(site["website"])))  # never raises
     try:
         # Written only while the property and its checks are as read: the newest check names which they are.
