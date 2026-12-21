@@ -23,7 +23,6 @@ import auto_runs
 import contract
 import logos
 import models
-import screening
 import scores
 import screens
 import stages
@@ -51,27 +50,26 @@ from core import (
     unknown_code,
     update,
 )
-from records import PROPERTY_CODES, PROPERTY_FIELDS, BadBody, clean, derive_domain
+from records import (  # what a website is: in records, so that pages can read it too (specs/129-related-links/spec.md)
+    NO_WEBSITE,
+    PLATFORM_PAGE,
+    PLATFORM_SITE,
+    PROPERTY_CODES,
+    PROPERTY_FIELDS,
+    BadBody,
+    Site,
+    clean,
+    derive_domain,
+    site_of,
+    under,
+)
 from roles import DELETE, READ, WRITE, action
 from scoring import Row
 
 # The kinds of a property: the codes of the SRT domain PROPERTY_KIND.
-OWN_DOMAIN, OWN_SUBDOMAIN, PLATFORM_SITE, PLATFORM_PAGE, NO_WEBSITE = "OWN_DOMAIN", "OWN_SUBDOMAIN", "PLATFORM_SITE", "PLATFORM_PAGE", "NO_WEBSITE"
 FIRST_STAGE = "LEAD"  # a new property's stage, unless a person names another
 
 # ---- Matching a website to a property (FR-006) ------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Site:
-    """What a website is, before any property is read: its kind, its domain (its host; none for a page of a shared
-    site), and the registrable domain under which a property of the same company becomes an OWN_SUBDOMAIN (none for a
-    PLATFORM_SITE and a PLATFORM_PAGE, which are matched by themselves alone)."""
-
-    website: str | None
-    kind: str
-    domain: str | None
-    registrable: str | None
 
 
 @dataclass(frozen=True)
@@ -82,25 +80,6 @@ class Match:
     site: Site
     property_id: str | None = None
     company_id: str | None = None
-
-
-def site_of(website: str | None, rules: Iterable[screening.Rule], suffixes: Mapping[str, int]) -> Site:
-    """The kind and the domain of a website, by the steps of FR-006. rules holds the PLATFORM_PAGE_HOST and PLATFORM_SITE_HOST
-    screening rules, suffixes the rows of the Public Suffix List for the host (screens.suffixes). Pure."""
-    rules = list(rules)
-    domain = derive_domain(website, [rule for rule in rules if rule["purpose"] == "PLATFORM_PAGE_HOST"])
-    if domain is None:
-        return Site(website, PLATFORM_PAGE, None, None)
-    found, private = screening.registrable(domain, suffixes)
-    if (private and found == domain) or screening.blocked("PLATFORM_SITE_HOST", {"DOMAIN": domain}, rules):
-        return Site(website, PLATFORM_SITE, domain, None)
-    registrable = found or domain
-    return Site(website, OWN_DOMAIN if domain == registrable else OWN_SUBDOMAIN, domain, registrable)
-
-
-def under(domain: str | None, registrable: str) -> bool:
-    """Whether a domain is the registrable domain or a name below it."""
-    return domain is not None and (domain == registrable or domain.endswith("." + registrable))
 
 
 def holder(site: Site, rows: Iterable[Row]) -> Match:

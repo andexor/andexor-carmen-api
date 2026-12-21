@@ -10,8 +10,9 @@ and specs/003-activities-and-tasks/spec.md.
 import calendar
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, cast
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
@@ -713,3 +714,40 @@ def setting_problem(key: str, value: object) -> str | None:
     else:
         return None
     return None if ok else f"{key} must be {wanted}"
+
+
+# ---- What a website is (specs/126-properties/spec.md, FR-006) ----------------------------------------
+# Here, not in properties, so that pages can tell the sites a page links to (specs/129-related-links/spec.md).
+
+OWN_DOMAIN, OWN_SUBDOMAIN, PLATFORM_SITE, PLATFORM_PAGE, NO_WEBSITE = "OWN_DOMAIN", "OWN_SUBDOMAIN", "PLATFORM_SITE", "PLATFORM_PAGE", "NO_WEBSITE"
+
+
+@dataclass(frozen=True)
+class Site:
+    """What a website is, before any property is read: its kind, its domain (its host; none for a page of a shared
+    site), and the registrable domain under which a property of the same company becomes an OWN_SUBDOMAIN (none for a
+    PLATFORM_SITE and a PLATFORM_PAGE, which are matched by themselves alone)."""
+
+    website: str | None
+    kind: str
+    domain: str | None
+    registrable: str | None
+
+
+def site_of(website: str | None, rules: Iterable[screening.Rule], suffixes: Mapping[str, int]) -> Site:
+    """The kind and the domain of a website, by the steps of FR-006. rules holds the PLATFORM_PAGE_HOST and PLATFORM_SITE_HOST
+    screening rules, suffixes the rows of the Public Suffix List for the host (screens.suffixes). Pure."""
+    rules = list(rules)
+    domain = derive_domain(website, [rule for rule in rules if rule["purpose"] == "PLATFORM_PAGE_HOST"])
+    if domain is None:
+        return Site(website, PLATFORM_PAGE, None, None)
+    found, private = screening.registrable(domain, suffixes)
+    if (private and found == domain) or screening.blocked("PLATFORM_SITE_HOST", {"DOMAIN": domain}, rules):
+        return Site(website, PLATFORM_SITE, domain, None)
+    registrable = found or domain
+    return Site(website, OWN_DOMAIN if domain == registrable else OWN_SUBDOMAIN, domain, registrable)
+
+
+def under(domain: str | None, registrable: str) -> bool:
+    """Whether a domain is the registrable domain or a name below it."""
+    return domain is not None and (domain == registrable or domain.endswith("." + registrable))

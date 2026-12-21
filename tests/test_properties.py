@@ -27,7 +27,6 @@ import core  # noqa: E402
 import imports  # noqa: E402
 import notify  # noqa: E402
 import pages  # noqa: E402
-import properties  # noqa: E402
 import records  # noqa: E402
 import scoring  # noqa: E402
 import screening  # noqa: E402
@@ -314,6 +313,23 @@ class OutsideText(unittest.TestCase):
         if address is not None:
             self.assertIn(urlsplit(address).scheme, ("http", "https"))
 
+    @CARMEN
+    @given(words, words, st.booleans())
+    @example("https://acme-shop.com/", "Acme", True)
+    @example("javascript:alert(1)", "Acme", True)
+    def test_a_related_site_is_a_web_address_of_another_host(self, href: str, name: str, footer: bool) -> None:
+        # specs/129-related-links/spec.md: related_links reads links from outside and never raises. Every site it gives
+        # is a web address of another host than the company's, and only a site that is not a platform's is fetched.
+        html = f"<footer><a href=\"{href}\">x</a></footer>" if footer else f"<p><a href=\"{href}\">x</a></p>"
+        seen = [pages.Seen("https://www.acme.com/", *pages.read_page(html)[1:])]
+        rules: list[Any] = [{"purpose": "PLATFORM_PAGE_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": "linkedin.com", "effect": "BLOCK", "active": 1}]
+        for row in pages.related_links("https://www.acme.com/", name, seen, rules, {"com": 0}):
+            self.assertIn(urlsplit(row.site).scheme, ("http", "https"))
+            self.assertNotEqual(pages.host_of(row.site), "acme.com")
+            if row.fetch:
+                self.assertIsNotNone(pages.site_url(row.link))
+                self.assertNotIn("linkedin.com", pages.host_of(row.link))
+
 
 def messages(value: str) -> list[str]:
     """Every part of an email, with the value in every place that takes one."""
@@ -423,10 +439,10 @@ class Screening(unittest.TestCase):
     @example("shop.acme.myshopify.com", False)
     @example("acme.wordpress.com", True)
     def test_a_site_has_one_kind_and_a_subdomain_rests_under_its_registrable_domain(self, website: str, platform: bool) -> None:
-        """properties.site_of reads a website from outside: it never raises, and its kind holds what FR-006 says."""
+        """records.site_of reads a website from outside: it never raises, and its kind holds what FR-006 says."""
         rules = [{"purpose": "PLATFORM_SITE_HOST", "subject": "DOMAIN", "match_type": "UNDER", "value": "wordpress.com", "effect": "BLOCK", "active": 1}] if platform else []
         suffixes = {"com": 0, "co.uk": 0, "uk": 0, "myshopify.com": 1}
-        site = properties.site_of(website, rules, suffixes)
+        site = records.site_of(website, rules, suffixes)
         self.assertEqual(site.domain, records.derive_domain(website))
         if site.kind == "PLATFORM_PAGE":
             self.assertIsNone(site.domain)

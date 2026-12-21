@@ -120,6 +120,7 @@ from core import (
 )
 from proposals import queue_proposals
 from records import (
+    Site,
     ACTIVITY_CODES,
     ACTIVITY_FIELDS,
     AGREEMENT_CODES,
@@ -3429,12 +3430,12 @@ async def fact_types(database: Any, source: str) -> tuple[dict[str, str], str]:
 
 # The company whose property is the site: by its domain, or for a platform page by the page (specs/126-properties/spec.md).
 # A site is one company's, archived or not, so a lead never makes a second company for it (decision 16). Binds: the domain, the website.
-async def find_lead(database: Any, website: str | None, source: str, source_ref: str | None) -> tuple[Row | None, properties.Site | None]:
+async def find_lead(database: Any, website: str | None, source: str, source_ref: str | None) -> tuple[Row | None, Site | None]:
     """The company a lead belongs to, and what its website is: the company whose property is the site (property_id) or
     holds its registrable domain (properties.match), archived or not, or else the one this source sent before."""
     try:
         company: Row | None = None
-        site: properties.Site | None = None
+        site: Site | None = None
         if website:
             found = await properties.match(database, website)
             site = found.site
