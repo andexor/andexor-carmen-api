@@ -2686,6 +2686,97 @@ class ServiceScores(Harness):
         self.assertEqual(self.needs(), [("audit", 100, 100), ("speed", 100, 100)])
 
 
+class CompanyWide(Harness):
+    """specs/128-online-checkout/spec.md: a company-wide question. Acme's brochure site (p-c1, acme.com) has no checkout,
+    its shop (shop, acme.myshopify.com) has one, so Acme has one."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put("UPDATE rubric_criterion SET active = 0")  # the questions of this test alone
+        self.put("UPDATE property SET website = 'https://acme.com', domain = 'acme.com' WHERE id = 'p-c1'")
+        self.put(
+            "INSERT INTO property (id, company_id, website, domain, kind, stage, is_primary, ownership, created_at)"
+            " VALUES ('shop', 'c1', 'https://acme.myshopify.com', 'acme.myshopify.com', 'PLATFORM_SITE', 'LEAD', 0, 'CONFIRMED', '2099-01-01T00:00:00Z')"
+        )
+        status, question = self.call(api.create_criterion, body={"prompt": "Can customers buy or pay online?", "weight": 3, "service_ids": ["technical-seo"], "company_wide": True})
+        self.assertEqual((status, question["company_wide"]), (201, 1))
+        self.checkout = question["id"]
+        status, question = self.call(api.create_criterion, body={"prompt": "Is the site fast?", "weight": 3, "service_ids": ["technical-seo"]})
+        self.assertEqual((status, question["company_wide"]), (201, 0))
+        self.fast = question["id"]
+
+    def answer(self, property_id: str, checkout: str, fast: str) -> None:
+        entries = [{"criterion_id": self.checkout, "value": checkout}, {"criterion_id": self.fast, "value": fast}]
+        status, _ = self.call(api.set_answers, company_id="c1", body={"property_id": property_id, "answers": entries})
+        self.assertEqual(status, 200)
+
+    def need(self, table: str, owner: str) -> list[Any]:
+        column = "company_id" if table == "company_service" else "property_id"
+        return [tuple(row) for row in self.database.link.execute(f"SELECT need_score{', property_id' if table == 'company_service' else ''} FROM {table} WHERE {column} = ? AND service_id = 'technical-seo'", (owner,)).fetchall()]
+
+    def test_the_company_has_checkout_when_any_property_has_it(self):
+        self.answer("p-c1", checkout="NO", fast="NO")
+        self.answer("shop", checkout="YES", fast="YES")
+        # Each property's own scores are its own: acme.com needs both.
+        self.assertEqual((self.need("property_service", "p-c1"), self.need("property_service", "shop")), ([(100,)], [(0,)]))
+        # The company: acme.com, scored with the company's answer YES, still has the highest Need, for the site alone.
+        self.assertEqual(self.need("company_service", "c1"), [(50, "p-c1")])
+        # The combined view names where the company's answer is from; a property's own view is its own.
+        status, reasons = self.call(api.service_reasons, company_id="c1", service_id="technical-seo")
+        row = next(item for item in reasons["items"] if item["id"] == self.checkout)
+        self.assertEqual((status, row["property_id"], row["value"], row["from_property_id"], row["from_site"]), (200, "p-c1", "YES", "shop", "acme.myshopify.com"))
+        status, reasons = self.call(api.service_reasons, company_id="c1", service_id="technical-seo", property_id="p-c1")
+        row = next(item for item in reasons["items"] if item["id"] == self.checkout)
+        self.assertEqual((row["value"], row["from_property_id"], row["from_site"]), ("NO", "p-c1", None))
+        status, listed = self.call(api.list_answers, company_id="c1")
+        self.assertEqual([(item["value"], item["from_site"]) for item in listed["items"] if item["id"] == self.checkout], [("NO", None)])
+        status, services = self.call(api.company_services, company_id="c1")
+        seo = next(item for item in services["items"] if item["service_id"] == "technical-seo")
+        self.assertEqual((seo["property_id"], seo["need_score"]), ("p-c1", 50))
+        # An unconfirmed shop counts for nothing (specs/126-properties/spec.md, decision 22).
+        self.assertEqual(self.call(ownership.set_ownership, property_id="shop", body={"ownership": "UNCONFIRMED"})[0], 200)
+        self.assertEqual(self.need("company_service", "c1"), [(100, "p-c1")])
+
+    def test_a_reason_names_the_site_of_the_company_answer(self):
+        line = {"prompt": "Can customers buy or pay online?", "section": "NEED", "answer_type": "YES_NO", "weight": 3, "points": 0, "value": "NO"}
+        self.assertEqual(scoring.need_reason([line]), "Can customers buy or pay online? No.")
+        self.assertEqual(scoring.need_reason([{**line, "from_site": "acme.myshopify.com"}]), "Can customers buy or pay online? No, at acme.myshopify.com.")
+
+    def test_a_question_that_is_no_longer_company_wide_asks_for_a_rescoring(self):
+        self.put("UPDATE setting SET value = '' WHERE key = 'rescore.requested'")
+        status, row = self.call(api.update_criterion, criterion_id=self.checkout, body={"company_wide": False})
+        self.assertEqual((status, row["company_wide"]), (200, 0))
+        self.assertNotEqual(self.get("SELECT value FROM setting WHERE key = 'rescore.requested'"), [""])
+
+    def rows(self, sql: str, *values: object) -> list[dict[str, Any]]:
+        cursor = self.database.link.execute(sql, values)
+        return [dict(zip([column[0] for column in cursor.description], row)) for row in cursor.fetchall()]
+
+    def test_the_rule_in_sql_is_the_rule_in_code(self):
+        # core.company_answer_property and scoring.company_answers, over every mix of answers on three properties.
+        self.put(
+            "INSERT INTO property (id, company_id, website, domain, kind, stage, is_primary, ownership, created_at)"
+            " VALUES ('old', 'c1', 'https://acme.net', 'acme.net', 'OWN_DOMAIN', 'LEAD', 0, 'CONFIRMED', '2000-01-01T00:00:00Z')"
+        )
+        sql = f"SELECT {core.company_answer_property('?')} FROM rubric_criterion c WHERE c.id = ?"
+        criteria = self.rows("SELECT * FROM rubric_criterion WHERE id = ?", self.checkout)
+        options = (None, "YES", "NO")
+        for shop_ownership in ("CONFIRMED", "UNCONFIRMED"):
+            self.put("UPDATE property SET ownership = ? WHERE id = 'shop'", shop_ownership)
+            homes = self.rows("SELECT id, is_primary, created_at, ownership FROM property WHERE company_id = 'c1'")
+            for mine in options:
+                for shop in options:
+                    for old in options:
+                        given = {"p-c1": mine, "shop": shop, "old": old}
+                        self.put("DELETE FROM rubric_answer WHERE criterion_id = ?", self.checkout)
+                        for home, value in given.items():
+                            if value:
+                                self.put("INSERT INTO rubric_answer (property_id, criterion_id, value, points, source) VALUES (?, ?, ?, ?, 'MANUAL')", home, self.checkout, value, 1.0 if value == "YES" else 0.0)
+                        answers = {home: {self.checkout: value} for home, value in given.items() if value}
+                        pure = scoring.company_answers(criteria, answers, homes).get(self.checkout, {}).get("property_id")
+                        self.assertEqual(self.get(sql, "c1", self.checkout), [pure], (shop_ownership, given))
+
+
 class StageHistory(Harness):
     """specs/111-stage-history/spec.md and specs/126-properties/spec.md: the database keeps every change of a property's
     stage, nobody changes a row, and a company shows the combined stage of its properties."""

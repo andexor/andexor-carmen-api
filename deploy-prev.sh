@@ -425,6 +425,9 @@ expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"offering_ids":["n
 expect 200 '"effect":' "${BASE}/companies/${ID}/services/${LEAD}/reasons"
 jq -e --arg id "${SERVICE_QUESTION}" '.total == (.items | length) and any(.items[]; .value == null) and any(.items[]; .id == $id and .effect > 0)' "${BODY}" > /dev/null \
     || { echo "FAILED: the reasons of the service ${LEAD} do not hold its questions, answered and not" >&2; exit 1; }
+# Every answer names the property it is from (specs/128-online-checkout/spec.md, FR-009).
+jq -e 'all(.items[]; (.value == null) == (.from_property_id == null))' "${BODY}" > /dev/null \
+    || { echo "FAILED: an answer of the service ${LEAD} does not name the property it is from" >&2; exit 1; }
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/${ID}/services/no-such-service/reasons"
 expect 200 '"lead_service":{"id":"' "${BASE}/companies?need_service_id=${LEAD}&limit=200"
 # Two saves at the same moment (specs/039-score-version-mark/spec.md). Each write of scores gives the

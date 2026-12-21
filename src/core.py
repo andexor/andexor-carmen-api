@@ -813,6 +813,24 @@ def with_links(rows: list[Row]) -> list[Row]:
 RUBRIC_ORDER = "ORDER BY c.section = 'NEED', s.sort_order, s.id, c.sort_order, c.id"
 
 
+def company_answer_property(company: str) -> str:
+    """SQL: the property whose answer is the company's answer to the company-wide question c, for the company that the
+    SQL expression company names; null when no property of it that counts has an answer (specs/128-online-checkout/spec.md,
+    FR-006 and FR-009). The answer with the most points, then the primary property, then the oldest, then by id: the rule
+    of scoring.company_answers, which a test holds equal to this one."""
+    return (
+        "(SELECT b.property_id FROM rubric_answer b JOIN property q ON q.id = b.property_id"
+        f" WHERE b.criterion_id = c.id AND q.company_id = {company} AND q.ownership <> 'UNCONFIRMED'"
+        " ORDER BY b.points DESC, q.is_primary DESC, q.created_at, q.id LIMIT 1)"
+    )
+
+
+def answer_property(own: str, company: str) -> str:
+    """SQL: the property whose answer to the question c a reader of the company's combined view takes for the property
+    that own names: the company's answer for a company-wide question, else the property's own."""
+    return f"CASE WHEN c.company_wide = 1 THEN {company_answer_property(company)} ELSE {own} END"
+
+
 FACT_COLUMNS = "id, property_id, key, value, source, source_detail, notes, ai_run_id, observed_at, created_at"
 # The company of the property of a fact, beside its columns (property has no column property_id, so the name is the
 # fact's, also over a subquery of facts).

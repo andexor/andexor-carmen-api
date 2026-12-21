@@ -230,6 +230,29 @@ class Scoring(unittest.TestCase):
             self.assertIn(own["recommendation"], scoring.RANK)
         self.assertIsNone(scoring.score(rows, {}, services, {})["recommendation"])  # nothing known recommends nothing
 
+    @CARMEN
+    @given(
+        st.lists(
+            st.fixed_dictionaries(
+                {"is_primary": st.booleans(), "created_at": st.sampled_from(["1", "2", "3"]), "ownership": st.sampled_from(["CONFIRMED", "UNCONFIRMED"]), "answer": st.sampled_from([None, "YES", "NO", "maybe"])}
+            ),
+            max_size=4,
+        )
+    )
+    def test_a_company_answers_yes_when_a_property_that_counts_does(self, homes: list[dict[str, Any]]) -> None:
+        # specs/128-online-checkout/spec.md, FR-006: YES when any property that counts says YES, NO when one says NO
+        # and none YES, and nothing when none has a usable answer; the answer names a property that gave it.
+        question = {"id": "q", "section": "NEED", "answer_type": "YES_NO", "weight": 1, "company_wide": 1, "service_ids": ["s1"]}
+        rows = [{**home, "id": f"p{place}"} for place, home in enumerate(homes)]
+        answers = {row["id"]: {"q": row["answer"]} for row in rows if row["answer"] is not None}
+        found = scoring.company_answers([question, {**question, "id": "other", "company_wide": 0}], answers, rows)
+        said = [row["answer"] for row in rows if row["ownership"] == "CONFIRMED" and row["answer"] in ("YES", "NO")]
+        self.assertNotIn("other", found)
+        expected = "YES" if "YES" in said else "NO" if said else None
+        self.assertEqual(found.get("q", {}).get("value"), expected)
+        if expected:
+            self.assertEqual(answers[found["q"]["property_id"]]["q"], expected)
+
 
 class Imports(unittest.TestCase):
     @CARMEN

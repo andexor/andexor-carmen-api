@@ -316,6 +316,16 @@ def with_lead(per_service: dict[str, Row], per_offering: dict[str, Row], service
     return {**(per_service[lead] if lead else NO_SCORES), "services": per_service, "offerings": per_offering, "lead_service_id": lead, "lead_service_name": names.get(lead or "")}
 
 
+def counts(row: Row) -> bool:
+    """Whether a property counts for its company: every one but an UNCONFIRMED one (specs/126-properties/spec.md, decision 22)."""
+    return row.get("ownership") != "UNCONFIRMED"
+
+
+def in_company_order(properties: list[Row]) -> list[Row]:
+    """The properties that count, in the order that settles a tie: the primary property, then the oldest, then by id."""
+    return sorted((row for row in properties if counts(row)), key=lambda row: (not row.get("is_primary"), row.get("created_at") or "", row["id"]))
+
+
 def combine(properties: list[Row], scored: dict[str, Row], services: list[Row]) -> Row:
     """The scores of a company, from the scores of its properties (specs/126-properties/spec.md, decision 6).
 
@@ -326,8 +336,7 @@ def combine(properties: list[Row], scored: dict[str, Row], services: list[Row]) 
     are its lead service's. The lead service is then chosen from those, as it is for one property (with_lead). A
     company with one property has that property's scores, each naming it. An UNCONFIRMED property is scored and counts
     for nothing here until it is confirmed (decision 22); a row with no ownership counts."""
-    counted = [row for row in properties if row.get("ownership") != "UNCONFIRMED"]
-    ordered = sorted(counted, key=lambda row: (not row.get("is_primary"), row.get("created_at") or "", row["id"]))
+    ordered = in_company_order(properties)
     per_service: dict[str, Row] = {}
     per_offering: dict[str, Row] = {}
     for kind, combined in (("services", per_service), ("offerings", per_offering)):
@@ -339,13 +348,46 @@ def combine(properties: list[Row], scored: dict[str, Row], services: list[Row]) 
     return with_lead(per_service, per_offering, services)
 
 
+def company_answers(criteria: list[Row], answers: dict[str, dict[str, Any]], properties: list[Row]) -> dict[str, Row]:
+    """The company's answer to each company-wide question (specs/128-online-checkout/spec.md, FR-006): among the
+    properties that count, the answer that earns the most points, so a yes-or-no question is YES when any property
+    says YES. On equal points the primary property, then the oldest, then by id. Each answer names its property
+    (property_id). A question that no property has a usable answer to is left out. The same rule in SQL is
+    core.company_answer_property, and a test holds the two equal.
+
+    answers maps a property's id to its answers, as score takes them."""
+    found: dict[str, Row] = {}
+    ordered = in_company_order(properties)
+    for criterion in criteria:
+        if not criterion.get("company_wide"):
+            continue
+        best: tuple[float, str, Any] | None = None
+        for row in ordered:
+            if criterion["id"] not in answers.get(row["id"], {}):
+                continue
+            value = answers[row["id"]][criterion["id"]]
+            got = points(criterion, value)
+            if got is not None and (best is None or got > best[0]):
+                best = (got, row["id"], value)
+        if best is not None:
+            found[criterion["id"]] = {"value": best[2], "property_id": best[1]}
+    return found
+
+
 def score_company(criteria: list[Row], answers: dict[str, dict[str, Any]], services: list[Row], thresholds: dict[str, float], properties: list[Row]) -> Row:
     """The scores of each property of a company and the company's combined scores (specs/126-properties/spec.md).
 
     answers maps a property's id to its answers, as score takes them; properties are the company's property rows.
-    The answer is combine's, with the score of each property under "properties"."""
+    The answer is combine's, with the score of each property, from its own answers, under "properties". The combined
+    scores are combined from each property scored with the company's answer to every company-wide question in place of
+    its own (specs/128-online-checkout/spec.md, FR-008): a company whose shop is on another site than its brochure site
+    has no Need for an online shop."""
     own = {row["id"]: score(criteria, answers.get(row["id"], {}), services, thresholds) for row in properties}
-    return {**combine(properties, own, services), "properties": own}
+    shared = {key: answer["value"] for key, answer in company_answers(criteria, answers, properties).items()}
+    in_company = own if not shared else {
+        row["id"]: score(criteria, {**answers.get(row["id"], {}), **shared}, services, thresholds) for row in properties if counts(row)
+    }
+    return {**combine(properties, in_company, services), "properties": own}
 
 
 def notable(old: Row, new: Row) -> bool:
@@ -400,8 +442,10 @@ def _strongest(answers: list[Row], section: str, lost: bool) -> Row | None:
 
 
 def _line(answer: Row) -> str:
-    """One answer as a sentence: the question, on one line, with the answer as a person reads it."""
-    return f"{' '.join(str(answer.get('prompt') or '').split())} {answer_words(answer)}."
+    """One answer as a sentence: the question, on one line, with the answer as a person reads it, and the site it is
+    from when it is the company's answer from another of its properties (specs/128-online-checkout/spec.md, FR-009)."""
+    site = f", at {' '.join(str(answer['from_site']).split())}" if answer.get("from_site") else ""
+    return f"{' '.join(str(answer.get('prompt') or '').split())} {answer_words(answer)}{site}."
 
 
 def need_reason(answers: list[Row]) -> str | None:
