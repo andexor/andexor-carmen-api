@@ -35,6 +35,7 @@ import logos  # noqa: E402
 import notes  # noqa: E402
 import outbox  # noqa: E402
 import preferences  # noqa: E402
+import found_sites  # noqa: E402
 import ownership  # noqa: E402
 import properties  # noqa: E402
 import proposals  # noqa: E402
@@ -3171,8 +3172,13 @@ class AutoRuns(Harness):
         self.assertEqual(self.get("SELECT DISTINCT m.provider FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id WHERE r.company_id = ?", company["id"]), ["STUB"])
         # The queue delivers the research, which starts the scoring run that waited, and the result is applied.
         while self.sent:
-            self.assertTrue(asyncio.run(runs.process_run(self.worker, self.sent.pop(0)["run_id"])))
+            message = self.sent.pop(0)
+            if "found_sites" in message:  # the check of the sites the research found (specs/126-properties/spec.md)
+                asyncio.run(found_sites.process_found_sites(self.worker, message["found_sites"], "m1"))
+                continue
+            self.assertTrue(asyncio.run(runs.process_run(self.worker, message["run_id"])))
         self.assertEqual(self.get("SELECT status FROM ai_run WHERE company_id = ? ORDER BY kind", company["id"]), ["SUCCEEDED", "SUCCEEDED"])
+        self.assertEqual(self.get("SELECT sites_checked_at IS NOT NULL FROM ai_run WHERE company_id = ? AND kind = 'RESEARCH'", company["id"]), [1])
         self.assertEqual(self.get("SELECT applied_at IS NOT NULL AND scored_at IS NOT NULL FROM ai_run r JOIN company c ON c.id = r.company_id WHERE r.kind = 'SCORING' AND c.id = ?", company["id"]), [1])
         self.assertEqual(self.runs("c1"), [])  # no other company of the test was touched
 
@@ -3508,6 +3514,104 @@ class Ownership(Harness):
         self.assertEqual(self.call(ownership.reconsider_not_related, company_id=acme["id"], body={"host": "acme-old.com"})[0], 404)
         self.assertEqual(len(self.entries(acme["id"])), before)  # no entry for a row that is not there
         self.assertEqual(self.call(ownership.reconsider_not_related, company_id=acme["id"], body={})[0], 400)
+
+
+class FoundSites(Harness):
+    """specs/126-properties/spec.md, decisions 14 to 24: the sites a research run found are checked after it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.homes: dict[str, Any] = {}
+        original = found_sites.read_home
+
+        async def home(website: str | None) -> Any:
+            return self.homes.get(website or "")
+
+        found_sites.read_home = home
+        self.addCleanup(setattr, found_sites, "read_home", original)
+
+    def research(self, company: str, sites: list[str], auto_apply: int = 1, run: str = "r1") -> str:
+        model = self.get("SELECT id FROM ai_model LIMIT 1")[0]
+        prop = self.get("SELECT id FROM property WHERE company_id = ? AND is_primary = 1", company)[0]
+        self.put(
+            "INSERT INTO ai_run (id, company_id, property_id, run_trigger, kind, ai_model_id, status, auto_apply, finished_at) VALUES (?, ?, ?, 'MANUAL', 'RESEARCH', ?, 'SUCCEEDED', ?, '2026-12-20T00:00:00Z')",
+            run, company, prop, model, auto_apply,
+        )
+        for number, site in enumerate(sites):
+            self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES (?, ?, 'company_site', ?)", f"{run}-f{number}", run, site)
+        return run
+
+    def check(self, run: str = "r1") -> None:
+        asyncio.run(found_sites.process_found_sites(self.worker, run, "message-1"))
+
+    def owned(self, company: str) -> list[str]:
+        return self.get("SELECT coalesce(domain, website) || ' ' || kind || ' ' || ownership FROM property WHERE company_id = ? ORDER BY created_at, coalesce(domain, website)", company)
+
+    def test_each_found_site_is_added_confirmed_or_unconfirmed_or_is_a_conflict(self):
+        acme = self.call(api.create_company, body={"name": "Acme Plumbing, LLC", "website": "https://acme.com"})[1]
+        beta = self.call(api.create_company, body={"name": "Beta", "website": "https://beta.com"})[1]
+        self.put("INSERT INTO property_not_related (company_id, host) VALUES (?, 'acme-old.com')", acme["id"])
+        self.homes["https://acme-store.com"] = ("https://acme-store.com/", "Welcome to Acme Plumbing", [("https://www.acme.com/about", "About us")])
+        self.homes["https://acme-blog.com"] = ("https://acme-blog.com/", "A blog about pipes", [("https://acme.com/", "Home")])  # no name: not enough
+        run = self.research(acme["id"], ["https://shop.acme.com", "https://acme-store.com", "https://acme-blog.com", "https://www.facebook.com/acmeplumbing",
+                                         "https://beta.com/about", "https://acme-old.com", "https://acme.com", "not a site"])
+        self.check(run)
+        self.assertEqual(sorted(self.owned(acme["id"])), [
+            "acme-blog.com OWN_DOMAIN UNCONFIRMED",
+            "acme-store.com OWN_DOMAIN CONFIRMED",
+            "acme.com OWN_DOMAIN CONFIRMED",
+            "https://www.facebook.com/acmeplumbing PLATFORM_PAGE UNCONFIRMED",
+            "shop.acme.com OWN_SUBDOMAIN CONFIRMED",
+        ])
+        reasons = self.get("SELECT h.reason FROM property_ownership_history h JOIN property p ON p.id = h.property_id WHERE p.domain IN ('shop.acme.com', 'acme-store.com', 'acme-blog.com') ORDER BY p.domain")
+        self.assertEqual(reasons, [
+            "Found by research",
+            "Its home page links to acme.com, a confirmed property of the company, and shows the company's name",
+            "A name under acme.com, a confirmed property of the company",
+        ])
+        beta_site = self.get("SELECT id FROM property WHERE company_id = ?", beta["id"])[0]
+        self.assertEqual(self.get("SELECT company_id || ' ' || property_id || ' ' || ai_run_id FROM ownership_conflict"), [f"{acme['id']} {beta_site} {run}"])
+        self.assertIn("Research found the site shop.acme.com, which is now a property of this company, confirmed: a name under acme.com, a confirmed property of the company.", self.entries(acme["id"]))
+        self.assertEqual(self.get("SELECT sites_checked_at IS NOT NULL FROM ai_run WHERE id = ?", run), [1])
+        # A second delivery changes nothing.
+        before = len(self.entries(acme["id"]))
+        self.put("UPDATE ai_run SET sites_checked_at = NULL WHERE id = ?", run)
+        self.check(run)
+        self.assertEqual((len(self.entries(acme["id"])), self.get("SELECT COUNT(*) FROM ownership_conflict")), (before, [1]))
+
+    def test_a_contact_s_email_at_the_site_confirms_it_and_the_researched_property_is_checked_too(self):
+        acme = self.call(api.create_company, body={"name": "Acme Plumbing", "website": "https://acme.com"})[1]
+        self.put("INSERT INTO contact (id, company_id, name, email) VALUES ('k1', ?, 'Pat', 'pat@acmeplumbing.net')", acme["id"])
+        self.homes["https://acmeplumbing.net"] = ("https://acmeplumbing.net/", "ACME   plumbing serves the valley", [])
+        found = self.research(acme["id"], ["https://acmeplumbing.net"])
+        self.check(found)
+        self.assertIn("acmeplumbing.net OWN_DOMAIN CONFIRMED", self.owned(acme["id"]))
+        # A found property that is UNCONFIRMED is checked again after its own research.
+        store = "p-store"
+        self.put("INSERT INTO property (id, company_id, website, domain, kind, stage, is_primary, ownership) VALUES (?, ?, 'https://acme-store.com', 'acme-store.com', 'OWN_DOMAIN', 'LEAD', 0, 'UNCONFIRMED')", store, acme["id"])
+        self.homes["https://acme-store.com"] = ("https://acme-store.com/", "Acme Plumbing store", [("https://acmeplumbing.net/contact", "Contact")])
+        model = self.get("SELECT id FROM ai_model LIMIT 1")[0]
+        self.put("INSERT INTO ai_run (id, company_id, property_id, run_trigger, kind, ai_model_id, status, auto_apply) VALUES ('r2', ?, ?, 'FIRST_SCORE', 'RESEARCH', ?, 'SUCCEEDED', 1)", acme["id"], store, model)
+        self.check("r2")
+        self.assertEqual(self.get("SELECT ownership FROM property WHERE id = ?", store), ["CONFIRMED"])
+        self.assertEqual(self.get("SELECT kind FROM activity WHERE company_id = ? ORDER BY rowid DESC LIMIT 1", acme["id"]), ["OWNERSHIP_CHANGE"])
+
+    def test_a_comparison_changes_nothing_and_the_scheduler_queues_a_check_that_was_cut_off(self):
+        acme = self.call(api.create_company, body={"name": "Acme", "website": "https://acme.com"})[1]
+        self.research(acme["id"], ["https://acme-store.com"], auto_apply=0)
+        self.check("r1")
+        self.assertEqual(self.get("SELECT COUNT(*) FROM property WHERE company_id = ?", acme["id"]), [1])
+        self.research(acme["id"], ["https://acme-store.com"], run="r2")
+        self.assertEqual(asyncio.run(found_sites.found_sites_due(self.worker, "2026-12-21T00:00:00Z")), 1)
+        self.assertEqual(self.sent, [{"found_sites": "r2"}])
+
+    def test_the_evidence_needs_the_company_s_name_as_whole_words(self):
+        self.assertEqual(found_sites.name_of("Acme Plumbing, LLC"), "acme plumbing")
+        self.assertIsNone(found_sites.name_of("AB Inc."))  # too short to tell pages apart
+        self.assertTrue(found_sites.shows_name("Call ACME-Plumbing today", "Acme Plumbing LLC"))
+        self.assertFalse(found_sites.shows_name("Acme Plumbingworks", "Acme Plumbing"))
+        self.assertIsNone(found_sites.evidence("x.com", "Acme Plumbing", "https://x.com/", [("mailto:a@acme.com", "Mail")], "Acme Plumbing", ["acme.com"], []))
+        self.assertEqual(found_sites.links_to("https://x.com/", [("/about", "About"), ("https://blog.acme.com/", "Blog")], ["acme.com"]), "acme.com")
 
 
 class ScreenRules(Harness):

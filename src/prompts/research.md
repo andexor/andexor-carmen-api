@@ -10,7 +10,8 @@ Use web search to find out:
 - who runs it, and who would decide on buying services
 - what its website and online presence are like
 - whether its own site has a form that a customer fills in on the page itself: a contact, quote, sign-up, or booking form. A link to another site's form is not one; say which pages have a form, and say so when none does
-- anything that shows whether it needs help with: {{services}}
+- every site the company runs besides the website in its record: its own domains and subdomains, online shops, sites on a hosting platform, and its pages on platforms such as Facebook, Instagram, or LinkedIn. For each, give its full address, what it is for, and the URL of the source that shows it is this company's. Leave out sites of partners, suppliers, customers, and parent or sister companies
+{{site_owner}}- anything that shows whether it needs help with: {{services}}
 
 Then write a dossier in plain prose, with a short heading for each topic. State only what your sources support. Give the URL of the source for each important claim. Say plainly what you could not find. Do not invent anything. Keep the dossier under 800 words, and write nothing before or after it.
 

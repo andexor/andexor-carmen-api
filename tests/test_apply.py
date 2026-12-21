@@ -10,7 +10,7 @@ import unittest
 import unittest.mock
 from typing import Any
 
-from test_handlers import Database, api, core, csv_import, proposals, runs, scheduler
+from test_handlers import Database, api, core, csv_import, found_sites, proposals, runs, scheduler
 
 RESEARCHER = "00000000-0000-4000-8000-000000000001"  # a real model's row; its adapter is a fake here
 
@@ -84,7 +84,11 @@ class Applying(unittest.TestCase):
         with unittest.mock.patch.dict(api.ai.ADAPTERS, {provider: fake, "TYPESAFE": fake}), self.assertLogs("carmen"):
             core.logger.disabled = False
             while self.queue.messages:
-                self.assertTrue(asyncio.run(runs.process_run(self.env, self.queue.messages.pop(0)["run_id"])))
+                message = self.queue.messages.pop(0)
+                if "found_sites" in message:  # the check of the sites a research run found (specs/126-properties/spec.md)
+                    asyncio.run(found_sites.process_found_sites(self.env, message["found_sites"], "m1"))
+                    continue
+                self.assertTrue(asyncio.run(runs.process_run(self.env, message["run_id"])))
             core.logger.info("done")
 
     def answers(self) -> dict[str, tuple[str, str]]:

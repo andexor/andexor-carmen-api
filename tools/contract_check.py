@@ -80,9 +80,6 @@ NOT_CALLED: dict[str, str] = {
     "POST /api/v1/services": "would add a service to the preview on every run",
     "POST /api/v1/services/{service_id}/offerings": "the smoke test makes one retired offering once and uses it again",
     "POST /api/v1/ai/models": "would add an AI model to the preview on every run",
-    # Research adds a conflict from Part 2f on (specs/126-properties/spec.md, decision 24); no route makes one before.
-    # Part 2f removes this entry: the stub's research then finds a site that another smoke test company holds.
-    "POST /api/v1/ownership-conflicts/{conflict_id}/resolve": "no conflict exists to resolve until research finds sites",
 }
 
 

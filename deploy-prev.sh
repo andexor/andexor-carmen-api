@@ -660,6 +660,32 @@ fi
 expect 200 '"scored_at":"2' "${BASE}/companies/${FIRST}"
 expect 200 "by itself, because the property first-${RUN}.example has no score" "${BASE}/companies/${FIRST}/activities?kind=SYSTEM"
 echo "ok: a property with no score was researched and scored by itself, with the stub, after ${attempt} checks"
+# The sites research found (specs/126-properties/spec.md, decisions 14 to 24). For a domain that starts with "found-" the
+# stub reports three: shop.<domain>, a name under the company's confirmed property, which is added CONFIRMED; a page on
+# Facebook, added UNCONFIRMED; and sister-<domain>, which another company holds, so it is a conflict naming both.
+expect 201 '"pipeline_test":1' -X POST "${JSON[@]}" \
+    -d "{\"pipeline_test\":true,\"name\":\"Sister ${RUN}\",\"website\":\"https://sister-found-${RUN}.example\"}" "${BASE}/companies"
+SISTER=$(jq -r '.id' "${BODY}")
+expect 201 '"pipeline_test":1' -X POST "${JSON[@]}" \
+    -d "{\"pipeline_test\":true,\"pipeline_auto_run\":true,\"name\":\"Found ${RUN}\",\"website\":\"https://found-${RUN}.example\"}" "${BASE}/companies"
+FOUND=$(jq -r '.id' "${BODY}")
+for attempt in $(seq "${QUEUE_CHECKS}"); do
+    expect 200 '"items"' "${BASE}/companies/${FOUND}/runs" > /dev/null
+    [[ "$(jq -r '[.items[] | select(.kind == "RESEARCH" and (.sites_checked_at != null or .status == "FAILED"))] | length' "${BODY}")" == "1" ]] && break
+    sleep 2
+done
+expect 200 '"total":3' "${BASE}/companies/${FOUND}/properties"
+if [[ "$(jq -c '[.items[] | [.kind, .ownership]] | sort' "${BODY}")" != '[["OWN_DOMAIN","CONFIRMED"],["OWN_SUBDOMAIN","CONFIRMED"],["PLATFORM_PAGE","UNCONFIRMED"]]' ]]; then
+    echo "FAILED: the sites research found for company ${FOUND} are not its confirmed shop and its unconfirmed page: $(cat "${BODY}")" >&2
+    exit 1
+fi
+expect 200 "Research found the site shop.found-${RUN}.example" "${BASE}/companies/${FOUND}/activities?kind=SYSTEM"
+expect 200 '"item":"CONFLICT"' "${BASE}/ownership-review?limit=200"
+CONFLICT=$(jq -r --arg c "${FOUND}" --arg h "${SISTER}" '[.items[] | select(.item == "CONFLICT" and .company_id == $c and .holder_company_id == $h) | .conflict_id][0] // empty' "${BODY}")
+[[ -n "${CONFLICT}" ]] || { echo "FAILED: the site of company ${SISTER} that research found for company ${FOUND} is not a conflict" >&2; exit 1; }
+expect 200 '"note":"Smoke: the sister company runs it"' -X POST "${JSON[@]}" -d '{"note":"Smoke: the sister company runs it"}' "${BASE}/ownership-conflicts/${CONFLICT}/resolve"
+expect 409 '"error":"CONFLICT"' -X POST "${JSON[@]}" -d '{}' "${BASE}/ownership-conflicts/${CONFLICT}/resolve"
+echo "ok: research found three sites: one confirmed by its domain, one unconfirmed, and one conflict, kept where it is"
 expect 200 '"decision":"ACCEPTED"' "${BASE}/runs/${RESEARCH}"
 expect 200 '"source":"AI"' "${BASE}/companies/${ID}/facts"
 expect 200 '"items"' "${BASE}/companies/${ID}/facts?latest=true"

@@ -80,6 +80,23 @@ class Adapter(Protocol):
 # Fixed, repeatable results with no outside service, for tests and the preview.
 
 
+STUB_FINDS_SITES = "found-"  # the stub reports sites the company runs only for a domain that starts with this
+
+
+def stub_sites(domain: str | None) -> list[Row]:
+    """The sites the stub reports for a company whose domain starts with STUB_FINDS_SITES, so that the smoke test sees
+    found sites checked (specs/126-properties/spec.md): a name under the company's own domain, a site of its own on
+    another domain, and a page on a platform. None for any other company, so no other test gains properties."""
+    if not domain or not domain.startswith(STUB_FINDS_SITES):
+        return []
+    page = domain.split(".", 1)[0]
+    return [
+        {"key": "company_site", "value": f"https://shop.{domain}", "notes": "Stub fact: its shop"},
+        {"key": "company_site", "value": f"https://sister-{domain}", "notes": "Stub fact: a second site"},
+        {"key": "company_site", "value": f"https://www.facebook.com/{page}", "notes": "Stub fact: its Facebook page"},
+    ]
+
+
 def stub_research(company: Row) -> Row:
     name = company.get("name") or company.get("domain") or "this company"
     website = company.get("website")
@@ -89,6 +106,7 @@ def stub_research(company: Row) -> Row:
             {"key": "has_website", "value": "YES" if website else "NO", "source_url": website, "notes": "Stub fact"},
             {"key": "employee_count", "value": "12", "notes": "Stub fact"},
             {"key": "geographic_scale", "value": "LOCAL", "notes": "Stub fact"},
+            *stub_sites(company.get("domain")),
         ],
         "input_tokens": 0,
         "output_tokens": 0,
@@ -174,6 +192,20 @@ def untag(value: str, tags: str) -> str:
 def company_text(company: Row) -> str:
     """The company as data for a prompt: the same fields a scoring model is given."""
     return "\n".join(f"{column}: {one_line(company[column])}" for column in COMPANY_FACTS if company.get(column) is not None)
+
+
+# What research also finds about a site whose ownership is not confirmed (specs/126-properties/spec.md, decision 21): one
+# line of the prompt's list, or nothing. The facts site_owner_name, site_owner_email, site_owner_phone, and
+# site_owner_address hold the answer.
+OWNER_TASK = (
+    "- who runs the website in the record: research found it, and it is not yet known to be this company's. Give the"
+    " business or person the site names as the one who runs it, and the email address, phone number, and physical address"
+    " the site gives for them, each with the URL that shows it\n"
+)
+
+
+def owner_task(company: Row) -> str:
+    return OWNER_TASK if company.get("property_ownership") == "UNCONFIRMED" else ""
 
 
 def keys_text(keys: list[Row]) -> str:
@@ -445,7 +477,7 @@ class Claude:
         return []
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_searches: int) -> Row:
-        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches))
+        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches), site_owner=owner_task(company))
         paid: list[Row] = []
         with paying(paid, claude_usage):
             replies = await self.ask(env, claude_search_body(model_id, prompt, max_searches), paid)
@@ -585,7 +617,7 @@ class WorkersAI:
             # The reasons are short and safe to show; the details are in the Worker log.
             raise RunError(f"No page of the company's website could be read ({'; '.join(skipped[:3])}). This model cannot search the web")
         text = site.as_text(site.trim(read, workers_ai_limits(model_id)[1]))
-        prompt = render("research-pages", services=services, company=company_text(company), pages=text)
+        prompt = render("research-pages", services=services, company=company_text(company), pages=text, site_owner=owner_task(company))
         replies: list[Row] = []
         with paying(replies, workers_ai_usage):
             dossier = workers_ai_text(await self.ask(env, model_id, workers_ai_body(model_id, prompt), replies))

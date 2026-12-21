@@ -158,6 +158,7 @@ class AuditSix(unittest.TestCase):
     def test_every_queue_message_kind_claims_its_work(self):
         claims = {
             "import_id": ("csv_import.py", "async def process_import(", "started_at"),
+            "found_sites": ("found_sites.py", "async def process_found_sites(", "claim_job("),
             "proposal_agreement_id": ("proposals.py", "async def process_proposals(", "claim_job("),
             "rescore": ("scores.py", "async def rescore_job(", "claim_job("),
             "run_id": ("runs.py", "async def process_run(", "prepare(CLAIM)"),
