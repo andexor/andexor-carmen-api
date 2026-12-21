@@ -119,6 +119,15 @@ class Guards(unittest.TestCase):
             if "This script is disabled" in path.read_text():
                 self.assertIn(f"| `{path.name}` | Disabled", readme)
 
+    def test_the_reset_script_is_not_executable_and_asks_first(self):
+        # Ed, 2026-12-21: reset.sh deletes every database and file, so it is run on purpose (bash reset.sh).
+        import stat
+
+        script = ROOT / "reset.sh"
+        self.assertEqual(stat.S_IMODE(script.stat().st_mode) & 0o111, 0)
+        text = script.read_text()
+        self.assertLess(text.index('[[ "${answer}" == "RESET" ]]'), text.index("cf d1 delete"))
+
     def test_a_deploy_by_hand_tests_the_preview_first(self):
         lines = (ROOT / "deploy-prod.sh").read_text().splitlines()
         self.assertLess(lines.index("./deploy-prev.sh"), lines.index("python3 tools/migrate.py prod"))
