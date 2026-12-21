@@ -127,6 +127,14 @@ class Guards(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(script.stat().st_mode) & 0o111, 0)
         text = script.read_text()
         self.assertLess(text.index('[[ "${answer}" == "RESET" ]]'), text.index("cf d1 delete"))
+        # Ed, 2026-12-21: a failed run closed his terminal with its message. Every line goes to a log too,
+        # the terminal waits for Enter, a sourced run is refused, and no cf command waits for an answer.
+        self.assertIn('exec > >(tee -a "${LOG}") 2>&1', text)
+        self.assertIn('read -r -p "Press Enter to close: "', text)
+        self.assertLess(text.index('"${BASH_SOURCE[0]}" != "$0"'), text.index("set -Eeuo pipefail"))
+        asks = [line for line in text.splitlines() if re.match(r"\s*cf (d1 delete|r2 buckets jobs create)", line)]
+        self.assertEqual([line for line in asks if "--force" not in line], [])
+        self.assertEqual(len(asks), 2)
 
     def test_a_deploy_by_hand_tests_the_preview_first(self):
         lines = (ROOT / "deploy-prod.sh").read_text().splitlines()
