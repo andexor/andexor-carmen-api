@@ -619,6 +619,18 @@ class Handlers(Harness):
             self.assertTrue(asyncio.run(runs.process_run(type("Env", (), {"DB": self.database})(), "r1")))
         self.assertEqual(self.get("SELECT key FROM ai_run_fact WHERE ai_run_id = 'r1'"), ["employee_count"])
 
+    def test_a_research_run_does_not_propose_a_no_for_a_yes_only_key(self):
+        """specs/131-research-yes-only/spec.md, FR-002: the column of enrichment_key decides, read with the keys."""
+        self.put("INSERT INTO ai_run (id, property_id, kind, ai_model_id, status, run_trigger) SELECT 'r1', 'p-c1', 'RESEARCH', id, 'QUEUED', 'MANUAL' FROM ai_model WHERE provider = 'STUB' AND can_research = 1 LIMIT 1")
+        said: dict[str, object] = {"dossier": "d", "facts": [{"key": "online_checkout", "value": "NO"}, {"key": "has_website", "value": "NO"}]}
+
+        async def research(*_: object) -> dict[str, object]:
+            return said
+
+        with unittest.mock.patch.object(api.ai.ADAPTERS["STUB"], "research", research):
+            self.assertTrue(asyncio.run(runs.process_run(type("Env", (), {"DB": self.database})(), "r1")))
+        self.assertEqual(self.get("SELECT key FROM ai_run_fact WHERE ai_run_id = 'r1'"), ["has_website"])
+
     def test_the_fact_names_in_use_are_listed_through_the_index(self):
         known = self.get("SELECT key FROM enrichment_key WHERE active = 1 ORDER BY sort_order IS NULL, sort_order, key")
         self.assertEqual(self.get(api.FACT_KEYS), known)  # no fact yet: the well-known keys alone

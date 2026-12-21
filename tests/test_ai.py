@@ -101,6 +101,18 @@ class CleanFacts(unittest.TestCase):
         raw = [{"key": "cms", "value": "Not provided."}, {"key": "city", "value": "N/A"}, {"key": "note", "value": "Unknown to most people"}]
         self.assertEqual([fact["key"] for fact in ai.clean_facts(raw, {})], ["note"])
 
+    def test_research_records_a_yes_only_key_only_as_yes(self):
+        """specs/131-research-yes-only/spec.md, FR-002: a NO of such a key is dropped, any other value kept."""
+        raw = [
+            {"key": "online_checkout", "value": "no"},
+            {"key": "online_checkout", "value": "Yes"},
+            {"key": "has_website", "value": "NO"},
+        ]
+        cleaned = ai.clean_facts(raw, {"online_checkout": "YES_NO", "has_website": "YES_NO"}, {"online_checkout"})
+        self.assertEqual([(fact["key"], fact["value"]) for fact in cleaned], [("online_checkout", "YES"), ("has_website", "NO")])
+        # With no such key, a NO is kept as before.
+        self.assertEqual(len(ai.clean_facts(raw, {"online_checkout": "YES_NO", "has_website": "YES_NO"})), 3)
+
     def test_long_text_is_cut(self):
         fact = ai.clean_facts([{"key": "k", "value": "x" * 5000}], {})[0]
         self.assertEqual(len(fact["value"]), 2000)
