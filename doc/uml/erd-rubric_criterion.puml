@@ -41,6 +41,7 @@ entity rubric_criterion {
   * sort_order : INTEGER
   * active : INTEGER
   * scored : INTEGER
+  * company_wide : INTEGER
 }
 
 entity rubric_criterion_offering {

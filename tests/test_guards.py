@@ -370,6 +370,23 @@ class ResearchedQuestions(unittest.TestCase):
         self.assertEqual(answer and answer["value"], "YES")
         self.assertIsNone(scoring.fact_answer(question, {}, {"contact_form_on_site": kind}))  # nothing found: no answer
 
+    def test_the_checkout_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
+        """specs/128-online-checkout/spec.md, FR-001 and FR-002."""
+        database = sqlite3.connect(":memory:")
+        self.addCleanup(database.close)
+        database.row_factory = sqlite3.Row
+        for file in sorted(f for f in (ROOT / "db" / "carmen").glob("[0-9]*.sql") if not f.name.endswith(".base.sql")):
+            database.executescript(file.read_text())
+        question = dict(database.execute("SELECT * FROM rubric_criterion WHERE id = '00000000-0000-4000-8000-000000000220'").fetchone())
+        kind = database.execute("SELECT value_type FROM enrichment_key WHERE key = 'online_checkout' AND active = 1").fetchone()[0]
+        self.assertEqual((question["enrichment_key"], question["company_wide"], question["section"]), ("online_checkout", 1, "NEED"))
+        self.assertEqual(question["prompt"], "Can customers buy or pay online?")
+        answer = scoring.fact_answer(question, {"online_checkout": "YES"}, {"online_checkout": kind})
+        self.assertEqual(answer and answer["value"], "YES")
+        self.assertIsNone(scoring.fact_answer(question, {}, {"online_checkout": kind}))  # nothing found: no answer
+        # Every other question is about one property until a person says otherwise.
+        self.assertEqual(database.execute("SELECT count(*) FROM rubric_criterion WHERE company_wide = 1").fetchone()[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
