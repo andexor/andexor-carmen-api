@@ -219,6 +219,34 @@ jq -e '[.properties[] | .stage] == ["LEAD", "PROSPECT"]' "${BODY}" > /dev/null \
 expect 200 '"reason":"Smoke property"' "${BASE}/stage-changes?property_id=${PROPERTY}&source=PERSON"
 expect 200 '"total":2' -X POST "${JSON[@]}" -d '{"reason":"Smoke test of a whole business"}' "${BASE}/companies/${OWNER}/disqualify"
 expect 200 '"stage":"DISQUALIFIED"' "${BASE}/companies/${OWNER}"
+# Ownership (specs/126-properties/spec.md, decisions 19 to 26), on companies of their own: a property is unconfirmed,
+# held with a note, listed in Ownership to review, and moved to another company, which confirms it there; its old
+# company keeps the host as not related until a person reconsiders it.
+expect 201 '"stage":"LEAD"' -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Owner A ${RUN}\",\"website\":\"https://own-a-${RUN}.invalid\"}" "${BASE}/companies"
+OWNER_A=$(jq -r '.id' "${BODY}")
+expect 201 '"stage":"LEAD"' -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"name\":\"Owner B ${RUN}\"}" "${BASE}/companies"
+OWNER_B=$(jq -r '.id' "${BODY}")
+expect 201 '"ownership":"CONFIRMED"' -X POST "${JSON[@]}" -d "{\"website\":\"https://own-shop-${RUN}.invalid\"}" "${BASE}/companies/${OWNER_A}/properties"
+OWNED=$(jq -r '.id' "${BODY}")
+expect 200 '"ownership":"UNCONFIRMED"' -X POST "${JSON[@]}" -d '{"ownership":"UNCONFIRMED","reason":"Smoke ownership"}' "${BASE}/properties/${OWNED}/ownership"
+expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{}' "${BASE}/properties/${OWNED}/hold"
+expect 200 '"ownership_held_at":"' -X POST "${JSON[@]}" -d '{"note":"Smoke hold"}' "${BASE}/properties/${OWNED}/hold"
+expect 200 '"total":' "${BASE}/ownership-review?limit=200"
+jq -e --arg p "${OWNED}" '[.items[] | select(.property_id == $p and .item == "UNCONFIRMED") | .held_note] == ["Smoke hold"]' "${BODY}" > /dev/null \
+    || { echo "FAILED: the held property ${OWNED} is not in Ownership to review with its note" >&2; exit 1; }
+expect 404 '"error":"NOT_FOUND"' -X POST "${JSON[@]}" -d "{\"company_id\":\"${OWNER_B}\"}" "${BASE}/properties/no-such-property/move"
+expect 200 "\"company_id\":\"${OWNER_B}\"" -X POST "${JSON[@]}" -d "{\"company_id\":\"${OWNER_B}\",\"reason\":\"Smoke move\"}" "${BASE}/properties/${OWNED}/move"
+jq -e '.ownership == "CONFIRMED" and .is_primary == 1' "${BODY}" > /dev/null \
+    || { echo "FAILED: the moved property ${OWNED} is not the confirmed primary property of company ${OWNER_B}" >&2; exit 1; }
+expect 200 '"reason":"Smoke move"' "${BASE}/properties/${OWNED}/ownership-history"
+jq -e --arg a "${OWNER_A}" '.total == 4 and .items[0].from_company_id == $a' "${BODY}" > /dev/null \
+    || { echo "FAILED: the ownership history of property ${OWNED} is not its creation, unconfirming, hold, and move" >&2; exit 1; }
+expect 200 "was moved to the company Owner B ${RUN}" "${BASE}/companies/${OWNER_A}/activities?kind=OWNERSHIP_CHANGE"
+expect 200 "\"host\":\"own-shop-${RUN}.invalid\"" "${BASE}/companies/${OWNER_A}/not-related"
+expect 200 "\"host\":\"own-shop-${RUN}.invalid\"" -X POST "${JSON[@]}" -d "{\"host\":\"own-shop-${RUN}.invalid\"}" "${BASE}/companies/${OWNER_A}/not-related/reconsider"
+expect 200 '"total":0' "${BASE}/companies/${OWNER_A}/not-related"
+expect 404 '"error":"NOT_FOUND"' -X POST "${JSON[@]}" -d '{}' "${BASE}/ownership-conflicts/no-such-conflict/resolve"
+echo "ok: a property was unconfirmed, held, listed for review, and moved with its history, and its old host reconsidered"
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"stage":"NO_SUCH_STAGE"}' "${BASE}/companies/${ID}"
 # The database enforces foreign keys with no PRAGMA: an owner that does not exist is refused.
 expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"owner_id":"no-such-user"}' "${BASE}/companies/${ID}"

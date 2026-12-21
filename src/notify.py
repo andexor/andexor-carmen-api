@@ -37,6 +37,7 @@ SECTIONS = (
     ("unsent", "Messages that may not have been sent"),
     ("rescoring_off", "Scores waiting for a rescoring"),
     ("runs_held", "AI runs waiting for the daily budget"),
+    ("ownership_review", "Ownership to review"),
 )
 
 
@@ -105,6 +106,12 @@ def _line(name: str, row: dict[str, Any]) -> str:
         return f"Automatic rescoring is switched off (the setting rescore.auto). Requested: {row.get('requested')}"
     if name == "runs_held":
         return f"{str(row.get('kind')).capitalize()} by {row.get('model_label')}{company}, held {row.get('held_at')}"
+    if name == "ownership_review":
+        site = row.get("domain") or row.get("website")
+        if row.get("item") == "CONFLICT":
+            return f"{row.get('website')}{company}: research found it, and {row.get('holder_company_name')} holds it, found {row.get('found_at')}"
+        held = ", held" if row.get("held_at") else ""
+        return f"{site}{company}: unconfirmed, found {row.get('found_at')}{held}"
     if name == "unsent":
         failed = ", failed" if row.get("status") == "FAILED" else ""
         return f"{row.get('subject')}, recorded {row.get('created_at')}{failed}"

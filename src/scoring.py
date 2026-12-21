@@ -324,8 +324,10 @@ def combine(properties: list[Row], scored: dict[str, Row], services: list[Row]) 
     highest Need; on a tie the primary property, then the oldest. A Need that is missing counts as lower than
     any. Each combined score names the property it is from (property_id), and so do the company's own scores, which
     are its lead service's. The lead service is then chosen from those, as it is for one property (with_lead). A
-    company with one property has that property's scores, each naming it."""
-    ordered = sorted(properties, key=lambda row: (not row.get("is_primary"), row.get("created_at") or "", row["id"]))
+    company with one property has that property's scores, each naming it. An UNCONFIRMED property is scored and counts
+    for nothing here until it is confirmed (decision 22); a row with no ownership counts."""
+    counted = [row for row in properties if row.get("ownership") != "UNCONFIRMED"]
+    ordered = sorted(counted, key=lambda row: (not row.get("is_primary"), row.get("created_at") or "", row["id"]))
     per_service: dict[str, Row] = {}
     per_offering: dict[str, Row] = {}
     for kind, combined in (("services", per_service), ("offerings", per_offering)):

@@ -99,7 +99,9 @@ class NeverCalledTest(unittest.TestCase):
             method, path = name.split(" ")
             self.assertIn(method.lower(), spec["paths"][path], name)
             self.assertTrue(reason)
-        self.assertEqual(len(contract_check.NOT_CALLED), 4)  # a new entry is a decision: change this number with it
+        # A new entry is a decision: change this number with it. The conflict resolve route leaves in Part 2f, when the
+        # stub's research finds a site that another smoke test company holds (specs/126-properties/spec.md).
+        self.assertEqual(len(contract_check.NOT_CALLED), 5)
 
 
 class Specification(unittest.TestCase):

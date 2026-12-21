@@ -48,6 +48,7 @@ import csv_import
 import auto_runs
 import properties
 import logos
+import ownership  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import notes  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes
 import questions
 import preferences  # noqa: F401  # pyright: ignore[reportUnusedImport]  # registers its routes

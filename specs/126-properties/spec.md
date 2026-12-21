@@ -71,6 +71,14 @@ Author: Ed Jenkins
 | `PATCH /api/v1/properties/{id}` | `WRITE` |
 | `DELETE /api/v1/properties/{id}` | `DELETE` |
 | `POST /api/v1/companies/{id}/disqualify` | `WRITE` |
+| `POST /api/v1/properties/{id}/ownership` | `WRITE` |
+| `POST /api/v1/properties/{id}/hold` | `WRITE` |
+| `POST /api/v1/properties/{id}/move` | `WRITE` |
+| `GET /api/v1/properties/{id}/ownership-history` | `READ` |
+| `GET /api/v1/companies/{id}/not-related` | `READ` |
+| `POST /api/v1/companies/{id}/not-related/reconsider` | `WRITE` |
+| `GET /api/v1/ownership-review` | `READ` |
+| `POST /api/v1/ownership-conflicts/{id}/resolve` | `WRITE` |
 
 ## How Part 2b reads what was not asked (2026-12-20)
 
@@ -131,6 +139,18 @@ Decided one question at a time in the thread "Make every run follow one set of r
 - Part 2e ships as two pull requests: 2e-1 holds migration `0084` and the code of the renamed kinds and purposes, because the rows and the code that reads them must change together, and waits for Ed's review; 2e-2 holds the code of not related, ownership changes, moving a property, and the review list, with no migration.
 - A site that a person enters, an import brings, or a lead gives is `CONFIRMED` from 2e-1 on, with the reason "Entered by" and the person's name (or "Entered through the API" for a service token), "Imported from" and the file's name, or "Given with the lead".
 - `core.platform_page_rules` replaces `core.shared_host_rules`, with the purpose it reads.
+
+## How Part 2e-2 reads what was not asked (2026-12-21)
+
+- The routes are in `src/ownership.py`. Every change writes a timeline entry of the kind `OWNERSHIP_CHANGE`, and the triggers write the ownership history from the hand-off columns.
+- `POST /properties/{id}/ownership` takes `CONFIRMED` or `UNCONFIRMED` and an optional reason, and rescores the company. Confirming ends a hold.
+- `POST /properties/{id}/hold` takes a note, which is required, and holds only an `UNCONFIRMED` property: a `CONFIRMED` one answers 409. The review shows the note of the latest hold.
+- A move by a person makes the property `CONFIRMED` for the new company, in one row of history that names both companies, and ends its hold. It takes its runs, facts, answers, cleared facts and questions, uptime checks, and the questions about its reports; the property's own scores and histories go with it. It is the new company's primary property when that company has none; the old company's oldest other property becomes its primary one. Both companies are rescored.
+- The old company keeps the host of a moved property in `property_not_related` ("Moved to" the new company), so research does not raise the same site for it again; a host that the new company had there is taken off its list. Moving to the company of an open conflict about the property closes that conflict.
+- Reconsider is `POST /companies/{id}/not-related/reconsider` with the host, not a `DELETE`, because a person reconsiders a decision and nothing of the company's data goes. A conflict is kept where it is with `POST /ownership-conflicts/{id}/resolve`; a closed one answers 409.
+- `GET /ownership-review` lists the `UNCONFIRMED` properties (made at) and the open conflicts (found at) together, newest first, with their total; an unconfirmed property carries the current `site_owner_*` facts of its site. The daily digest has the section "Ownership to review" with its count.
+- An `UNCONFIRMED` property counts in no combined score (`scoring.combine`); it is still scored for itself.
+- Until Part 2d, a company's logo and uptime checks still read the company's own `website`, which a move or a delete of its primary property does not change.
 
 ## How this breaks
 

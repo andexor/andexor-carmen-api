@@ -19,6 +19,7 @@ import models
 import notify
 from contract import Page
 import auto_runs
+import ownership
 from stages import property_stage_move
 from core import (
     ListQuery,
@@ -236,6 +237,7 @@ async def daily_digest(
         "leads_unscored": (TODAY_UNSCORED, [], DIGEST_ROWS),
         "unsent": (UNSENT, [], UNSENT_ROWS),
         "runs_held": (RUNS_HELD, [], DIGEST_ROWS),
+        "ownership_review": (ownership.REVIEW, [], DIGEST_ROWS),
     }
     found = dict(zip(queries, await read_lists(database, list(queries.values())), strict=True))
     # Every section is in every digest, also an empty one, each with its count (specs/096-list-totals/spec.md).
