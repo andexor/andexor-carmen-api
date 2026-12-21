@@ -35,6 +35,7 @@ import imports  # noqa: E402
 import logos  # noqa: E402
 import notes  # noqa: E402
 import outbox  # noqa: E402
+import pending  # noqa: E402
 import preferences  # noqa: E402
 import found_sites  # noqa: E402
 import ownership  # noqa: E402
@@ -2297,7 +2298,7 @@ class CompanyList(Harness):
         self.assertEqual(counts(everything, "place"), {"Atlanta, GA": 2, "Macon": 1, "Portland, OR": 1, "UNKNOWN": 0})
         self.assertEqual(counts(everything, "postal_code"), {"30301": 1, "97201": 1, "UNKNOWN": 2})
         self.assertEqual(counts(everything, "geographic_scale")["LOCAL"], 1)
-        self.assertEqual(sorted(everything), ["geographic_scale", "need_service_id", "place", "postal_code", "recommendation", "source", "stage"])
+        self.assertEqual(sorted(everything), ["geographic_scale", "need_service_id", "pending", "place", "postal_code", "recommendation", "source", "stage"])
         self.assertEqual(counts(self.call(api.company_facets, q="gam")[1], "stage")["LEAD"], 1)  # the search applies too
 
     def test_many_values_of_every_filter_stay_far_below_what_a_statement_may_bind(self):
@@ -3882,3 +3883,98 @@ class DailyBudget(Harness):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Pending(Harness):
+    """specs/127-pending-data/spec.md: the work whose data has not arrived yet, computed when read, in one form for a
+    company and in another for the company list, which agree."""
+
+    PAID = "00000000-0000-4000-8000-000000000001"
+
+    def items(self, company: str = "c1") -> list[tuple[str, str]]:
+        status, answer = self.call(pending.list_pending, company_id=company)
+        self.assertEqual(status, 200)
+        self.assertEqual(answer["total"], len(answer["items"]))
+        # The list's count is the same rule in SQL.
+        listed = {row["id"]: row["pending"] for row in self.call(api.list_companies, limit=50, cursor=0)[1]["items"]}
+        self.assertEqual(listed.get(company, 0), answer["total"])
+        return [(one["kind"], one["reason"]) for one in answer["items"]]
+
+    def add_run(self, run: str, kind: str, status: str, *, apply: int = 1, trigger: str = "FIRST_SCORE", after: str | None = None) -> None:
+        self.put(
+            "INSERT INTO ai_run (id, property_id, kind, ai_model_id, status, auto_apply, run_trigger, input_run_id) VALUES (?, 'p-c1', ?, ?, ?, ?, ?, ?)",
+            run, kind, self.PAID, status, apply, trigger, after,
+        )
+
+    def test_a_new_company_waits_for_its_first_score_logo_and_uptime(self):
+        self.assertEqual(self.items(), [("FIRST_SCORE", "SWITCH_OFF"), ("LOGO", "NEXT_SCHEDULER_RUN"), ("UPTIME", "NEXT_CHECK")])
+        answer = self.call(pending.list_pending, company_id="c1")[1]["items"]
+        self.assertEqual(answer[0]["fills"], ["FACTS", "PROPERTIES", "ANSWERS", "SCORES"])
+        self.assertEqual((answer[2]["checks"], answer[2]["window_days"], answer[0]["at"]), (0, 14, None))
+        self.assertTrue(answer[1]["at"].endswith(":00:00Z"))  # the next hourly run of the scheduler
+        self.put("UPDATE setting SET value = 'ON' WHERE key = 'auto_run.switch'")
+        self.assertEqual(self.items()[0], ("FIRST_SCORE", "NEXT_SCHEDULER_RUN"))
+        self.put("UPDATE ai_model SET active = 0")
+        self.assertEqual(self.items()[0], ("FIRST_SCORE", "NO_MODEL"))
+
+    def test_each_kind_ends_when_its_data_has_arrived(self):
+        self.put("UPDATE property SET logo_website = website WHERE id = 'p-c1'")
+        self.put("INSERT INTO uptime_check (id, property_id, up, checked_at) SELECT 'u' || value, 'p-c1', 1, '2026-12-01T00:00:00Z' FROM json_each(?)", json.dumps(list(range(14))))
+        self.put("UPDATE property SET fit_score = 50, need_score = 50 WHERE id = 'p-c1'")
+        self.assertEqual(self.items(), [])
+        self.put("UPDATE setting SET value = '20' WHERE key = 'uptime.window_days'")
+        self.assertEqual(self.items(), [("UPTIME", "NEXT_CHECK")])  # the setting decides the window
+
+    def test_runs_say_why_they_wait(self):
+        self.put("UPDATE property SET logo_website = website, stage = 'CUSTOMER' WHERE id = 'p-c1'")  # no logo, no uptime
+        self.add_run("research", "RESEARCH", "RUNNING")
+        self.add_run("scoring", "SCORING", "QUEUED", after="research")
+        self.add_run("held", "RESEARCH", "HELD", trigger="SERVICE")  # a service token's
+        self.add_run("comparison", "RESEARCH", "QUEUED", apply=0, trigger="MANUAL")  # changes nothing, so nothing is pending
+        found = self.items()
+        self.assertEqual(sorted(found), [("RESEARCH_RUN", "DAILY_BUDGET"), ("RESEARCH_RUN", "RUNNING"), ("SCORING_RUN", "AFTER_RESEARCH")])
+        # A held automatic research run on a day whose cap is reached waits for the cap.
+        self.put("UPDATE setting SET value = '1' WHERE key = 'auto_run.daily_cap'")
+        self.put("UPDATE ai_run SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'research'")
+        self.assertIn(("RESEARCH_RUN", "DAILY_CAP"), self.items())
+        self.put("UPDATE ai_run SET status = 'SUCCEEDED' WHERE id IN ('research', 'scoring', 'held')")
+        # A research run that is applied still has its found sites to check.
+        self.assertEqual(self.items(), [("FOUND_SITES", "QUEUED"), ("FOUND_SITES", "QUEUED")])
+        self.put("UPDATE ai_run SET sites_checked_at = '2026-12-21T00:00:00Z' WHERE kind = 'RESEARCH'")
+        self.assertEqual(self.items(), [])
+
+    def test_a_waiting_proposals_job_is_pending_and_an_archived_company_waits_only_for_its_runs(self):
+        self.put("UPDATE property SET logo_website = website, stage = 'CUSTOMER', fit_score = 1 WHERE id = 'p-c1'")
+        self.put(
+            "INSERT INTO agreement (id, property_id, type, status, renewal_policy, end_basis, end_date, proposals_due_at)"
+            " VALUES ('a1', 'p-c1', 'SOW', 'COMPLETED', 'ONE_TIME', 'SIGNED_CONTRACT', '2026-01-01', '2026-12-21T10:00:00Z')"
+        )
+        answer = self.call(pending.list_pending, company_id="c1")[1]["items"]
+        self.assertEqual([(one["kind"], one["agreement_id"], one["fills"]) for one in answer], [("PROPOSALS", "a1", ["PROPOSALS"])])
+        self.put("UPDATE company SET archived_at = '2026-12-21T00:00:00Z' WHERE id = 'c2'")
+        self.assertEqual(self.call(pending.list_pending, company_id="c2")[1]["items"], [])  # no first score, logo, or uptime
+        self.assertEqual(self.call(pending.list_pending, company_id="nobody")[0], 404)
+
+    def test_the_list_filters_and_counts_by_whether_work_is_pending(self):
+        self.put("UPDATE property SET logo_website = website, stage = 'CUSTOMER', fit_score = 1 WHERE id = 'p-c2'")
+        def names(state: str) -> list[str]:
+            return [row["name"] for row in self.call(api.list_companies, limit=50, cursor=0, pending=[state])[1]["items"]]
+
+        self.assertEqual((names("PENDING"), names("NOT_PENDING")), (["Acme"], ["Beta"]))
+        facets = self.call(api.company_facets)[1]["pending"]["items"]
+        self.assertEqual([(one["value"], one["label"], one["count"]) for one in facets], [("PENDING", "Pending", 1), ("NOT_PENDING", "Not pending", 1)])
+
+    def test_every_code_it_answers_is_in_the_reference_table(self):
+        domains = {"PENDING_KIND": set(pending.FILLS), "PENDING_FIELD": {code for codes in pending.FILLS.values() for code in codes}}
+        for domain, codes in domains.items():
+            self.assertEqual(codes - set(self.get("SELECT code FROM srt WHERE domain = ?", domain)), set(), domain)
+        reasons = set(self.get("SELECT code FROM srt WHERE domain = 'PENDING_REASON'"))
+        source = pathlib.Path(pending.__file__).read_text() + pathlib.Path(auto_runs.__file__).read_text()
+        named = set(re.findall(r'"(QUEUED|RUNNING|AFTER_RESEARCH|DAILY_BUDGET|DAILY_CAP|SWITCH_OFF|NO_MODEL|NEXT_SCHEDULER_RUN|NEXT_CHECK)"', source))
+        self.assertEqual(named - reasons, set())
+
+    def test_the_scheduler_runs_at_the_start_of_every_hour(self):
+        from datetime import UTC, datetime
+
+        self.assertEqual(pending.next_run(datetime(2026, 12, 21, 12, 0, tzinfo=UTC)), datetime(2026, 12, 21, 12, 0, tzinfo=UTC))
+        self.assertEqual(pending.next_run(datetime(2026, 12, 21, 23, 0, 1, tzinfo=UTC)), datetime(2026, 12, 22, 0, 0, tzinfo=UTC))

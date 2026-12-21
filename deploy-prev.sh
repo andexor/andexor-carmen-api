@@ -970,6 +970,13 @@ NOSITE=$(jq -r '.id' "${BODY}")
 expect 200 '"kind":"NO_WEBSITE"' "${BASE}/companies/${NOSITE}/properties"
 expect 409 '"error":"CONFLICT"' -X POST "${BASE}/companies/${NOSITE}/uptime"
 expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-00000000dead/uptime"
+# Pending work (specs/127-pending-data/spec.md): the uptime company is still measured, so its daily checks are pending,
+# and the company list counts it and finds it with the filter pending.
+expect 200 '"kind":"UPTIME"' "${BASE}/companies/${UPCO}/pending"
+expect 200 '"reason":"NEXT_CHECK"' "${BASE}/companies/${UPCO}/pending"
+expect 200 "\"id\":\"${UPCO}\"" "${BASE}/companies?q=up-${STAG}&pending=PENDING"
+expect 200 '"pending":{"items":\[{"value":"PENDING"' "${BASE}/companies/facets?q=up-${STAG}"
+expect 404 '"error":"NOT_FOUND"' "${BASE}/companies/00000000-0000-4000-8000-00000000dead/pending"
 # The logo (specs/102-company-logo/spec.md). A scheduler run looked for the icon of the new lead's site,
 # this one or the hourly one. A name under .example has none, so the result is recorded with no logo.
 expect 200 "\"logo_website\":\"https://www.up-${STAG}.example\"" "${BASE}/companies/${UPCO}"

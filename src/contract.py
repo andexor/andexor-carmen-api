@@ -150,6 +150,7 @@ class CompanyListItem(CompanyOut):
     matched_contacts: list[MatchedContact]
     reason: str | None  # one line for a Skip or a Reach out of the lead service: the question that counts most, with its answer; else none
     lead_service: LeadService | None  # none: no offered service has a score
+    pending: int = Field(description="How many items of pending work the company has (GET /api/v1/companies/{id}/pending): 0 when nothing is on its way")
 
 
 class FacetOption(Row):
@@ -171,6 +172,7 @@ class CompanyFacets(Row):
     need_service_id: Facet
     place: Facet
     postal_code: Facet
+    pending: Facet
 
 
 class CompanyCreateBody(models.CompanyBody):
@@ -603,6 +605,27 @@ class Uptime(Row):
     window_days: int
     measuring: bool
     items: list[models.UptimeCheck]
+
+
+class PendingItem(Row):
+    """Work that Carmen has started or will start by itself, whose data has not arrived yet (specs/127-pending-data/spec.md)."""
+
+    kind: str = Field(description="A code of the SRT domain PENDING_KIND: RESEARCH_RUN, SCORING_RUN, FIRST_SCORE, FOUND_SITES, LOGO, UPTIME, or PROPOSALS")
+    property_id: str = Field(description="The property the work is about")
+    website: str | None = Field(description="The property's website, as stored")
+    reason: str = Field(
+        description="A code of the SRT domain PENDING_REASON: why it waits. QUEUED, RUNNING, AFTER_RESEARCH, DAILY_BUDGET, DAILY_CAP, SWITCH_OFF, NO_MODEL, NEXT_SCHEDULER_RUN, or NEXT_CHECK"
+    )
+    at: str | None = Field(description="A time in UTC, ISO 8601: the earliest time the work starts or is done, when the reason has one; else null")
+    fills: list[str] = Field(description="Codes of the SRT domain PENDING_FIELD: the fields whose data the work brings, where a screen shows Pending")
+    run_id: str | None = Field(description="The run, for a run and for the check of the sites a research run found; else null")
+    agreement_id: str | None = Field(description="The agreement, for service proposals; else null")
+    checks: int | None = Field(description="For uptime: the checks the property has so far; else null")
+    window_days: int | None = Field(description="For uptime: the checks it gets in all, the setting uptime.window_days; else null")
+
+
+class PendingList(Counted[PendingItem]):
+    pass
 
 
 class TaskOfCompany(models.Task):

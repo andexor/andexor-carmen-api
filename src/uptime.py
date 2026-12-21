@@ -55,12 +55,17 @@ UPTIME_COUNTS = (
 
 # Due: a property that is a lead or a prospect, whose days are not full and whose last check is about a day old. A
 # property that was never checked comes first, the newest first.
-UPTIME_DUE = (
-    f"{UPTIME_COUNTS} WHERE p.stage IN ('LEAD', 'PROSPECT') AND c.archived_at IS NULL AND p.website IS NOT NULL"
+# The condition, on a property p of a company c, is also what makes uptime pending while the property's days are not full
+# (specs/127-pending-data/spec.md).
+MEASURED = (
+    "p.stage IN ('LEAD', 'PROSPECT') AND c.archived_at IS NULL AND p.website IS NOT NULL"
     " AND p.domain IS NOT NULL"  # a platform page says nothing about the business, and is not ours to call
     # A site the SITE_CHECK rules block (a reserved name, an IP address) is not called. The pipeline's companies are, so
     # that the smoke test checks a name under .example, which never resolves and costs nothing.
     f" AND (c.pipeline_test = 1 OR NOT {screens.blocked('SITE_CHECK', {'DOMAIN': 'p.domain'})})"
+)
+UPTIME_DUE = (
+    f"{UPTIME_COUNTS} WHERE {MEASURED}"
     " GROUP BY p.id HAVING COUNT(u.id) < ?"
     " AND (MAX(u.checked_at) IS NULL OR MAX(u.checked_at) < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))"
     " ORDER BY MAX(u.checked_at) IS NOT NULL, MAX(u.checked_at), p.created_at DESC LIMIT ?"

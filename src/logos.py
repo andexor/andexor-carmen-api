@@ -44,11 +44,14 @@ LOGO_SETTINGS = {
 # (work never waits for it). The newest property first. A site the SITE_CHECK rules block (a reserved name, an IP
 # address) is not called, except for the pipeline's companies, so that the smoke test looks at a name under .example,
 # which has no icon and costs nothing.
+# The condition, on a property p of a company c, is also what makes a logo pending (specs/127-pending-data/spec.md).
+LOGO_IS_DUE = (
+    "p.website IS NOT NULL AND p.logo_website IS NOT p.website"
+    f" AND c.archived_at IS NULL AND (c.pipeline_test = 1 OR NOT {screens.blocked('SITE_CHECK', {'DOMAIN': 'p.domain'})})"
+)
 LOGO_DUE = (
     "SELECT p.id, p.company_id, p.website, p.domain, p.logo_key FROM property p JOIN company c ON c.id = p.company_id"
-    " WHERE p.website IS NOT NULL AND p.logo_website IS NOT p.website"
-    f" AND c.archived_at IS NULL AND (c.pipeline_test = 1 OR NOT {screens.blocked('SITE_CHECK', {'DOMAIN': 'p.domain'})})"
-    " ORDER BY p.created_at DESC, p.id LIMIT ?"
+    f" WHERE {LOGO_IS_DUE} ORDER BY p.created_at DESC, p.id LIMIT ?"
 )
 
 # The result is recorded only while the property still has the website that was looked at (a domain
