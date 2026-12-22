@@ -24,6 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import ai  # noqa: E402
+import evidence  # noqa: E402
 import core  # noqa: E402
 import imports  # noqa: E402
 import notify  # noqa: E402
@@ -396,9 +397,22 @@ class ModelReplies(unittest.TestCase):
     @CARMEN
     @given(anything)
     def test_whatever_a_model_returns_is_cleaned(self, raw: Any) -> None:
-        facts = ai.clean_facts(raw, {"k": "DATE", "key": "YES_NO"})
-        self.assertEqual(ai.clean_facts(facts, {"k": "DATE", "key": "YES_NO"}), facts)
+        facts = ai.clean_facts(raw, {"k": "DATE", "key": "YES_NO"}, None)
+        self.assertEqual(ai.clean_facts(facts, {"k": "DATE", "key": "YES_NO"}, None), facts)
+        # Nothing was read, so nothing shows a NO (specs/140-published-evidence/spec.md).
+        self.assertFalse([fact for fact in facts if fact["value"].upper() in evidence.NEGATIVE])
         ai.clean_answers(raw, [{"id": "c1", "answer_type": "YES_NO", "config_json": None}])
+
+    @given(st.text(), st.text())
+    @example("found none", "I looked for a blog and found none")
+    @example("\u201cCall\u00a0us\u201d", 'They say "call us" there')
+    def test_a_no_rests_only_on_words_that_were_read(self, words: str, source: str) -> None:
+        read = evidence.stated(source)
+        self.assertFalse([sentence for sentence in read if evidence.only_absence(sentence)])
+        if evidence.shows_no(words, read):
+            self.assertTrue(evidence.stated(words) and read)
+        self.assertEqual(evidence.plain(evidence.plain(source)), evidence.plain(source))
+        self.assertTrue(all(re.fullmatch(r"(19|20)\d\d-\d\d-\d\d", day) for day in evidence.dates(evidence.plain(source))))
 
     @CARMEN
     @given(objects)

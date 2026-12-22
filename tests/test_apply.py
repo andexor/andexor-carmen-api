@@ -22,11 +22,11 @@ class Fake:
         self.facts, self.answers = facts, answers
 
     async def research(self, env: Any, model: Any, company: Any) -> Any:
-        return {"dossier": "A report.", "facts": [{"key": key, "value": value} for key, value in self.facts.items()]}
+        return {"dossier": "A report.", "facts": [{"key": key, "value": value, "quote": "A report"} for key, value in self.facts.items()]}
 
     async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
         asked = {row["id"] for row in criteria}
-        return {"answers": [{"criterion_id": key, "value": value} for key, value in self.answers.items() if key in asked]}
+        return {"answers": [{"criterion_id": key, "value": value, "quote": "A report"} for key, value in self.answers.items() if key in asked]}
 
 
 class Queue:
