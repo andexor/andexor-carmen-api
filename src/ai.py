@@ -1084,10 +1084,12 @@ def no_is_shown(key: object, quote: object, said: object, read: list[str]) -> bo
 RECENT_YES = {"regular_blog": 6, "recent_announcements": 12}
 
 
-def yes_is_too_old(key: object, value: str, read: list[str]) -> bool:
-    """Whether this is a YES about recent posts while what was read states no date that is recent enough."""
+def yes_is_too_old(key: object, value: str, source: object) -> bool:
+    """Whether this is a YES about recent posts while what was read states no recent date for one. The dates that dated() puts
+    in the prompt do not count, because a report can repeat them."""
     months = RECENT_YES.get(key) if isinstance(key, str) and value.upper() == "YES" else None
-    return months is not None and not is_recent(read, add_months(today(), -months), today())
+    given = (add_months(today(), -12), add_months(today(), -6))
+    return months is not None and not is_recent(source, add_months(today(), -months), today(), given)
 
 
 def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list[Row]:
@@ -1118,7 +1120,7 @@ def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list
                 logger.info(json.dumps({"event": "carmen_no_without_evidence", "key": key, "quote": str(quote)[:200], "notes": (notes or "")[:200]}))
                 continue
             notes = quoted(notes, quote)
-        elif yes_is_too_old(key, value, read):
+        elif yes_is_too_old(key, value, dossier):
             logger.info(json.dumps({"event": "carmen_yes_without_recent_date", "key": key, "notes": (notes or "")[:200]}))
             continue
         facts.append(

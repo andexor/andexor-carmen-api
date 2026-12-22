@@ -411,10 +411,10 @@ class ModelReplies(unittest.TestCase):
         self.assertFalse([sentence for sentence in read if evidence.only_absence(sentence)])
         if evidence.shows_no(words, read):
             self.assertTrue(evidence.stated(words) and read)
-        # A recent date is one that a sentence states, and never the day of the run.
+        # A recent date is one that a sentence states, and never one that the prompt gave.
         stated = {day for sentence in read for day in evidence.dates(sentence)}
-        self.assertEqual(evidence.is_recent(read, "", "9999"), bool(stated))
-        self.assertFalse(any(evidence.is_recent([sentence], day, day) for sentence in read for day in stated))
+        self.assertLessEqual(evidence.is_recent(source, "", "9999"), bool(stated))
+        self.assertFalse(evidence.is_recent(source, "", "9999", tuple(stated)))
         self.assertEqual(evidence.plain(evidence.plain(source)), evidence.plain(source))
         self.assertTrue(all(re.fullmatch(r"(19|20)\d\d-\d\d-\d\d", day) for day in evidence.dates(evidence.plain(source))))
 

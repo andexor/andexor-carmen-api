@@ -121,9 +121,14 @@ class CleanFacts(unittest.TestCase):
             ("regular_blog", "Posts of December 1 2026, December 1 2026, and June 29 2026.", True),
             ("regular_blog", "The newest post is from June 22, 2026.", False),
             ("regular_blog", "A blog with many posts.", False),
-            ("recent_announcements", "Opened a second shop on March 3, 2026.", True),
-            ("recent_announcements", "Opened a second shop on March 3, 2025.", False),
-            ("recent_announcements", "The next event is on January 15, 2027.", False),
+            ("regular_blog", "The newest post is from June 2026.", True),  # a month with no day can be recent
+            ("regular_blog", "The newest post is from May 2026.", False),
+            ("regular_blog", "**Blog**\nNewest post Nov 3, 2025.\n**Reviews**\nOne of December 1, 2026.", False),
+            ("regular_blog", "## Reviews\nOne of Nov 3, 2025.\n## Blog\nNewest post December 1, 2026.", True),
+            ("recent_announcements", "Announced a second shop on March 3, 2026.", True),
+            ("recent_announcements", "Announced a second shop on March 3, 2025.", False),
+            ("recent_announcements", "News: the next event is on January 15, 2027.", False),
+            ("recent_announcements", "Press page, newest item of 2024. The last six months began on 2026-06-22.", False),
             ("newsletter", "A sign-up form.", True),
         ):
             with unittest.mock.patch.object(ai, "today", return_value="2026-12-22"):
