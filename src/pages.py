@@ -39,6 +39,7 @@ BLOG = re.compile(r"\b(?:blogs?|articles?|news|newsroom|insights|medium\.com|sub
 # The words of a link about the company's own announcements (specs/139-recent-announcements/spec.md). "wordpress" and "social media" have none.
 PRESS = re.compile(r"\b(?:press|press[ -]?releases?|pressroom|media[ -]?(?:room|cent(?:er|re)|releases?)|announcements?|in[ -]the[ -]news|prnewswire\.com|businesswire\.com|globenewswire\.com)\b", re.IGNORECASE)
 MAX_BLOG_LABEL = 3  # words: "Read our blog" leads to the blog, and a longer label is the title of one post
+MAX_DATE_WORDS = 4  # "Friday, November 6, 2026"
 ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 EMAIL = re.compile(r"[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+")  # a judgment of form only, to tell an address from other text
 HIDDEN_EMAIL = "/cdn-cgi/l/email-protection"  # where Cloudflare's email protection points a link that had an address
@@ -125,6 +126,11 @@ def _other_host(href: str, own: str) -> str | None:
     return host
 
 
+def _is_date(text: str) -> bool:
+    """Whether a piece of a link's text is the date of the story it leads to: a few words with a year."""
+    return bool(re.search(r"\b20\d\d\b", text)) and len(text.split()) <= MAX_DATE_WORDS
+
+
 def _own_words(href: str) -> bool:
     """Whether a link leads to a site where a company publishes its own words: a press release service, Medium, Substack,
     or LinkedIn. Only the host decides: a newspaper's address can hold any word, such as "hanukkah-dinner-package"."""
@@ -142,9 +148,10 @@ def _mail_link(href: str) -> str | None:
 
 
 class _Page(HTMLParser):
-    def __init__(self, own: str = "") -> None:
+    def __init__(self, own: str = "", posts: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.own = own  # the host of the page, or empty when it is not known
+        self.posts = posts  # whether the page is the site's blog, news, or press page, or a part of it
         self.text: list[str] = []
         self.links: list[tuple[str, str]] = []
         self.chrome: set[str] = set()  # the addresses of the links in the header, the nav, or the footer
@@ -152,7 +159,8 @@ class _Page(HTMLParser):
         self._frame = 0  # how deep inside a header, nav, or footer element
         self._href: str | None = None
         self._label: list[str] = []
-        self._headlines: list[tuple[int, str, str, str | None, str]] = []  # each: its place in text, its words, its address, the other site, the address as shown
+        self._start = 0  # where the text of the open link starts
+        self._headlines: list[tuple[int, int, str, str, str | None, str]] = []  # each: where its text starts and ends, its words, its address, the other site, the address as shown
         self._day: tuple[str, int] | None = None  # the date of the open time element, and where its text starts
         self._hidden: str | None = None  # the address that the next "[email protected]" stands for
 
@@ -164,7 +172,7 @@ class _Page(HTMLParser):
         if tag in SKIPPED:
             self._skip += 1
         elif tag == "a":
-            self._href, self._label = dict(attrs).get("href"), []
+            self._href, self._label, self._start = dict(attrs).get("href"), [], len(self.text)
         elif tag == "time":
             day = ISO_DAY.match((dict(attrs).get("datetime") or "").strip())
             self._day = (day.group(), len(self.text)) if day else None
@@ -189,7 +197,7 @@ class _Page(HTMLParser):
                 self.links.append((self._href, label))
                 if self.own and not self._skip and not self._frame and len(label.split()) > MAX_BLOG_LABEL and not _own_words(self._href):
                     shown = _shown(self._href) if _asked_about(label) or _asked_about(self._href) else None
-                    self._headlines.append((len(self.text), " ".join(label.split()).lower(), self._href, _other_host(self._href, self.own), f" (link to {shown})" if shown else ""))
+                    self._headlines.append((self._start, len(self.text), " ".join(label.split()).lower(), self._href, _other_host(self._href, self.own), f" (link to {shown})" if shown else ""))
                     self.text.append("")  # filled by mark_headlines
                 elif not self._skip and any(_asked_about(text) or BLOG.search(text) or PRESS.search(text) for text in (label, self._href)) and (shown := _shown(self._href)):
                     self.text.append(f" (link to {shown})")
@@ -211,14 +219,21 @@ class _Page(HTMLParser):
         """Say after each headline that leads to another site which site that is. A page may also list the same headline
         with a link to its own page about the story, often with the date, so that one is marked too, unless its words name
         more than one story ("Read the full post"). An address about booking, prices, or a newsletter is shown as well, but
-        not the site's own address of a story that another site wrote."""
+        not the site's own address of a story that another site wrote.
+
+        On the site's blog, news, or press page the headline itself is left out, and its date stays: a model that read
+        every page of a site took a marked headline for the company's own news all the same (specs/139-recent-announcements/spec.md, FR-010)."""
         hosts: dict[str, set[str]] = {}
         own: dict[str, set[str]] = {}
-        for _, words, href, other, _ in self._headlines:
+        for _, _, words, href, other, _ in self._headlines:
             hosts.setdefault(words, set()).update([other] if other else [])
             own.setdefault(words, set()).update([] if other else [href])
-        for place, words, _, other, link in self._headlines:
+        for start, place, words, _, other, link in self._headlines:
             found = other or (next(iter(hosts[words])) if len(hosts[words]) == 1 and len(own[words]) == 1 else None)
+            if found and self.posts:
+                self.text[start:place] = [part if part == BREAK or _is_date(part) else "" for part in self.text[start:place]]
+                self.text[place] = f" (a story on another site: {found}, not a post of this company)"
+                continue
             self.text[place] = (link if other or not found else "") + (f" (on another site: {found}, not a post of this company)" if found else "")
 
     def handle_data(self, data: str) -> None:
@@ -239,7 +254,8 @@ def read(html: str, url: str = "") -> tuple[str, list[tuple[str, str]]]:
 
 def read_page(html: str, url: str = "") -> tuple[str, list[tuple[str, str]], set[str]]:
     """As read, and the addresses of the links in the page's header, nav, or footer."""
-    page = _Page(_host(url) if site_url(url) else "")
+    path = urlsplit(url).path if site_url(url) else ""
+    page = _Page(_host(url) if site_url(url) else "", bool(BLOG.search(path) or PRESS.search(path)))
     try:
         page.feed(html[:MAX_HTML])
         page.close()
