@@ -28,7 +28,7 @@ from typing import Any, Protocol, cast
 
 import pages as site
 import screens
-from evidence import NEGATIVE, is_recent, news_is_old, of_its_kind, plain, shows_no, stated
+from evidence import NEGATIVE, is_any_hour, is_recent, news_is_old, of_its_kind, plain, shows_no, stated
 from records import BadBody, add_months, fact_key, fact_value, fill, whole_setting
 from scoring import Row, points
 
@@ -1084,12 +1084,18 @@ def no_is_shown(key: object, quote: object, said: object, read: list[str]) -> bo
 RECENT_YES = {"regular_blog": 6, "recent_announcements": 12}
 
 
-def yes_is_too_old(key: object, value: str, source: object) -> bool:
-    """Whether this is a YES about recent posts while what was read states no recent date for one. The dates that dated() puts
-    in the prompt do not count, because a report can repeat them."""
-    months = RECENT_YES.get(key) if isinstance(key, str) and value.upper() == "YES" else None
-    given = (add_months(today(), -12), add_months(today(), -6))
-    return months is not None and not is_recent(source, add_months(today(), -months), today(), given)
+def yes_lacks(key: object, value: str, source: object) -> str | None:
+    """What a YES for this fact key needs and what was read does not state, or None when the YES may stand. The dates that
+    dated() puts in the prompt do not count for a recent post, because a report can repeat them."""
+    if not isinstance(key, str) or value.upper() != "YES":
+        return None
+    if key in RECENT_YES:
+        given = (add_months(today(), -12), add_months(today(), -6))
+        if not is_recent(source, add_months(today(), -RECENT_YES[key]), today(), given):
+            return f"no post or news item dated in the last {RECENT_YES[key]} months"
+    if key == "phone_answered_any_hour" and not is_any_hour(source):
+        return "no statement that calls are answered at any hour, on every day"
+    return None
 
 
 def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list[Row]:
@@ -1097,7 +1103,7 @@ def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list
     and so is a date that is not understood. key_types maps a well-known key to its value type. A NO, of any
     key, is dropped unless its quote stands in the dossier and says more than that nothing was found
     (specs/140-published-evidence/spec.md); its notes then keep the quote. A key in DATED_NO needs an old date too,
-    and a YES of a key in RECENT_YES a recent one."""
+    and a YES what yes_lacks asks for."""
     facts: list[Row] = []
     read = stated(dossier)
     for item in cast(list[Any], raw) if isinstance(raw, list) else []:
@@ -1120,8 +1126,8 @@ def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list
                 logger.info(json.dumps({"event": "carmen_no_without_evidence", "key": key, "quote": str(quote)[:200], "notes": (notes or "")[:200]}))
                 continue
             notes = quoted(notes, quote)
-        elif yes_is_too_old(key, value, dossier):
-            logger.info(json.dumps({"event": "carmen_yes_without_recent_date", "key": key, "notes": (notes or "")[:200]}))
+        elif lacks := yes_lacks(key, value, dossier):
+            logger.info(json.dumps({"event": "carmen_yes_without_evidence", "key": key, "lacks": lacks, "notes": (notes or "")[:200]}))
             continue
         facts.append(
             {

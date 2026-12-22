@@ -551,8 +551,8 @@ def without_unshown(answers: list[Row], output: Row, asked: list[Row], material:
 
     That nothing was found is never a NO, for any yes-or-no question (specs/140-published-evidence/spec.md, FR-005). A NO is
     kept when the words that the model quoted for it stand in the material and say more than that something is missing. A
-    decision model quotes nothing: its adapter has asked it for the evidence (ai.NO_SHOWN) and marked the NOs it kept. A YES about
-    recent posts, of any model, is kept when the material states a recent date for one (FR-013).
+    decision model quotes nothing: its adapter has asked it for the evidence (ai.NO_SHOWN) and marked the NOs it kept. A YES of
+    any model, about recent posts or the phone, is kept when the material states what it needs (ai.yes_lacks; FR-013, FR-014).
     """
     questions = {criterion["id"]: criterion for criterion in asked if criterion["answer_type"] == "YES_NO"}
     marks: dict[str, Row] = output.get("marks") or {}
@@ -562,12 +562,12 @@ def without_unshown(answers: list[Row], output: Row, asked: list[Row], material:
     for answer in answers:
         quote = answer.pop("quote", None)
         criterion = questions.get(answer["criterion_id"])
-        if criterion and ai.yes_is_too_old(criterion.get("enrichment_key"), answer["value"], material):
-            months = ai.RECENT_YES[criterion["enrichment_key"]]
+        lacks = ai.yes_lacks(criterion.get("enrichment_key"), answer["value"], material) if criterion else None
+        if criterion and lacks:
             unknown.append(
                 {
                     "criterion_id": criterion["id"],
-                    "note": f"The model answered YES, but the material names no post or news item dated in the last {months} months, so this is left unknown.",
+                    "note": f"The model answered YES, but the material has {lacks}, so this is left unknown.",
                     "leaning": "YES",
                     "leaning_probability": answer["probability"],
                     "question": ai.question_text(criterion),

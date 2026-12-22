@@ -2,7 +2,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-"""When a model's NO, or its YES about recent posts, is an answer (specs/140-published-evidence/spec.md). Pure.
+"""When a model's NO, or its YES about recent posts or the phone, is an answer (specs/140-published-evidence/spec.md). Pure.
 
 A NO needs something that the company published and that shows it. That nothing was found shows nothing. So a model gives
 with every NO the words that show it, copied from what it read, and code holds the NO to them: the words must be there, and
@@ -137,3 +137,27 @@ def is_recent(source: object, since: str, today: str, given: tuple[str, ...] = (
     parts = _HEADING.split(source) if isinstance(source, str) else []
     named = {day for part in parts if _POSTS.search(plain(part)) for sentence in stated(part) for day in dates(sentence)}
     return any(day < today and (since < day or (day.endswith("-01") and since[:7] == day[:7])) for day in named.difference(given))
+
+
+# A YES for the phone needs a sentence about calls that says they are answered at any hour, or who answers them after hours.
+# "24 hours" alone is not enough: "within 24 hours" is a time to reply.
+_FULL_DAY = r"24[- ]?(?:hours?|hrs?)"
+_DAYS = r"(?:weekends?|fridays?|saturdays?|sundays?|fri|sat|sun)\b"
+_SOME_DAYS = re.compile(rf"\b(?:24 ?/ ?7|{_FULL_DAY})(?: a day)? \(?(?:on |during |every |all )?(?:the )?{_DAYS}|\b{_DAYS}:? \(?(?:open )?{_FULL_DAY}\b")
+_ANY_HOUR = re.compile(
+    rf"\b24 ?/ ?7\b|\b{_FULL_DAY},? (?:a day|per day|every day|daily|7|seven|emergency|phone|line|hotline|service|support|answering|live)\b"
+    rf"|\b(?:open|available|answered|answers|reachable|operates) {_FULL_DAY}\b|\b(?:any hour|any ?time|around the clock|day (?:and|or) night)\b"
+)
+_AFTER_HOURS = re.compile(r"\b(?:after[- ]hours|answering service|call cent(?:er|re)|(?:ai|virtual) (?:phone )?(?:assistant|receptionist|agent))\b")
+_CALLS = re.compile(r"\b(?:phones?|telephone|calls?|callers?|calling|hotline|line|numbers?)\b|\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b", re.ASCII)
+
+
+def is_any_hour(source: object) -> bool:
+    """True when a sentence of what was read is about calls and says that they are answered at any hour. That the business
+    is open at any hour says nothing about its phone. "24 hrs on weekends" leaves the other days out, and a report that says
+    so can still sum it up as "a 24-hour phone line": then only a word on who answers after hours counts."""
+    read = stated(source)
+    some_days = any(_SOME_DAYS.search(said) for said in read)
+    return any(
+        _CALLS.search(said) and (not some_days and _ANY_HOUR.search(said) or _AFTER_HOURS.search(said) and "voicemail" not in said) for said in read
+    )
