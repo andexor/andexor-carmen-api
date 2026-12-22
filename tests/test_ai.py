@@ -833,13 +833,13 @@ class Pages(unittest.TestCase):
             ("http://[x/", "<a href='{}'>{}</a>", story),
             ("https://parade.com/x", "<footer><a href='{}'>{}</a></footer>", story),
         ):
-            self.assertEqual(pages.read(html.format(href, story), "https://www.acme.com/press")[0], expected)
+            self.assertEqual(pages.read(html.format(href, story), "https://www.acme.com/")[0], expected)
         # The same headline on the site's own page about the story is marked too; "Read the full post" is not one story.
         twice = f"<a href='https://parade.com/x'>{story}</a><p><a href='https://www.acme.com/press/post/feast'>{story}</a></p>"
-        self.assertEqual(pages.read(twice, "https://acme.com/press")[0], f"{story} (on another site: parade.com, not a post of this company)\n{story} (on another site: parade.com, not a post of this company)")
+        self.assertEqual(pages.read(twice, "https://acme.com/")[0], f"{story} (on another site: parade.com, not a post of this company)\n{story} (on another site: parade.com, not a post of this company)")
         more = "<a href='https://parade.com/x'>Read the full post</a><p><a href='/a'>Read the full post</a></p><p><a href='/b'>Read the full post</a></p>"
-        self.assertEqual(pages.read(more, "https://acme.com/press")[0], "Read the full post (on another site: parade.com, not a post of this company)\nRead the full post\nRead the full post")
-        self.assertIn("(link to https://www.prnewswire.com/x)", pages.read(f"<a href='https://www.prnewswire.com/x'>{story}</a>", "https://acme.com/press")[0])
+        self.assertEqual(pages.read(more, "https://acme.com/")[0], "Read the full post (on another site: parade.com, not a post of this company)\nRead the full post\nRead the full post")
+        self.assertIn("(link to https://www.prnewswire.com/x)", pages.read(f"<a href='https://www.prnewswire.com/x'>{story}</a>", "https://acme.com/")[0])
         self.assertEqual(pages.read("<a href='https://parade.com/x'>Parade</a>", "https://acme.com/")[0], "Parade")  # no headline
         self.assertEqual(pages.read(f"<a href='https://parade.com/x'>{story}</a>")[0], story)  # the page's own site is not known
 
@@ -850,7 +850,15 @@ class Pages(unittest.TestCase):
             <div><a href="https://katzsdelicatessen.com/press/post/https-parade-com-food-katzs-deli-hanukkah-dinner-package"><span>{story}</span></a><br/>
             <span class="create-at">November 6, 2026</span></div>"""
         text = pages.read(html, "https://katzsdelicatessen.com/press")[0]
-        self.assertEqual(text, f"{story} (link to {address}) (on another site: parade.com, not a post of this company)\n{story} (on another site: parade.com, not a post of this company)\nNovember 6, 2026")
+        self.assertEqual(text, "(a story on another site: parade.com, not a post of this company)\n(a story on another site: parade.com, not a post of this company)\nNovember 6, 2026")
+        # On a page that is not for posts the headline stays, with its mark.
+        self.assertIn(f"{story} (link to {address}) (on another site: parade.com, not a post of this company)", pages.read(html, "https://katzsdelicatessen.com/")[0])
+        # A date inside the link stays too, also one that only a time element gives.
+        card = "<a href='https://parade.com/x'><h3>Legendary deli brings a feast</h3><span>Friday, November 6, 2026</span><time datetime='2026-11-04'>Nov 4</time></a>"
+        self.assertEqual(pages.read(card, "https://acme.com/press")[0], "Friday, November 6, 2026 (2026-11-04) (a story on another site: parade.com, not a post of this company)")
+        # The company's own post on the same page keeps its words, and so does a press release service's.
+        for own in ("/press/post/get-well-soon", "https://www.prnewswire.com/x"):
+            self.assertIn("Acme opens a second shop downtown", pages.read(f"<a href='{own}'>Acme opens a second shop downtown</a> May 3, 2026", "https://acme.com/company/press-releases")[0])
         # A booking tool behind a long label keeps its address, and a page of the site's own keeps it with no mark.
         for href, expected in (
             ("https://calendly.com/acme/visit", "(link to https://calendly.com/acme/visit) (on another site: calendly.com, not a post of this company)"),
