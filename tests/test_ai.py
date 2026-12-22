@@ -393,7 +393,7 @@ class ClaudeRequests(unittest.TestCase):
             ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
-            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for a price", "call today for a free estimate", "publishes no set price and tells customers to call for an estimate", "never conclude that customers cannot get a price online"):
+            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for a price", "call today for a free estimate", "publishes no set price and tells customers to call for an estimate", "One set price is enough", "never conclude that customers cannot get a price online"):
                 self.assertIn(wanted, prompt)
 
     def test_both_research_prompts_ask_which_email_addresses_are_shown(self):
