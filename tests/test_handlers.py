@@ -1455,6 +1455,24 @@ class Handlers(Harness):
             self.assertTrue(asyncio.run(runs.process_run(env, "r1", 0)))
         self.assertEqual(self.said("r1"), "FAILED: The model did not finish within 0 seconds")
 
+    def test_a_run_the_time_limit_ends_keeps_what_was_paid(self):
+        class Slow:
+            asked = 0
+
+            async def research(self, env: Any, model: Any, company: Any) -> Any:
+                self.asked += 1
+                with api.ai.paying([{}], lambda replies: {"input_tokens": 7, "output_tokens": 5}):
+                    if self.asked == 1:
+                        raise api.ai.BadOutput("not readable")
+                    await asyncio.sleep(30)
+
+        env = self.queued("r1")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"STUB": Slow()}), unittest.mock.patch.object(runs, "run_seconds", unittest.mock.AsyncMock(return_value=0.05)):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertIn("did not finish within", self.said("r1"))
+        # Both askings: the one that could not be read, and the one the limit ended.
+        self.assertEqual(tuple(self.database.link.execute("SELECT input_tokens, output_tokens FROM ai_run WHERE id = 'r1'").fetchone()), (14, 10))
+
     def test_the_time_a_run_may_take_is_a_setting_with_a_fallback(self):
         for stored, seconds in (("300", 300), ("45", 45), ("5000", 600), ("nonsense", runs.RUN_SECONDS)):
             self.put("UPDATE setting SET value = ? WHERE key = 'ai.run.timeout_seconds'", stored)

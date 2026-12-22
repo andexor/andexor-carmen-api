@@ -14,11 +14,13 @@ Everything a model returns is untrusted. It is cleaned here, by pure functions, 
 nothing a model says is taken as an instruction, and nothing is applied to a company by a run.
 """
 
+import asyncio
 import importlib
 import json
 import logging
 import pathlib
 import re
+import time
 from collections.abc import Awaitable, Callable, Collection, Generator
 from contextlib import contextmanager
 from typing import Any, Protocol, cast
@@ -51,6 +53,16 @@ class BadOutput(Spent):
     """The model's output could not be read. The run retries once, then fails."""
 
 
+class Stopped(asyncio.CancelledError):
+    """The run's time limit ended the work (ai.run.timeout_seconds). It is still a cancellation, so the limit works as
+    before; usage holds what the replies that had come were paid for, and process_run reads it as the cause of the
+    TimeoutError (specs/134-workers-ai-runaway/spec.md)."""
+
+    def __init__(self, usage: dict[str, Any]) -> None:
+        super().__init__("stopped by the time limit")
+        self.usage = usage
+
+
 def add_usage(one: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
     """The tokens and searches of two askings together. A count that neither holds stays absent."""
     return {key: (one.get(key) or 0) + (other.get(key) or 0) for key in USAGE_KEYS if key in one or key in other}
@@ -64,6 +76,10 @@ def paying(replies: list[dict[str, Any]], count: Callable[[list[dict[str, Any]]]
     except Spent as e:
         if replies:
             e.usage = count(replies)
+        raise
+    except asyncio.CancelledError as e:
+        if replies:
+            raise Stopped(count(replies)) from e
         raise
 
 
@@ -539,9 +555,16 @@ def workers_ai_limits(model_id: str) -> tuple[int, int]:
     return answer, min(MAX_PAGE_TOKENS, context - answer - PROMPT_TOKENS) * CHARS_PER_TOKEN
 
 
+# The first limit of an answer in a JSON shape. The lists of facts measured on 2026-12-22 took 1,300 to 2,500 tokens,
+# thinking included. A model that runs on is stopped here, while the run still has time to ask again.
+JSON_TOKENS = 8_000
+RAN_ON = 200  # this much blank space at the end of an answer that was cut off means that the model ran on
+
+
 def workers_ai_body(model_id: str, prompt: str, name: str | None = None, schema: Row | None = None) -> Row:
     body: Row = {"messages": [{"role": "user", "content": prompt}], "max_tokens": workers_ai_limits(model_id)[0]}
     if name and schema:
+        body["max_tokens"] = min(body["max_tokens"], JSON_TOKENS)
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
     return body
 
@@ -568,6 +591,16 @@ def cut_off(reply: Row) -> bool:
     found: Any = reply.get("choices")
     choices = cast(list[Any], found) if isinstance(found, list) else []
     return bool(choices) and isinstance(choices[0], dict) and cast(Row, choices[0]).get("finish_reason") == "length"
+
+
+def ran_on(reply: Row) -> bool:
+    """Whether an answer that was cut off ends in blank space. A JSON schema allows any amount of it between two
+    values, so a model held to one can write nothing else until the limit. More room does not help such an answer."""
+    if not cut_off(reply):
+        return False
+    message: Any = reply["choices"][0].get("message")
+    content: Any = cast(Row, message).get("content") if isinstance(message, dict) else None
+    return isinstance(content, str) and len(content) - len(content.rstrip()) >= RAN_ON
 
 
 def workers_ai_usage(replies: list[Row]) -> Row:
@@ -617,6 +650,11 @@ def related_facts(related: list[site.Related]) -> list[Row]:
     ]
 
 
+def request_name(body: Row) -> str:
+    """What a request asks for: the name of its JSON shape, or the dossier, which is prose."""
+    return str(body["response_format"]["json_schema"]["name"]) if "response_format" in body else "dossier"
+
+
 class WorkersAI:
     def __init__(self, run: Runner = workers_ai_run, fetch: Fetcher = site.fetch_page) -> None:
         self.run = run
@@ -625,19 +663,36 @@ class WorkersAI:
     async def ask(self, env: Any, model_id: str, body: Row, replies: list[Row]) -> Row:
         """Send a request and add every reply to replies, so that all its tokens are counted. An answer
         that was cut off is asked for once more with twice the room: a model that thinks long can
-        use up the first limit before it answers."""
-        replies.append(await self.run(env, model_id, body))
+        use up the first limit before it answers. One that ran on in blank space gets the same room."""
+        replies.append(await self.timed(env, model_id, body))
+        if ran_on(replies[-1]):
+            logger.info(json.dumps({"event": "carmen_workers_ai_ran_on", "model": model_id, "request": request_name(body), "max_tokens": body["max_tokens"]}))
+            replies.append(await self.timed(env, model_id, body))
+            return replies[-1]
         if cut_off(replies[-1]):
             # The prompt and the answer share the context window, so a small model may have no more room.
             prompt = sum(len(str(message["content"])) for message in body["messages"]) // CHARS_PER_TOKEN
             more = min(body["max_tokens"] * 2, WORKERS_AI_CONTEXT.get(model_id, SMALLEST_CONTEXT) - prompt)
             logger.info(json.dumps({"event": "carmen_workers_ai_cut_off", "model": model_id, "max_tokens": body["max_tokens"], "next": more}))
             if more > body["max_tokens"]:
-                replies.append(await self.run(env, model_id, {**body, "max_tokens": more}))
+                replies.append(await self.timed(env, model_id, {**body, "max_tokens": more}))
         return replies[-1]
 
+    async def timed(self, env: Any, model_id: str, body: Row) -> Row:
+        """Send one request, and log how long it took and what came back. A failure names the request."""
+        name, clock = request_name(body), time.monotonic()
+        try:
+            reply = await self.run(env, model_id, body)
+        except RunError as e:
+            raise RunError(f"{e} (the request for the {name})", e.usage) from e
+        ms = int((time.monotonic() - clock) * 1000)
+        logger.info(json.dumps({"event": "carmen_workers_ai_reply", "model": model_id, "request": name, "ms": ms, "cut_off": cut_off(reply), **workers_ai_usage([reply])}))
+        return reply
+
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_pages: int) -> Row:
+        clock = time.monotonic()
         read, skipped, related = await site.read_company_site(company.get("website"), max_pages, self.fetch, related_judge(env, company))
+        logger.info(json.dumps({"event": "carmen_site_read", "model": model_id, "ms": int((time.monotonic() - clock) * 1000), "pages": len(read), "skipped": len(skipped)}))
         if not read:
             # The reasons are short and safe to show; the details are in the Worker log.
             raise RunError(f"No page of the company's website could be read ({'; '.join(skipped[:3])}). This model cannot search the web")

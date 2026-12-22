@@ -469,6 +469,8 @@ async def call_twice(run: Row, call: Callable[[], Awaitable[Row]]) -> Row:
     except ai.Spent as e:
         message = "The model's output could not be read, twice" if isinstance(e, ai.BadOutput) else str(e)
         raise ai.RunError(message, ai.add_usage(first, e.usage)) from e
+    except asyncio.CancelledError as e:  # the time limit: the first asking was paid for all the same
+        raise ai.Stopped(ai.add_usage(first, e.usage if isinstance(e, ai.Stopped) else {})) from e
     return {**output, **ai.add_usage(first, output)}  # the asking that could not be read was paid for too
 
 
@@ -883,7 +885,9 @@ async def process_run(env: Any, run_id: str, most_seconds: int | None = None, re
         try:
             statements, output, said = await asyncio.wait_for(work(env, run, model), seconds)
         except TimeoutError as e:
-            raise ai.RunError(f"The model did not finish within {seconds} seconds") from e
+            # The replies that came before the limit were paid for; what was still being written is not known.
+            paid = e.__cause__.usage if isinstance(e.__cause__, ai.Stopped) else None
+            raise ai.RunError(f"The model did not finish within {seconds} seconds", paid) from e
         model_ms = int((time.monotonic() - clock) * 1000)
 
         tokens_in, tokens_out = ai.token_counts(output)
