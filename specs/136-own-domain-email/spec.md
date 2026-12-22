@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-22
 
-**Status**: Part 1 (migration `0096`) is built; Part 2 (the prompts and the text of a page) follows it in its own pull request.
+**Status**: Built: Part 1 (migration `0096`) and Part 2 (the prompts and the text of a page); the real runs on the preview are in the pull request of Part 2.
 
 **Input**: Issue #324. In the real runs of 2026-12-09 most models left the question "Do they use email at their own domain?" (`00000000-0000-4000-8000-000000000227`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. It is the question of the offering Branded Email.
 
@@ -47,7 +47,7 @@ The limit of searches (`ai.research.max_searches`) stays 16, which `specs/132-ph
 
 - **FR-005**: `src/prompts/research.md` and `src/prompts/research-pages.md` ask which email addresses the company shows in public, with the source. When nothing is found the dossier says only that.
 - **FR-006**: The text of a page shows the address of a `mailto:` link after its label, without its query, unless the label already shows it.
-- **FR-007**: The text of a page shows an address that Cloudflare's email protection encoded (`data-cfemail`, or a link to `/cdn-cgi/l/email-protection#...`) in place of the words "[email protected]". One that cannot be decoded is left as the page has it, and nothing raises.
+- **FR-007**: The text of a page shows an address that Cloudflare's email protection encoded (`data-cfemail`, or a link to `/cdn-cgi/l/email-protection#...`) in place of the words "[email protected]". One that cannot be decoded is left as the page has it, and nothing raises. Such a link is not read as a page of the site.
 - **FR-008**: Code answers question 227 from the fact (`scoring.fact_answer`), and the company's answer is `scoring.company_answers`. Neither needs new code.
 - **FR-009**: Tests: the key is seeded and the question points at it and is company-wide; `fact_answer` answers from a YES and from a NO, and gives nothing for no fact; both prompts ask for it; the text of a page shows both kinds of address; a damaged encoding does no harm.
 - **FR-010**: The new prompt is tried on gpt-oss-120b directly before Part 2 is merged. Real runs on the preview with Claude Sonnet 5.5 (it searches) and with gpt-oss-120b (it reads the site's pages) follow, and what they cost goes in the pull request of Part 2. Ed runs `./test-ai.sh`, since a cloud session cannot reach the preview.

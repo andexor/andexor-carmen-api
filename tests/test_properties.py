@@ -6,9 +6,10 @@
 (specs/080-hypothesis/spec.md). The same inputs are made on every run.
 """
 
+import html
+import json
 import pathlib
 import sys
-import json
 import re
 import sqlite3
 import unittest
@@ -302,6 +303,20 @@ class OutsideText(unittest.TestCase):
         made = ai.material({"name": value}, [{"key": key, "value": value}])
         self.assertEqual(len(made.split("\n")), 5)  # the two headings, the name, the blank line, and the fact
         ai.material_parts(made)
+
+    @CARMEN
+    @given(words, st.integers(min_value=0, max_value=255))
+    def test_a_hidden_email_address_is_read_back_or_left_out(self, value: str, key: int) -> None:
+        # specs/136-own-domain-email/spec.md, FR-007.
+        for address in ("info@acme.com", value):
+            code = bytes([key, *(byte ^ key for byte in address.encode("utf-8", "replace"))]).hex()
+            text, _ = pages.read(f"<a href='/cdn-cgi/l/email-protection#{code}'>Mail</a>")
+            if address == "info@acme.com":
+                self.assertEqual(text, "Mail (email to info@acme.com)")
+            else:
+                self.assertTrue(text == "Mail" or "@" in text)
+        for damaged in (value, value.encode("utf-8", "replace").hex()):
+            self.assertNotIn("\n", pages.read(f"<span data-cfemail=\"{html.escape(damaged)}\">[email&#160;protected]</span>")[0].strip())
 
     @CARMEN
     @given(words)

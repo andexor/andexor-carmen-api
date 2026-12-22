@@ -314,6 +314,15 @@ class ClaudeRequests(unittest.TestCase):
             for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for one", "never conclude that customers cannot get a price online"):
                 self.assertIn(wanted, prompt)
 
+    def test_both_research_prompts_ask_which_email_addresses_are_shown(self):
+        # specs/136-own-domain-email/spec.md, FR-005.
+        for prompt in (
+            ai.render("research", services="s", company="c", max_searches="5", site_owner=""),
+            ai.render("research-pages", services="s", company="c", pages="p", site_owner=""),
+        ):
+            for wanted in ("which email addresses the company shows in public", "at a domain of the company", "gmail.com", "never conclude that the company has no email at its own domain"):
+                self.assertIn(wanted, prompt)
+
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):
         # A page that shows its own unfilled template, and a value that names another placeholder.
         prompt = ai.render("research-pages", services="s", company="{{pages}}", pages="Hello {{ user.name }}", site_owner="")
@@ -574,6 +583,31 @@ class Pages(unittest.TestCase):
         # specs/135-online-quotes/spec.md, FR-007.
         text, _ = pages.read("<p><a href='https://tool.example/acme?token=1'>Get an instant quote</a> <a href='/rates'>Rates</a></p>")
         self.assertEqual(text, "Get an instant quote (link to https://tool.example/acme) Rates")
+
+    def test_the_text_shows_the_address_behind_an_email_link(self):
+        # specs/136-own-domain-email/spec.md, FR-006.
+        for html, expected in (
+            ("<a href='mailto:info@acme.com?subject=Hi'>Email us</a>", "Email us (email to info@acme.com)"),
+            ("<a href='MAILTO:info%40acme.com'>Write</a>", "Write (email to info@acme.com)"),
+            ("<a href='mailto:info@acme.com'>Info@Acme.com</a>", "Info@Acme.com"),  # shown already
+            ("<a href='mailto:?subject=Look'>Share</a>", "Share"),
+        ):
+            self.assertEqual(pages.read(html)[0], expected)
+
+    def test_the_text_shows_an_address_that_cloudflare_hides(self):
+        # specs/136-own-domain-email/spec.md, FR-007.
+        code = "42" + bytes(byte ^ 0x42 for byte in b"info@acme.com").hex()
+        shown = "[email&#160;protected]"
+        for html, expected in (
+            (f"<a href='/cdn-cgi/l/email-protection' class='__cf_email__' data-cfemail='{code}'>{shown}</a>", "info@acme.com"),
+            (f"<a href='/cdn-cgi/l/email-protection#{code}'><span data-cfemail='{code}'>{shown}</span></a>", "info@acme.com"),
+            (f"<a href='/cdn-cgi/l/email-protection#{code}'>Email us</a>", "Email us (email to info@acme.com)"),
+        ):
+            self.assertEqual(pages.read(html)[0], expected)
+        for damaged in ("", "4", "zz", "42", "42ff", "é"):
+            html = f"<a href='/cdn-cgi/l/email-protection#{damaged}'><span data-cfemail='{damaged}'>{shown}</span></a>"
+            self.assertEqual(pages.read(html)[0], "[email protected]")
+        self.assertEqual(pages.pick_links("https://acme.com/", [(f"/cdn-cgi/l/email-protection#{code}", "Contact us")], 8), [])
 
     def test_a_page_that_says_it_is_over_the_limit_is_too_large(self):
         self.assertTrue(pages.too_large(str(pages.MAX_BYTES + 1)))

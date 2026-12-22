@@ -15,7 +15,7 @@ import re
 import time
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, unquote, urlsplit
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 
@@ -32,6 +32,8 @@ WANTED = ("about", "service", "solution", "product", "contact", "team", "company
 BOOKING = re.compile(r"\b(?:book(?:ing|ings|sy)?|appointments?|schedul(?:e|er|ing)|calendar|calendly|reservations?|reserve)\b", re.IGNORECASE)
 # The words of a link about what the company charges (specs/135-online-quotes/spec.md). "corporate" and "real-estate" have none.
 PRICING = re.compile(r"\b(?:pric(?:e|es|ing)|rates?|fees?|costs?|plans?|packages?|quotes?|quotations?|estimat(?:es?|or)|calculators?|menus?)\b", re.IGNORECASE)
+EMAIL = re.compile(r"[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+")  # a judgment of form only, to tell an address from other text
+HIDDEN_EMAIL = "/cdn-cgi/l/email-protection"  # where Cloudflare's email protection points a link that had an address
 MAX_SHOWN = 200  # characters of an address that is written into a page's text
 NOT_PAGES = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".zip", ".mp4", ".mp3", ".doc", ".docx", ".xls", ".xlsx")
 SKIPPED = ("script", "style", "noscript", "svg", "template")
@@ -73,6 +75,31 @@ def _shown(href: str | None) -> str | None:
     return f"{parts.scheme or 'https'}://{parts.netloc}{parts.path}"[:MAX_SHOWN]
 
 
+def _decoded(encoded: str | None) -> str | None:
+    """The address that Cloudflare's email protection encoded, as its script shows it in a browser: hexadecimal, the
+    first byte combined (XOR) with each of the others. None when it is not such an address."""
+    try:
+        first, *rest = bytes.fromhex((encoded or "")[: 2 * MAX_SHOWN])
+        return _email(bytes(byte ^ first for byte in rest).decode())
+    except ValueError:  # not hexadecimal, empty, or not UTF-8
+        return None
+
+
+def _email(text: str) -> str | None:
+    """The first email address in what follows "mailto:", without its query, or None."""
+    found = EMAIL.search(unquote(text.partition("?")[0])[:MAX_SHOWN])
+    return found.group() if found else None
+
+
+def _mail_link(href: str) -> str | None:
+    """The email address that a link writes to, or None when it is another kind of link."""
+    href = href.strip()
+    if href[:7].lower() == "mailto:":
+        return _email(href[7:])
+    path, _, encoded = href.partition("#")
+    return _decoded(encoded) if path.endswith(HIDDEN_EMAIL) else None
+
+
 class _Page(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -83,10 +110,13 @@ class _Page(HTMLParser):
         self._frame = 0  # how deep inside a header, nav, or footer element
         self._href: str | None = None
         self._label: list[str] = []
+        self._hidden: str | None = None  # the address that the next "[email protected]" stands for
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in CHROME:
             self._frame += 1
+        if "data-cfemail" in dict(attrs):
+            self._hidden = _decoded(dict(attrs)["data-cfemail"])
         if tag in SKIPPED:
             self._skip += 1
         elif tag == "a":
@@ -109,6 +139,8 @@ class _Page(HTMLParser):
                 self.links.append((self._href, label))
                 if not self._skip and (_asked_about(label) or _asked_about(self._href)) and (shown := _shown(self._href)):
                     self.text.append(f" (link to {shown})")
+                if not self._skip and (address := _mail_link(self._href)) and address.lower() not in label.lower():
+                    self.text.append(f" (email to {address})")
                 if self._frame:
                     self.chrome.add(self._href)
             self._href = None
@@ -118,6 +150,8 @@ class _Page(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip:
             return
+        if self._hidden and " ".join(data.split()) == "[email protected]":
+            data, self._hidden = self._hidden, None
         self.text.append(data)
         if self._href is not None:
             self._label.append(data)
@@ -195,7 +229,7 @@ def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]
             continue
         path = parts.path.lower()
         wanted = any(word in path or word in label.lower() for word in WANTED) or _asked_about(path) or _asked_about(label)
-        if path.endswith(NOT_PAGES) or not wanted:
+        if path.endswith((*NOT_PAGES, HIDDEN_EMAIL)) or not wanted:
             continue
         found.setdefault(same_page(url), (path.strip("/").count("/"), url))
     return [url for _, url in sorted(found.values(), key=lambda page: page[0])][: max(0, limit)]
