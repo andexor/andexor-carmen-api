@@ -94,7 +94,7 @@ The following overview describes the general procedures for how to contribute to
 
 1. Sync your branches with the GitHub server to minimize merge conflicts. There is no point in reviewing code that can not be merged. No one needs to deal with resolving merge conflicts except for the author of the PR.
 1. **Be sure the use the `-s` flag with your `git commit` command to signal compliance with the documents listed above.**
-1. **End the git commit message with `Closes #XX`, where XX is the issue number given earlier.** This will allow GitHub to automatically associate the PR with the issue and close the issue when the PR is merged. If this is a bug fix, it should say `Fixes` instead of `Closes`.
+1. **End the git commit message with `Closes #XX`, where XX is the issue number given earlier.** This will allow GitHub to automatically associate the PR with the issue and close the issue when the PR is merged. A bug fix says `Closes` too.
 1. Push your branch to GitHub.
 1. Issue a pull request.
 1. Notify the maintainers that a PR is ready for review.
