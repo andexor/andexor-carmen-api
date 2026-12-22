@@ -28,7 +28,7 @@ from typing import Any, Protocol, cast
 
 import pages as site
 import screens
-from records import BadBody, fact_key, fact_value, fill, whole_setting
+from records import BadBody, add_months, fact_key, fact_value, fill, whole_setting
 from scoring import Row, points
 
 
@@ -201,6 +201,12 @@ def render(name: str, **values: str) -> str:
 def today() -> str:
     """The date a research prompt states, in UTC: a model does not know it, and "the last 12 months" needs it."""
     return datetime.now(UTC).date().isoformat()
+
+
+def dated(day: str) -> str:
+    """The date with the start of the periods a research prompt asks about. A model that worked them out by itself took
+    March 2024 for the 12 months before December 2026 (specs/138-regular-blog/spec.md, FR-005)."""
+    return f"{day}, so the last 12 months began on {add_months(day, -12)}, and the last six months on {add_months(day, -6)}"
 
 
 def untag(value: str, tags: str) -> str:
@@ -500,7 +506,7 @@ class Claude:
         return []
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_searches: int) -> Row:
-        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches), today=today(), site_owner=owner_task(company))
+        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches), today=dated(today()), site_owner=owner_task(company))
         paid: list[Row] = []
         with paying(paid, claude_usage):
             replies = await self.ask(env, claude_search_body(model_id, prompt, max_searches), paid)
@@ -703,7 +709,7 @@ class WorkersAI:
             # The reasons are short and safe to show; the details are in the Worker log.
             raise RunError(f"No page of the company's website could be read ({'; '.join(skipped[:3])}). This model cannot search the web")
         text = site.as_text(site.trim(read, workers_ai_limits(model_id)[1]))
-        prompt = render("research-pages", services=services, company=company_text(company), pages=text, today=today(), site_owner=owner_task(company))
+        prompt = render("research-pages", services=services, company=company_text(company), pages=text, today=dated(today()), site_owner=owner_task(company))
         replies: list[Row] = []
         with paying(replies, workers_ai_usage):
             dossier = workers_ai_text(await self.ask(env, model_id, workers_ai_body(model_id, prompt), replies))

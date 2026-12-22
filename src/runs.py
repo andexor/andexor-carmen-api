@@ -21,6 +21,7 @@ import ai
 import budget
 import contract
 import models
+import pages as site
 import screening
 import screens
 from contract import Items, Page, takes
@@ -535,12 +536,13 @@ def what_carmen_knows(criterion: Row, research: str, facts: list[Row]) -> str:
     return f"{research} {tied}"
 
 
-def fact_detail(fact: Row) -> str:
+def fact_detail(fact: Row, website: object) -> str:
     """What an answer taken from a fact says about it: the fact's notes and its source, so that a person reads where a
-    blog was found and not only that there is one (specs/138-regular-blog/spec.md, FR-008). Empty when it has neither."""
+    blog was found and not only that there is one (specs/138-regular-blog/spec.md, FR-008). Code says whose site the source
+    is, because a model may leave that out. Empty when it has neither."""
     notes, source = str(fact.get("notes") or "").strip()[:500], str(fact.get("source_url") or "").strip()[:500]
     told = [notes if notes.endswith((".", "!", "?")) else f"{notes}."] if notes else []
-    return " ".join([*told, *([f"Source: {source}"] if source else [])])
+    return " ".join([*told, *([f"Source: {site.place(source, website)}{source}"] if source else [])])
 
 
 def without_person_only(answers: list[Row], output: Row, asked: list[Row], yes_only: set[str]) -> tuple[list[Row], list[Row]]:
@@ -623,7 +625,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     from_run = {fact["key"] for fact in of_run}
     keyed = {criterion["id"]: criterion.get("enrichment_key") for criterion in in_use}
     # The run's own fact comes before the stored one of the same key, as in facts_for_measuring.
-    details = {fact["key"]: fact_detail(fact) for fact in reversed([*of_run, *(stored["results"])])}
+    details = {fact["key"]: fact_detail(fact, company["website"]) for fact in reversed([*of_run, *(stored["results"])])}
     for answer in told:
         key = keyed[answer["criterion_id"]]
         if key in owned:

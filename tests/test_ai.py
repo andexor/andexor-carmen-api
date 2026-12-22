@@ -331,6 +331,7 @@ class ClaudeRequests(unittest.TestCase):
         ):
             for wanted in ("Today is 2026-12-22.", "whether the company sends a newsletter", "whatever it is called", "in the last 12 months", "only existing customers", "never conclude that the company sends no newsletter"):
                 self.assertIn(wanted, prompt)
+        self.assertEqual(ai.dated("2026-08-31"), "2026-08-31, so the last 12 months began on 2025-08-31, and the last six months on 2026-02-28")
         self.assertRegex(ai.today(), r"^20\d\d-\d\d-\d\d$")
 
     def test_both_research_prompts_ask_for_a_blog(self):
@@ -339,9 +340,9 @@ class ClaudeRequests(unittest.TestCase):
             ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
-            for wanted in ("whether the company keeps a blog", "say where it is (its own site, Medium, Substack, or LinkedIn)", "from the last 12 months", "from the last six months", "show no dates", "I looked for a blog and found none"):
+            for wanted in ("whether the company keeps a blog", "say where it is (its own site, Medium, Substack, or LinkedIn)", "from the last 12 months", "from the last six months", "it could not be told whether the blog is kept up", "I looked for a blog and found none"):
                 self.assertIn(wanted, prompt)
-        self.assertIn("unless the description of the key itself says that none found is a NO", ai.render("facts", dossier="d", keys="k"))
+        self.assertIn("a key whose own description says that none found is a NO, and only when the dossier says that it was looked for and none was found", ai.render("facts", dossier="d", keys="k"))
 
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):
         # A page that shows its own unfilled template, and a value that names another placeholder.
@@ -658,6 +659,20 @@ class Pages(unittest.TestCase):
             ("<a href='https://blog.acme.com/'>Our stories</a>", "Our stories (link to https://blog.acme.com/)"),
         ):
             self.assertEqual(pages.read(html)[0], expected)
+
+    def test_the_place_of_a_source_is_named_by_code(self):
+        # specs/138-regular-blog/spec.md, FR-008.
+        for url, website, expected in (
+            ("https://www.acme.com/blog", "acme.com", "its own site, "),
+            ("https://blog.acme.com/", "https://www.acme.com/", "its own site, "),
+            ("https://acme.substack.com/", "acme.com", "Substack, "),
+            ("https://medium.com/@acme", None, "Medium, "),
+            ("https://www.linkedin.com/company/acme", "acme.com", "LinkedIn, "),
+            ("https://notmedium.com/x", "acme.com", ""),
+            ("https://notacme.com/x", "acme.com", ""),
+            ("http://[x/", "acme.com]", ""),
+        ):
+            self.assertEqual(pages.place(url, website), expected)
 
     def test_a_blog_page_is_read_and_not_every_post_of_it(self):
         # specs/138-regular-blog/spec.md, FR-007.

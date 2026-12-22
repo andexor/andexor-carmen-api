@@ -209,6 +209,18 @@ def read_page(html: str) -> tuple[str, list[tuple[str, str]], set[str]]:
     return "\n".join(line for line in lines if line), page.links, page.chrome
 
 
+PLACES = {"medium.com": "Medium", "substack.com": "Substack", "linkedin.com": "LinkedIn"}  # where a company also keeps a blog
+
+
+def place(url: str, website: object) -> str:
+    """Whose site an address is on, as the words before it: "its own site, " for the host of the website or a name under
+    it, "Medium, " and the like, or nothing for any other site. Never raises."""
+    host, own = host_of(url), host_of(site_url(website) or "")
+    if own and (host == own or host.endswith(f".{own}")):
+        return "its own site, "
+    return next((f"{name}, " for domain, name in PLACES.items() if host == domain or host.endswith(f".{domain}")), "")
+
+
 def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").rstrip(".").removeprefix("www.")
 

@@ -1378,7 +1378,7 @@ class Handlers(Harness):
         self.assertIn("from the research that was scored. The research was by", said["core_web_vitals_mobile"])
         self.assertTrue(said["mobile_friendly"].endswith("It is a fact that a person entered."))
         # The explanation says where the blog was found (specs/138-regular-blog/spec.md, FR-008).
-        self.assertIn("the fact regular_blog is NO. On Medium; the newest post is from 2024-03-01. Source: https://medium.com/@acme It is from the research", said["regular_blog"])
+        self.assertIn("the fact regular_blog is NO. On Medium; the newest post is from 2024-03-01. Source: Medium, https://medium.com/@acme It is from the research", said["regular_blog"])
         # A fact that is no answer, and a key the research gives two values for, are left to the model.
         self.assertEqual({"employee_count", "https"} - set(asked), set())
         self.assertEqual(set(got) & set(asked), set())
