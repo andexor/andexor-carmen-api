@@ -449,9 +449,9 @@ class ResearchedQuestions(unittest.TestCase):
         answer = scoring.fact_answer(question, {"online_checkout": "YES"}, {"online_checkout": kind})
         self.assertEqual(answer and answer["value"], "YES")
         self.assertIsNone(scoring.fact_answer(question, {}, {"online_checkout": kind}))  # nothing found: no answer
-        # Every question but this one, 224 (the phone), and 225 (booking) is about one property until a person says otherwise.
+        # Every question but this one, 224 (the phone), 225 (booking), and 226 (prices) is about one property until a person says otherwise.
         company_wide = [row[0][-3:] for row in database.execute("SELECT id FROM rubric_criterion WHERE company_wide = 1 ORDER BY id")]
-        self.assertEqual(company_wide, ["220", "224", "225"])
+        self.assertEqual(company_wide, ["220", "224", "225", "226"])
 
     def test_the_phone_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
         """specs/132-phone-answered/spec.md, FR-001, FR-002, and FR-008."""
@@ -488,6 +488,23 @@ class ResearchedQuestions(unittest.TestCase):
             answer = scoring.fact_answer(question, {"online_booking": value}, {"online_booking": key["value_type"]})
             self.assertEqual(answer and answer["value"], value)
         self.assertIsNone(scoring.fact_answer(question, {}, {"online_booking": key["value_type"]}))  # nothing found: no answer
+
+    def test_the_price_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
+        """specs/135-online-quotes/spec.md, FR-001 and FR-002."""
+        database = gen_models.database(gen_models.migrations(), triggers=True)
+        self.addCleanup(database.close)
+        database.row_factory = sqlite3.Row
+        question = dict(database.execute("SELECT * FROM rubric_criterion WHERE id = '00000000-0000-4000-8000-000000000226'").fetchone())
+        key = database.execute("SELECT * FROM enrichment_key WHERE key = 'online_quotes' AND active = 1").fetchone()
+        self.assertEqual((question["enrichment_key"], question["company_wide"]), ("online_quotes", 1))
+        self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
+        self.assertEqual(key["research_may_say_no"], 1)  # "call for a free estimate" is evidence that was found
+        # A model that judges the question when there is no fact is told the same rule (FR-003).
+        self.assertIn("That none was found is not a NO", ai.criteria_text([question]))
+        for value in ("YES", "NO"):
+            answer = scoring.fact_answer(question, {"online_quotes": value}, {"online_quotes": key["value_type"]})
+            self.assertEqual(answer and answer["value"], value)
+        self.assertIsNone(scoring.fact_answer(question, {}, {"online_quotes": key["value_type"]}))  # nothing found: no answer
 
     def test_research_records_checkout_only_as_yes(self) -> None:
         """specs/131-research-yes-only/spec.md, FR-001."""
