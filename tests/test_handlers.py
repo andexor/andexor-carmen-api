@@ -4054,7 +4054,9 @@ class DailyBudget(Harness):
             asyncio.run(proposals.proposal_run(self.worker, "c1", "p-c1", "RESEARCH", row, None, 60, None, 0.02))
 
     def test_the_setting_is_dollars_and_the_old_one_is_gone(self):
-        self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'ai.daily_budget_usd'"), ["2"])
+        # The values of specs/141-raise-ai-limits/spec.md.
+        self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'ai.daily_budget_usd'"), ["10"])
+        self.assertEqual(self.get("SELECT value FROM setting WHERE key = 'auto_run.daily_cap'"), ["50"])
         self.assertEqual(self.get("SELECT COUNT(*) FROM setting WHERE key = 'first_score.daily_budget_usd'"), [0])
         self.assertIsNone(records.setting_problem("ai.daily_budget_usd", "2.50"))
         self.assertIsNotNone(records.setting_problem("ai.daily_budget_usd", "two"))
