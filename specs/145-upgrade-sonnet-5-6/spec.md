@@ -8,7 +8,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-22
 
-**Status**: Part 1 (the Claude requests, issue #434) built. Part 2 (the model's row, issue #433) follows it.
+**Status**: Both parts built. The real runs (SC-002) follow.
 
 **Input**: Ed, 2026-12-22: use `claude-sonnet-5-6` and retire `claude-sonnet-5-5`, as soon as the running tests are done, so that all of those tests use one model. This spec replaces the model named in `specs/main/011-answer-q8/spec.md`.
 
