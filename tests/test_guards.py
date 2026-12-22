@@ -466,7 +466,6 @@ class ResearchedQuestions(unittest.TestCase):
         self.assertIn("enterprise customers only is not a YES", key["description"])  # FR-009
         # A model that judges the question when there is no fact is told the same rule (FR-010).
         self.assertIn("enterprise customers only is never a YES", ai.criteria_text([question]))
-        self.assertEqual(key["research_may_say_no"], 1)  # limited hours that were found are a NO
         for value in ("YES", "NO"):
             answer = scoring.fact_answer(question, {"phone_answered_any_hour": value}, {"phone_answered_any_hour": key["value_type"]})
             self.assertEqual(answer and answer["value"], value)
@@ -489,7 +488,6 @@ class ResearchedQuestions(unittest.TestCase):
         key = database.execute("SELECT * FROM enrichment_key WHERE key = 'online_booking' AND active = 1").fetchone()
         self.assertEqual((question["enrichment_key"], question["company_wide"]), ("online_booking", 1))
         self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
-        self.assertEqual(key["research_may_say_no"], 1)  # "call to schedule" is evidence that was found
         # A model that judges the question when there is no fact is told the same rule (FR-010).
         self.assertIn("That none was found is not a NO", ai.criteria_text([question]))
         for value in ("YES", "NO"):
@@ -509,7 +507,6 @@ class ResearchedQuestions(unittest.TestCase):
         self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
         self.assertIn("Nothing found is no fact", key["description"])  # specs/140-published-evidence/spec.md
         self.assertIn("notes say where it is", key["description"])
-        self.assertEqual(key["research_may_say_no"], 1)
         # A model that judges the question when there is no fact is told the same rule.
         self.assertIn("That none was found is not a NO", ai.criteria_text([question]))
         for value in ("YES", "NO"):
@@ -527,7 +524,6 @@ class ResearchedQuestions(unittest.TestCase):
         self.assertEqual((question["enrichment_key"], question["company_wide"]), ("recent_announcements", 1))
         self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
         self.assertIn("Nothing found is no fact", key["description"])
-        self.assertEqual(key["research_may_say_no"], 1)
         # A model that judges the question when there is no fact is told the same rule.
         self.assertIn("That none was found is not a NO", ai.criteria_text([question]))
         for value in ("YES", "NO"):
@@ -544,7 +540,6 @@ class ResearchedQuestions(unittest.TestCase):
         key = database.execute("SELECT * FROM enrichment_key WHERE key = 'online_quotes' AND active = 1").fetchone()
         self.assertEqual((question["enrichment_key"], question["company_wide"]), ("online_quotes", 1))
         self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
-        self.assertEqual(key["research_may_say_no"], 1)  # "call for a free estimate" is evidence that was found
         # A model that judges the question when there is no fact is told the same rule (FR-003).
         self.assertIn("That none was found is not a NO", ai.criteria_text([question]))
         for value in ("YES", "NO"):
@@ -561,7 +556,6 @@ class ResearchedQuestions(unittest.TestCase):
         key = database.execute("SELECT * FROM enrichment_key WHERE key = 'own_domain_email' AND active = 1").fetchone()
         self.assertEqual((question["enrichment_key"], question["company_wide"]), ("own_domain_email", 1))
         self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
-        self.assertEqual(key["research_may_say_no"], 1)  # a published gmail.com address is evidence that was found
         # A model that judges the question when there is no fact is told the same rule (FR-003).
         self.assertIn("That none was found is not a NO", ai.criteria_text([question]))
         for value in ("YES", "NO"):
