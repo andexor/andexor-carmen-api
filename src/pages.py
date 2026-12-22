@@ -30,6 +30,8 @@ logger = logging.getLogger("carmen")
 WANTED = ("about", "service", "solution", "product", "contact", "team", "company", "who-we-are", "what-we-do", "location")
 # The words of a link about booking an appointment (specs/133-online-booking/spec.md). "facebook" and "all rights reserved" have none.
 BOOKING = re.compile(r"\b(?:book(?:ing|ings|sy)?|appointments?|schedul(?:e|er|ing)|calendar|calendly|reservations?|reserve)\b", re.IGNORECASE)
+# The words of a link about what the company charges (specs/135-online-quotes/spec.md). "corporate" and "real-estate" have none.
+PRICING = re.compile(r"\b(?:pric(?:e|es|ing)|rates?|fees?|costs?|plans?|packages?|quotes?|quotations?|estimat(?:es?|or)|calculators?|menus?)\b", re.IGNORECASE)
 MAX_SHOWN = 200  # characters of an address that is written into a page's text
 NOT_PAGES = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".svg", ".webp", ".zip", ".mp4", ".mp3", ".doc", ".docx", ".xls", ".xlsx")
 SKIPPED = ("script", "style", "noscript", "svg", "template")
@@ -52,6 +54,11 @@ IMAGE_STARTS = (
     (b"GIF89a", "image/gif"),
     (b"\x00\x00\x01\x00", "image/x-icon"),
 )
+
+
+def _asked_about(text: str) -> bool:
+    """Whether a link's address or label is about booking or about prices, which research is asked to look for."""
+    return bool(BOOKING.search(text) or PRICING.search(text))
 
 
 def _shown(href: str | None) -> str | None:
@@ -100,7 +107,7 @@ class _Page(HTMLParser):
             if self._href:
                 label = " ".join(self._label)
                 self.links.append((self._href, label))
-                if not self._skip and (BOOKING.search(label) or BOOKING.search(self._href)) and (shown := _shown(self._href)):
+                if not self._skip and (_asked_about(label) or _asked_about(self._href)) and (shown := _shown(self._href)):
                     self.text.append(f" (link to {shown})")
                 if self._frame:
                     self.chrome.add(self._href)
@@ -173,7 +180,7 @@ def same_page(url: str) -> str:
 
 
 def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]:
-    """Up to limit pages of the same site that look like about, services, contact, or booking pages.
+    """Up to limit pages of the same site that look like about, services, contact, booking, or pricing pages.
     Pages nearer the top of the site come first."""
     found: dict[str, tuple[int, str]] = {}
     home = urldefrag(base).url.rstrip("/")
@@ -187,7 +194,7 @@ def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]
         if parts.scheme not in ("http", "https") or other or url.rstrip("/") == home:
             continue
         path = parts.path.lower()
-        wanted = any(word in path or word in label.lower() for word in WANTED) or BOOKING.search(path) or BOOKING.search(label)
+        wanted = any(word in path or word in label.lower() for word in WANTED) or _asked_about(path) or _asked_about(label)
         if path.endswith(NOT_PAGES) or not wanted:
             continue
         found.setdefault(same_page(url), (path.strip("/").count("/"), url))

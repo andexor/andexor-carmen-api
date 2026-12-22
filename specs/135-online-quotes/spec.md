@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-22
 
-**Status**: Part 1 (migration `0095`) is built; Part 2 (the prompts and the pages that are read) follows it in its own pull request.
+**Status**: Built: Part 1 (migration `0095`) and Part 2 (the prompts and the pages that are read); the real runs on the preview are in the pull request of Part 2.
 
 **Input**: Issue #323. In the real runs of 2026-12-09 most models left the question "Can customers get a price or a quote online without waiting?" (`00000000-0000-4000-8000-000000000226`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. It is the question of the offering Quotes and Proposals.
 
@@ -50,6 +50,7 @@ The limit of searches (`ai.research.max_searches`) stays 16, which `specs/132-ph
 - **FR-008**: Code answers question 226 from the fact (`scoring.fact_answer`), and the company's answer is `scoring.company_answers`. Neither needs new code.
 - **FR-009**: Tests: the key is seeded and the question points at it and is company-wide; `fact_answer` answers from a YES and from a NO, and gives nothing for no fact; both prompts ask for it; a pricing page is read, and a quote link's address is shown.
 - **FR-010**: Real runs on the preview with Claude Sonnet 5.5 (it searches) and with gpt-oss-120b (it reads the site's pages), and what they cost, in the pull request of Part 2. Ed runs `./test-ai.sh`, since a cloud session cannot reach the preview.
+- **FR-011**: The room kept for the prompt around the pages (`ai.PROMPT_TOKENS`) goes from 1,500 to 2,000 tokens, because the longer prompt no longer fit it. A model with the smallest context gets 500 tokens less of page text.
 
 ## The action of each endpoint
 

@@ -305,6 +305,15 @@ class ClaudeRequests(unittest.TestCase):
             for wanted in ("how a customer makes an appointment", "picks a date and time", "only asks for an appointment", "call or email for one", "only existing customers"):
                 self.assertIn(wanted, prompt)
 
+    def test_both_research_prompts_ask_how_a_customer_learns_a_price(self):
+        # specs/135-online-quotes/spec.md, FR-005.
+        for prompt in (
+            ai.render("research", services="s", company="c", max_searches="5", site_owner=""),
+            ai.render("research-pages", services="s", company="c", pages="p", site_owner=""),
+        ):
+            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for one", "never conclude that customers cannot get a price online"):
+                self.assertIn(wanted, prompt)
+
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):
         # A page that shows its own unfilled template, and a value that names another placeholder.
         prompt = ai.render("research-pages", services="s", company="{{pages}}", pages="Hello {{ user.name }}", site_owner="")
@@ -556,6 +565,16 @@ class Pages(unittest.TestCase):
         links = [("/book", "Start"), ("/x", "Schedule a visit"), ("/facebook", "Facebook"), ("/legal", "All rights reserved"), ("https://calendly.com/a", "Book")]
         self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/book", "https://acme.com/x"])
 
+    def test_a_pricing_page_of_the_same_site_is_read(self):
+        # specs/135-online-quotes/spec.md, FR-006.
+        links = [("/pricing", "Start"), ("/x", "Get a Free Quote"), ("/corporate", "Corporate"), ("/real-estate", "Homes"), ("https://quotes.example/a", "Quote")]
+        self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/pricing", "https://acme.com/x"])
+
+    def test_the_text_shows_where_a_quote_link_goes(self):
+        # specs/135-online-quotes/spec.md, FR-007.
+        text, _ = pages.read("<p><a href='https://tool.example/acme?token=1'>Get an instant quote</a> <a href='/rates'>Rates</a></p>")
+        self.assertEqual(text, "Get an instant quote (link to https://tool.example/acme) Rates")
+
     def test_a_page_that_says_it_is_over_the_limit_is_too_large(self):
         self.assertTrue(pages.too_large(str(pages.MAX_BYTES + 1)))
         self.assertTrue(pages.too_large(" 900000000 "))
@@ -745,7 +764,7 @@ class WorkersAIAdapter(unittest.TestCase):
     WEB = {"https://acme.com": ("https://acme.com/", HOME), "https://acme.com/about": "<p>" + "About Acme. " * 20000 + "</p>"}
 
     def test_the_pages_are_sized_to_the_model(self):
-        self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 16500 * 3))
+        self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 16000 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/unknown/model"), ai.workers_ai_limits(self.LLAMA))
         self.assertEqual(ai.workers_ai_limits("@cf/deepseek-ai/deepseek-v4.1-flash-1017"), (16000, 40000 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/zai-org/glm-5.3"), (16000, 40000 * 3))
@@ -768,7 +787,7 @@ class WorkersAIAdapter(unittest.TestCase):
         self.assertIn("PAGE https://acme.com/about\nAbout Acme.", prompt)
         self.assertIn("Web Hosting", prompt)
         self.assertNotIn("555", prompt)
-        self.assertLess(len(prompt), (16500 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
+        self.assertLess(len(prompt), (16000 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
         self.assertEqual(first["max_tokens"], 6000)
         self.assertNotIn("response_format", first)
         self.assertEqual(second["response_format"]["json_schema"]["schema"], ai.FACTS_SCHEMA)

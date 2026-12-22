@@ -537,7 +537,7 @@ WORKERS_AI_CONTEXT = {
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": 1_048_576,
 }
 SMALLEST_CONTEXT = 24_000
-PROMPT_TOKENS = 1_500  # room for the prompt around the pages
+PROMPT_TOKENS = 2_000  # room for the prompt around the pages; a unit test measures the prompt against it
 MAX_PAGE_TOKENS = 40_000  # a large context is not filled: input tokens are billed
 CHARS_PER_TOKEN = 3  # shortcut: an estimate on the safe side, not a tokenizer; measure if a run is ever refused for length
 DEFAULT_MAX_PAGES = 8  # used only when the setting ai.research.max_pages is missing; the setting is the place to change it
