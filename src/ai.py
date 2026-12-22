@@ -28,7 +28,7 @@ from typing import Any, Protocol, cast
 
 import pages as site
 import screens
-from evidence import NEGATIVE, news_is_old, of_its_kind, plain, shows_no, stated
+from evidence import NEGATIVE, is_recent, news_is_old, of_its_kind, plain, shows_no, stated
 from records import BadBody, add_months, fact_key, fact_value, fill, whole_setting
 from scoring import Row, points
 
@@ -1079,11 +1079,25 @@ def no_is_shown(key: object, quote: object, said: object, read: list[str]) -> bo
     return shows_no(quote, read) and of_its_kind(key, quote) and (key not in DATED_NO or news_is_old(f"{said or ''}\n{quote}", read, add_months(today(), -12)))
 
 
+# The keys whose YES needs a post of the last months, and how many. A model that gets the arithmetic wrong calls a post of
+# 13 months ago recent (specs/140-published-evidence/spec.md, FR-013).
+RECENT_YES = {"regular_blog": 6, "recent_announcements": 12}
+
+
+def yes_is_too_old(key: object, value: str, source: object) -> bool:
+    """Whether this is a YES about recent posts while what was read states no recent date for one. The dates that dated() puts
+    in the prompt do not count, because a report can repeat them."""
+    months = RECENT_YES.get(key) if isinstance(key, str) and value.upper() == "YES" else None
+    given = (add_months(today(), -12), add_months(today(), -6))
+    return months is not None and not is_recent(source, add_months(today(), -months), today(), given)
+
+
 def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list[Row]:
     """The facts a research run proposed, in the stored form. A fact with no key or value is dropped,
     and so is a date that is not understood. key_types maps a well-known key to its value type. A NO, of any
     key, is dropped unless its quote stands in the dossier and says more than that nothing was found
-    (specs/140-published-evidence/spec.md); its notes then keep the quote. A key in DATED_NO needs an old date too."""
+    (specs/140-published-evidence/spec.md); its notes then keep the quote. A key in DATED_NO needs an old date too,
+    and a YES of a key in RECENT_YES a recent one."""
     facts: list[Row] = []
     read = stated(dossier)
     for item in cast(list[Any], raw) if isinstance(raw, list) else []:
@@ -1106,6 +1120,9 @@ def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list
                 logger.info(json.dumps({"event": "carmen_no_without_evidence", "key": key, "quote": str(quote)[:200], "notes": (notes or "")[:200]}))
                 continue
             notes = quoted(notes, quote)
+        elif yes_is_too_old(key, value, dossier):
+            logger.info(json.dumps({"event": "carmen_yes_without_recent_date", "key": key, "notes": (notes or "")[:200]}))
+            continue
         facts.append(
             {
                 "key": key,
@@ -1151,7 +1168,7 @@ def clean_answers(raw: object, criteria: list[Row]) -> tuple[list[Row], int]:
             "rationale": _text(answer.get("rationale"), 2000),
         }
         if value in NEGATIVE and isinstance(answer.get("quote"), str):
-            answers[criterion["id"]]["quote"] = answer["quote"]  # checked and taken out by runs.without_unshown_no
+            answers[criterion["id"]]["quote"] = answer["quote"]  # checked and taken out by runs.without_unshown
     return list(answers.values()), dropped
 
 

@@ -2,7 +2,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-"""When a model's NO is an answer (specs/140-published-evidence/spec.md). Pure.
+"""When a model's NO, or its YES about recent posts, is an answer (specs/140-published-evidence/spec.md). Pure.
 
 A NO needs something that the company published and that shows it. That nothing was found shows nothing. So a model gives
 with every NO the words that show it, copied from what it read, and code holds the NO to them: the words must be there, and
@@ -123,3 +123,17 @@ def news_is_old(words: str, read: list[str], since: str) -> bool:
     named = dates(plain(words))
     news = [day for sentence in read if _NEWS.search(sentence) for day in dates(sentence)]
     return bool(named) and all(day <= since for day in [*named, *news])
+
+
+# A report is read in parts, which start at a heading. Only a part about posts or news dates one.
+_HEADING = re.compile(r"\n(?=\s*(?:#{1,6} |\*\*))")
+_POSTS = re.compile(r"\b(?:blogs?|articles?|posts?|press|news|newsroom|announce\w*|releases?)\b")
+
+
+def is_recent(source: object, since: str, today: str, given: tuple[str, ...] = ()) -> bool:
+    """True when a part of what was read that is about posts or news states a date after since and before today: a YES about
+    recent posts needs one. A date in given, which the prompt told the model, is no post's date, and neither is today. A month
+    with no day counts when any of its days is after since."""
+    parts = _HEADING.split(source) if isinstance(source, str) else []
+    named = {day for part in parts if _POSTS.search(plain(part)) for sentence in stated(part) for day in dates(sentence)}
+    return any(day < today and (since < day or (day.endswith("-01") and since[:7] == day[:7])) for day in named.difference(given))
