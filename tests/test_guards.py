@@ -24,6 +24,7 @@ import ai  # noqa: E402
 import app as api  # noqa: E402
 import check_locks  # noqa: E402
 import core  # noqa: E402
+import evidence  # noqa: E402
 import scoring  # noqa: E402
 import gen_models  # noqa: E402
 import migrate  # noqa: E402
@@ -471,6 +472,13 @@ class ResearchedQuestions(unittest.TestCase):
             self.assertEqual(answer and answer["value"], value)
         self.assertIsNone(scoring.fact_answer(question, {}, {"phone_answered_any_hour": key["value_type"]}))  # nothing found: no answer
         self.assertEqual(database.execute("SELECT value FROM setting WHERE key = 'ai.research.max_searches'").fetchone()[0], "16")
+
+    def test_every_kind_of_evidence_is_a_key_of_a_question(self) -> None:
+        """specs/140-published-evidence/spec.md, FR-012: a key that is misspelled would hold nothing."""
+        database = gen_models.database(gen_models.migrations(), triggers=True)
+        self.addCleanup(database.close)
+        known = {row[0] for row in database.execute("SELECT enrichment_key FROM rubric_criterion WHERE answer_type = 'YES_NO'")}
+        self.assertLessEqual(set(evidence.KINDS), known)
 
     def test_the_booking_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
         """specs/133-online-booking/spec.md, FR-001 and FR-002."""

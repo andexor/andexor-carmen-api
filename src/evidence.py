@@ -6,7 +6,8 @@
 
 A NO needs something that the company published and that shows it. That nothing was found shows nothing. So a model gives
 with every NO the words that show it, copied from what it read, and code holds the NO to them: the words must be there, and
-must not say only that something is missing.
+must not say only that something is missing. For a question about one kind of thing, such as a price or an email address, they
+must also be about that kind (KINDS).
 """
 
 import re
@@ -22,10 +23,13 @@ _NEGATION = r"(?:no|not|none|nor|never|neither|nothing|without|lacks?|lacking|mi
 _SEARCH = r"(?:found|find|finds|saw|see|seen|spotted|located|identified|detected|observed|discovered|confirm(?:ed)?|determine[ds]?|evident|evidence|present|visible|shown|listed|mentioned|mentions?|referenced|displayed|indicated|dated|disclosed)"
 # Words of a reader about what the reader did not find: a negation and a word of searching in one sentence.
 _NOT_FOUND = re.compile(rf"\b{_NEGATION}\b[^.;!?]*\b{_SEARCH}\b|\b{_SEARCH}\b[^.;!?]*\b(?:none|nothing|no)\b")
-_MISSING = re.compile(r"\b(?:no|none|nothing|without|lacks?|lacking|missing|absent)\b|\b(?:does|do|is|are)(?: not|n't) (?:have|show|list|mention|name|state|give|display|describe|publish|offer|include|contain|provide|there)\b")
+# "No" in an offer denies nothing: a free, no-obligation estimate is an offer to give one.
+_OFFER = re.compile(r"\bno[- ](?:obligation|cost|charge|fee|hassle|pressure|risk|deposit)\b")
+# Any other denial. "The website does not support online payments" is a reader's conclusion from what it did not see.
+_MISSING = re.compile(rf"\b{_NEGATION}\b")
 # What makes a sentence with "no" in it the company's own word, or a fact beside it: the company speaks or gives an
 # instruction, or an email address, a time of day, or a year is stated.
-_STATED = re.compile(r"\b(?:we|our|us|tells?|says?|states?|asks?|call)\b|@|\b\d{1,2}(?::\d\d)? ?(?:am|pm|a\.m|p\.m)\b|\b(?:19|20)\d\d\b", re.ASCII)
+_STATED = re.compile(r"\b(?:we|our|us|tells?|says?|states?|asks?|call(?!-))\b|@|\b\d{1,2}(?::\d\d)? ?(?:am|pm|a\.m|p\.m)\b|\b(?:19|20)\d\d\b", re.ASCII)
 
 
 _SENTENCE = re.compile(r"[.;!?]+(?=\s|$)|\n")
@@ -40,7 +44,7 @@ def plain(text: str) -> str:
 
 def only_absence(words: str) -> bool:
     """True when the words say only that something was not found or is missing."""
-    said = plain(words)
+    said = _OFFER.sub(" ", plain(words))
     return bool(_NOT_FOUND.search(said)) or bool(_MISSING.search(said) and not _STATED.search(said))
 
 
@@ -61,6 +65,33 @@ def shows_no(quote: object, read: list[str]) -> bool:
         return False
     parts = [part.strip(" .,-") for said in stated(quote) for part in _PART.split(said)]
     return any(len(part) >= LEAST and any(part in sentence for sentence in read) for part in parts)
+
+
+# What a quote must be about to show a NO, for a fact key whose NO rests on one kind of published thing. A quote can stand
+# in the report and still show nothing: a price range is no word on how to get a price, and a phone number alone asks
+# nobody to call. A key that is not here, or a question with no key, is held to shows_no alone.
+_ASKS = (  # the company tells customers to ask, or to come
+    r"\b(?:call(?!-)|calling|telephone|phone(?! ?(?:number|:))|e-?mail us|text us|contact us|visit|ask|request|schedule|submit|fill|send"
+    r"|get (?:a|my|your)|(?:quote|estimate|contact|request) form|in person|walk-?ins?|by (?:phone|mail|e-?mail)"
+    r"|free,?[^.;]{0,25} (?:quotes?|estimates?|consultations?|inspections?))\b"
+)
+_KINDS_AS_TEXT = {
+    "online_quotes": _ASKS,
+    "online_booking": _ASKS,
+    "contact_form_on_site": _ASKS + r"|https?://|\b(?:another|external|third-party) (?:site|website|page|form)\b",
+    "online_checkout": r"\b(?:orders?|ordering|pay|paid|payments?|purchases?|buy|checkout|cash|sell|sold)\b",
+    "own_domain_email": r"@|\b(?:gmail|outlook|hotmail|yahoo|aol|icloud|comcast|msn|att|bellsouth)\b",
+    "phone_answered_any_hour": r"\b\d{1,2}(?::\d\d)? ?(?:am|pm|a|p|a\.m|p\.m)\b|\b(?:hours|closed|voicemail|after-hours|business days?)\b",
+    "newsletter": r"\b(?:newsletters?|e-?mail updates?|mailing list|issues?|subscri\w+)\b",
+    "regular_blog": r"\b(?:19|20)\d\d\b|\b(?:we|our)\b",
+}
+KINDS = {key: re.compile(pattern, re.ASCII) for key, pattern in _KINDS_AS_TEXT.items()}
+
+
+def of_its_kind(key: object, quote: object) -> bool:
+    """True when what the quote states is of the kind that shows a NO for this fact key."""
+    kind = KINDS.get(key) if isinstance(key, str) else None
+    return kind is None or any(kind.search(said) for said in stated(quote))
 
 
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
