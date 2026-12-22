@@ -2,10 +2,12 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-# Pull request: migrate the preview database, deploy the preview Worker, smoke test it (required check).
+# Pull request: the unit tests, then migrate the preview database, deploy the preview Worker, and smoke
+# test it. When only text changed, the unit tests alone.
 # Push to main: the same, then migrate the production database and deploy to production. When the pull
-# request's check passed on exactly the files that main now has, they are not tested again
-# (tools/tested.sh, specs/130-faster-ci/spec.md).
+# request's check passed on exactly the files that main now has, they are not tested again. When production
+# already runs this code, because only text changed, it is not deployed again.
+# tools/plan.sh decides (specs/130-faster-ci/spec.md, specs/142-skip-smoke-for-text/spec.md).
 # Both hostnames are behind Cloudflare Access. The smoke test signs in to the preview with a service
 # token. That token is refused on production by design, so production has no HTTP check here.
 
@@ -22,36 +24,32 @@ permissions:
 # The Cloudflare token is given only to the steps that deploy. test-unit.sh and tools/vendor.sh, which
 # install packages, drop it also when such a step calls them.
 jobs:
-  tested:
-    name: Look for the pull request's result
-    if: github.event_name == 'push'
+  plan:
+    name: Decide what to run
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
+      deployments: read
       pull-requests: read
     outputs:
-      tested: ${{ steps.look.outputs.tested }}
+      test: ${{ steps.plan.outputs.test }}
+      deploy: ${{ steps.plan.outputs.deploy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the branch that was merged, and main before it
-      - id: look
+          fetch-depth: 0 # main, the branch that was merged, and what production runs
+      - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./tools/tested.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        run: ./tools/plan.sh "$GITHUB_EVENT_NAME" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
-  preview:
-    name: Preview and smoke test
-    needs: tested
-    # Always for a pull request. On main also when the look-up failed or was not sure.
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tested.outputs.tested != 'true') }}
+  units:
+    name: Unit tests
+    needs: plan
+    # Also when the plan failed or is not known.
+    if: ${{ !cancelled() && needs.plan.outputs.test != 'none' }}
     runs-on: ubuntu-latest
-    # One shared preview: runs take turns so a smoke test never meets a preview another run just overwrote.
-    concurrency:
-      group: preview-environment
-      cancel-in-progress: false
-      queue: max # without it a newer waiting run cancels an older one, also a merge that still has to reach production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,27 +60,67 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.8" # not the newest at the moment of a run
+      - name: Schema checks, type check, and unit tests
+        run: ./test-unit.sh
+
+  smoke:
+    name: Deploy the preview and test it
+    needs: [plan, units]
+    # Never before the unit tests passed: a migration is final once the preview database holds it.
+    if: ${{ !cancelled() && needs.units.result == 'success' && needs.plan.outputs.test != 'units' }}
+    runs-on: ubuntu-latest
+    # One shared preview: runs take turns so a smoke test never meets a preview another run just overwrote.
+    concurrency:
+      group: preview-environment
+      cancel-in-progress: false
+      queue: max # without it a newer waiting run cancels an older one, also a merge that still has to reach production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8" # not the newest at the moment of a run
       - name: Install dependencies
         run: |
           ./tools/node.sh # cf, wrangler, and pyright at the versions of package-lock.json
           uv sync --locked
-      - name: Check the schema, migrate, deploy the preview, and smoke test
+      - name: Migrate, deploy the preview, and smoke test
         env:
           ACCESS_CLIENT_ID: ${{ secrets.ACCESS_CLIENT_ID }}
           ACCESS_CLIENT_SECRET: ${{ secrets.ACCESS_CLIENT_SECRET }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: ./deploy-prev.sh
+        run: ./deploy-prev.sh --tested
+
+  # The check that the default branch requires. GitHub counts a skipped job as passed, so this one always runs
+  # and says itself whether what the plan asked for has passed.
+  check:
+    name: Preview and smoke test
+    needs: [plan, units, smoke]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that everything that was asked for has passed
+        env:
+          RAN: ${{ needs.plan.outputs.test }} ${{ needs.units.result }} ${{ needs.smoke.result }}
+        run: |
+          echo "Plan, unit tests, smoke test: $RAN"
+          case "$RAN" in
+            "none skipped skipped" | "units success skipped" | *" success success") ;;
+            *) echo "Not everything has passed."; exit 1 ;;
+          esac
 
   production:
     name: Deploy to production
-    needs: [tested, preview]
+    needs: [plan, check]
     # Records each deploy as a GitHub deployment, shown in the repo's Deployments panel.
     environment: production
-    # After a preview job that succeeded, or one that was skipped because the same files had passed.
+    # Not when production already runs this code. When the plan is not known, it is deployed.
     if: >-
       ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      (needs.preview.result == 'success' || (needs.preview.result == 'skipped' && needs.tested.outputs.tested == 'true')) }}
+      needs.check.result == 'success' && needs.plan.outputs.deploy != 'false' }}
     runs-on: ubuntu-latest
     # One production deploy at a time: two close merges must not migrate or deploy together.
     concurrency:

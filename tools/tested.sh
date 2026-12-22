@@ -12,7 +12,9 @@
 #   1. The commit merges a pull request's branch into main, and the branch held all of main at that moment.
 #      The check of the branch then ran on exactly the files that main has now.
 #   2. Every pull request of the branch's last commit is for main.
-#   3. The newest CI run of that commit for a pull request succeeded.
+#   3. The merge changed more than text. The check of a pull request that changes text alone runs no smoke
+#      test (specs/142-skip-smoke-for-text/spec.md), so it says nothing of the code that main holds.
+#   4. The newest CI run of that commit for a pull request succeeded.
 #
 # Usage: ./tools/tested.sh <commit>
 #
@@ -35,6 +37,7 @@ read -r -a PARENTS <<< "$(git show -s --format=%P "${COMMIT}")"
 BRANCH=${PARENTS[1]}
 git merge-base --is-ancestor "${PARENTS[0]}" "${BRANCH}" || answer false "main had changes that the branch did not hold: test in full."
 [[ "$(git rev-parse "${COMMIT}^{tree}")" == "$(git rev-parse "${BRANCH}^{tree}")" ]] || answer false "The merge changed files: test in full."
+[[ "$(./tools/changed.sh "${PARENTS[0]}" "${COMMIT}")" == "code" ]] || answer false "The check of a pull request with text alone ran no smoke test: test in full."
 
 REPO="repos/${GITHUB_REPOSITORY:?}"
 BASES=$(gh api "${REPO}/commits/${BRANCH}/pulls?per_page=100" --jq '[.[].base.ref] | unique | join(" ")') \

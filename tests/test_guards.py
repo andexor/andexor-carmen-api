@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from typing import Any
 
@@ -156,12 +157,103 @@ class Guards(unittest.TestCase):
         job = (ROOT / ".github" / "workflows" / "ci.yml").read_text().split("\n  production:\n")[0]
         self.assertRegex(job, r"group: preview-environment\n\s+cancel-in-progress: false\n\s+queue: max")
 
-    def test_main_skips_the_tests_only_when_the_same_files_passed(self):
-        # specs/130-faster-ci/spec.md. The preview job is a required check, and GitHub counts a skipped one as passed.
+    def test_the_required_check_never_passes_by_being_skipped(self):
+        # specs/142-skip-smoke-for-text/spec.md. GitHub counts a skipped job as passed, so the required check always runs
+        # and says itself whether what was asked for has passed.
         text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        preview, production = text.split("\n  preview:\n")[1].split("\n  production:\n")
-        self.assertIn("if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.tested.outputs.tested != 'true') }}", preview)
-        self.assertIn("(needs.preview.result == 'success' || (needs.preview.result == 'skipped' && needs.tested.outputs.tested == 'true'))", production)
+        units, rest = text.split("\n  units:\n")[1].split("\n  smoke:\n")
+        smoke, rest = rest.split("\n  check:\n")
+        check, production = rest.split("\n  production:\n")
+        self.assertIn("if: ${{ !cancelled() && needs.plan.outputs.test != 'none' }}", units)
+        self.assertIn("if: ${{ !cancelled() && needs.units.result == 'success' && needs.plan.outputs.test != 'units' }}", smoke)
+        self.assertIn("name: Preview and smoke test\n    needs: [plan, units, smoke]\n    if: ${{ always() }}\n", check)
+        self.assertEqual(text.count("name: Preview and smoke test\n"), 1)
+        self.assertIn("needs.check.result == 'success' && needs.plan.outputs.deploy != 'false'", production)
+        script = textwrap.dedent(check.split("run: |\n")[1])
+        for ran, passes in {
+            "all success success": True,
+            " success success": True,  # the plan is not known, so everything ran
+            "units success skipped": True,
+            "none skipped skipped": True,
+            "all success skipped": False,
+            "all success failure": False,
+            "all success cancelled": False,
+            "all failure skipped": False,
+            "units failure skipped": False,
+            "none skipped failure": False,
+            " success skipped": False,
+            " skipped skipped": False,
+        }.items():
+            done = subprocess.run(["bash", "-e", "-c", script], env={"RAN": ran, "PATH": os.environ["PATH"]}, capture_output=True, timeout=30)
+            self.assertEqual(done.returncode == 0, passes, ran)
+
+    def test_only_files_on_the_list_are_text_and_production_is_what_a_merge_is_compared_with(self):
+        # tools/changed.sh and tools/plan.sh on a small repository, with stand-ins for gh and tested.sh.
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / "tools").mkdir()
+            (root / "bin").mkdir()
+            for name in ("changed.sh", "plan.sh"):
+                (root / "tools" / name).write_text((ROOT / "tools" / name).read_text())
+                (root / "tools" / name).chmod(0o755)
+            (root / "tools/tested.sh").write_text('#!/bin/bash\necho "tested=${SAME:-false}"\n')
+            (root / "tools/tested.sh").chmod(0o755)
+            gh = root / "bin/gh"
+            gh.write_text('#!/bin/bash\n[[ -n "${LOST:-}" ]] && exit 1\n[[ "$2" == */statuses* ]] && echo "${STATE:-success}" || echo "7 ${LIVE}"\n')
+            gh.chmod(0o755)
+            env = {"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "HOME": folder, "GITHUB_REPOSITORY": "a/b", "GIT_CONFIG_NOSYSTEM": "1"}
+            env |= {f"GIT_{who}_{what}": "test@test.example" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+
+            def run(*words: str, **more: str) -> str:
+                done = subprocess.run(words, cwd=root, env={**env, **more}, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return done.stdout.strip()
+
+            def commit(*names: str) -> str:
+                for name in names:
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(f"{name}\n" * 20)
+                run("git", "add", *names)
+                run("git", "commit", "-m", "x")
+                return run("git", "rev-parse", "HEAD")
+
+            def plan(event: str, at: str, **answers: str) -> list[str]:
+                return run("tools/plan.sh", event, at, **answers).split("\n")
+
+            run("git", "init", "-b", "main")
+            start = commit("one.py", "guide.md")
+            run("git", "update-ref", "refs/remotes/origin/main", start)
+            for names, kind in {
+                ("README.md", "specs/142-x/spec.md", "doc/uml/a.puml", "reports/a.txt", ".specify/memory/constitution.md", "NOTICE"): "text",
+                ("a file with spaces.md",): "text",
+                ("README.md", "src/prompts/research.md"): "code",
+                ("src/templates/email/digest.txt",): "code",
+                ("db/README.md",): "code",
+                ("wrangler.jsonc",): "code",
+                ("uv.lock",): "code",
+                ("a-new-file",): "code",
+                (".github/workflows/ci.yml",): "code",
+            }.items():
+                run("git", "checkout", "-q", "--detach", start)
+                at = commit(*names)
+                self.assertEqual(run("tools/changed.sh", start, at), kind, names)
+                self.assertEqual(plan("pull_request", at), ["test=units" if kind == "text" else "test=all", "deploy=false"], names)
+            run("git", "checkout", "-q", "--detach", start)
+            run("git", "mv", "one.py", "one.md")
+            run("git", "commit", "-m", "x")
+            self.assertEqual(run("tools/changed.sh", start, "HEAD"), "code")  # code that became text is gone
+            self.assertEqual(run("tools/changed.sh", start, start), "code")
+            self.assertEqual(run("tools/changed.sh", "0" * 40, start), "code")
+
+            run("git", "checkout", "-q", "--detach", start)
+            code = commit("two.py")
+            text = commit("README.md")
+            self.assertEqual(plan("push", text, LIVE=code), ["test=units", "deploy=false"])
+            # Production does not run the code that main held before the text, so it is tested and deployed now.
+            for answers in ({"LIVE": start}, {"LIVE": code, "STATE": "failure"}, {"LIVE": code, "STATE": "in_progress"}, {"LIVE": code, "LOST": "1"}, {"LIVE": "null"}, {"LIVE": "0" * 40}):
+                self.assertEqual(plan("push", text, **answers), ["test=all", "deploy=true"], answers)
+            self.assertEqual(plan("push", code, LIVE=start, SAME="true"), ["test=none", "deploy=true"])
+            self.assertEqual(plan("push", code, LIVE=text), ["test=all", "deploy=true"])  # an older commit than production runs
 
     def test_only_a_merge_that_changed_no_file_and_passed_counts_as_tested(self):
         # tools/tested.sh on a small repository, with a stand-in for gh that answers from its environment.
@@ -169,7 +261,9 @@ class Guards(unittest.TestCase):
             root = pathlib.Path(folder)
             (root / "tools").mkdir()
             (root / "bin").mkdir()
-            (root / "tools/tested.sh").write_text((ROOT / "tools/tested.sh").read_text())
+            for name in ("tested.sh", "changed.sh"):
+                (root / "tools" / name).write_text((ROOT / "tools" / name).read_text())
+                (root / "tools" / name).chmod(0o755)
             gh = root / "bin/gh"
             gh.write_text('#!/bin/bash\n[[ -n "${LOST:-}" ]] && exit 1\n[[ "$2" == */pulls* ]] && echo "${BASES}" || echo "${RESULT}"\n')
             gh.chmod(0o755)
@@ -212,6 +306,11 @@ class Guards(unittest.TestCase):
             git("merge", "--no-ff", "--no-commit", "edited")
             commit("six")
             self.assertEqual(tested("HEAD"), "tested=false")  # the merge itself changed a file
+            git("checkout", "-b", "text")
+            commit("seven.md")
+            git("checkout", "main")
+            git("merge", "--no-ff", "-m", "merge", "text")
+            self.assertEqual(tested("HEAD"), "tested=false")  # its check ran no smoke test
 
     def test_every_test_file_is_run_once(self):
         # test-unit.sh runs two sets of files at the same time (specs/130-faster-ci/spec.md).
