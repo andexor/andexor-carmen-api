@@ -717,8 +717,8 @@ class Pages(unittest.TestCase):
         # specs/139-recent-announcements/spec.md, FR-010: nothing but the link says that a newspaper wrote the story.
         story = "Legendary deli brings a feast to your door"
         for href, html, expected in (
-            ("https://parade.com/food/x?y=1", "<a href='{}'>{}</a>", f"{story} (on another site: parade.com)"),
-            ("//www.nytimes.com/x", "<a href='{}'>{}</a>", f"{story} (on another site: nytimes.com)"),
+            ("https://parade.com/food/x?y=1", "<a href='{}'>{}</a>", f"{story} (on another site: parade.com, not a post of this company)"),
+            ("//www.nytimes.com/x", "<a href='{}'>{}</a>", f"{story} (on another site: nytimes.com, not a post of this company)"),
             ("https://www.acme.com/stories/1", "<a href='{}'>{}</a>", story),
             ("https://shop.acme.com/x", "<a href='{}'>{}</a>", story),
             ("/stories/1", "<a href='{}'>{}</a>", story),
@@ -728,12 +728,27 @@ class Pages(unittest.TestCase):
             self.assertEqual(pages.read(html.format(href, story), "https://www.acme.com/press")[0], expected)
         # The same headline on the site's own page about the story is marked too; "Read the full post" is not one story.
         twice = f"<a href='https://parade.com/x'>{story}</a><p><a href='https://www.acme.com/press/post/feast'>{story}</a></p>"
-        self.assertEqual(pages.read(twice, "https://acme.com/press")[0], f"{story} (on another site: parade.com)\n{story} (on another site: parade.com)")
+        self.assertEqual(pages.read(twice, "https://acme.com/press")[0], f"{story} (on another site: parade.com, not a post of this company)\n{story} (on another site: parade.com, not a post of this company)")
         more = "<a href='https://parade.com/x'>Read the full post</a><p><a href='/a'>Read the full post</a></p><p><a href='/b'>Read the full post</a></p>"
-        self.assertEqual(pages.read(more, "https://acme.com/press")[0], "Read the full post (on another site: parade.com)\nRead the full post\nRead the full post")
+        self.assertEqual(pages.read(more, "https://acme.com/press")[0], "Read the full post (on another site: parade.com, not a post of this company)\nRead the full post\nRead the full post")
         self.assertIn("(link to https://www.prnewswire.com/x)", pages.read(f"<a href='https://www.prnewswire.com/x'>{story}</a>", "https://acme.com/press")[0])
         self.assertEqual(pages.read("<a href='https://parade.com/x'>Parade</a>", "https://acme.com/")[0], "Parade")  # no headline
         self.assertEqual(pages.read(f"<a href='https://parade.com/x'>{story}</a>")[0], story)  # the page's own site is not known
+
+    def test_no_word_in_a_headline_or_its_address_hides_whose_story_it_is(self):
+        # Katz's Press page as its site answers it: "package" in the address of the newest story, which looks like prices.
+        story, address = "Legendary Katz’s Deli Is Bringing a Classic NYC Hanukkah Feast to Your Doorstep", "https://parade.com/food/katzs-deli-hanukkah-dinner-package"
+        html = f"""<h1><a class="post-link-title" title="{story}" href="{address}" target="_blank">{story}</a></h1>
+            <div><a href="https://katzsdelicatessen.com/press/post/https-parade-com-food-katzs-deli-hanukkah-dinner-package"><span>{story}</span></a><br/>
+            <span class="create-at">November 6, 2026</span></div>"""
+        text = pages.read(html, "https://katzsdelicatessen.com/press")[0]
+        self.assertEqual(text, f"{story} (link to {address}) (on another site: parade.com, not a post of this company)\n{story} (on another site: parade.com, not a post of this company)\nNovember 6, 2026")
+        # A booking tool behind a long label keeps its address, and a page of the site's own keeps it with no mark.
+        for href, expected in (
+            ("https://calendly.com/acme/visit", "(link to https://calendly.com/acme/visit) (on another site: calendly.com, not a post of this company)"),
+            ("https://acme.com/book/visit", "(link to https://acme.com/book/visit)"),
+        ):
+            self.assertEqual(pages.read(f"<a href='{href}'>Schedule your free visit online</a>", "https://acme.com/")[0], f"Schedule your free visit online {expected}")
 
     def test_a_page_that_says_it_is_over_the_limit_is_too_large(self):
         self.assertTrue(pages.too_large(str(pages.MAX_BYTES + 1)))

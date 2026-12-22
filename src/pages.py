@@ -125,11 +125,11 @@ def _other_host(href: str, own: str) -> str | None:
     return host
 
 
-def _useful(label: str, href: str) -> bool:
-    """Whether the whole address of a headline's link is worth showing: it is about something research asks for, or it is
-    where a company publishes its own words (a press release service, Medium, Substack, or LinkedIn)."""
+def _own_words(href: str) -> bool:
+    """Whether a link leads to a site where a company publishes its own words: a press release service, Medium, Substack,
+    or LinkedIn. Only the host decides: a newspaper's address can hold any word, such as "hanukkah-dinner-package"."""
     host = _host(shown) if (shown := _shown(href)) and _plain(shown) else ""
-    return _asked_about(label) or _asked_about(href) or bool(PRESS.search(host)) or any(host == name or host.endswith(f".{name}") for name in PLACES)
+    return bool(PRESS.search(host)) or any(host == name or host.endswith(f".{name}") for name in PLACES)
 
 
 def _mail_link(href: str) -> str | None:
@@ -152,7 +152,7 @@ class _Page(HTMLParser):
         self._frame = 0  # how deep inside a header, nav, or footer element
         self._href: str | None = None
         self._label: list[str] = []
-        self._headlines: list[tuple[int, str, str, str | None]] = []  # each: its place in text, its words, its address, the other site
+        self._headlines: list[tuple[int, str, str, str | None, str]] = []  # each: its place in text, its words, its address, the other site, the address as shown
         self._day: tuple[str, int] | None = None  # the date of the open time element, and where its text starts
         self._hidden: str | None = None  # the address that the next "[email protected]" stands for
 
@@ -187,8 +187,9 @@ class _Page(HTMLParser):
             if self._href:
                 label = " ".join(self._label)
                 self.links.append((self._href, label))
-                if self.own and not self._skip and not self._frame and len(label.split()) > MAX_BLOG_LABEL and not _useful(label, self._href):
-                    self._headlines.append((len(self.text), " ".join(label.split()).lower(), self._href, _other_host(self._href, self.own)))
+                if self.own and not self._skip and not self._frame and len(label.split()) > MAX_BLOG_LABEL and not _own_words(self._href):
+                    shown = _shown(self._href) if _asked_about(label) or _asked_about(self._href) else None
+                    self._headlines.append((len(self.text), " ".join(label.split()).lower(), self._href, _other_host(self._href, self.own), f" (link to {shown})" if shown else ""))
                     self.text.append("")  # filled by mark_headlines
                 elif not self._skip and any(_asked_about(text) or BLOG.search(text) or PRESS.search(text) for text in (label, self._href)) and (shown := _shown(self._href)):
                     self.text.append(f" (link to {shown})")
@@ -209,16 +210,16 @@ class _Page(HTMLParser):
     def mark_headlines(self) -> None:
         """Say after each headline that leads to another site which site that is. A page may also list the same headline
         with a link to its own page about the story, often with the date, so that one is marked too, unless its words name
-        more than one story ("Read the full post")."""
+        more than one story ("Read the full post"). An address about booking, prices, or a newsletter is shown as well, but
+        not the site's own address of a story that another site wrote."""
         hosts: dict[str, set[str]] = {}
         own: dict[str, set[str]] = {}
-        for _, words, href, other in self._headlines:
+        for _, words, href, other, _ in self._headlines:
             hosts.setdefault(words, set()).update([other] if other else [])
             own.setdefault(words, set()).update([] if other else [href])
-        for place, words, _, other in self._headlines:
+        for place, words, _, other, link in self._headlines:
             found = other or (next(iter(hosts[words])) if len(hosts[words]) == 1 and len(own[words]) == 1 else None)
-            if found:
-                self.text[place] = f" (on another site: {found})"
+            self.text[place] = (link if other or not found else "") + (f" (on another site: {found}, not a post of this company)" if found else "")
 
     def handle_data(self, data: str) -> None:
         if self._skip:
