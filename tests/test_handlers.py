@@ -1355,6 +1355,7 @@ class Handlers(Harness):
         self.put("UPDATE ai_run SET status = 'SUCCEEDED' WHERE id = 'r0'")
         for number, (key, value) in enumerate((("has_website", "YES"), ("core_web_vitals_mobile", "FAIL"), ("website_provider", "agency"), ("employee_count", "about ten"), ("https", "YES"), ("https", "NO"), ("pagespeed_mobile", "40"), ("pagespeed_mobile", "97"))):
             self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value) VALUES (?, 'r0', ?, ?)", f"fact{number}", key, value)
+        self.put("INSERT INTO ai_run_fact (id, ai_run_id, key, value, source_url, notes) VALUES ('blog', 'r0', 'regular_blog', 'NO', 'https://medium.com/@acme', 'On Medium; the newest post is from 2024-03-01')")
         self.put("INSERT INTO enrichment_fact (id, property_id, key, value, source) VALUES ('f1', 'p-c1', 'mobile_friendly', 'NO', 'MANUAL')")
         # What a person entered beats what the research says.
         self.put("INSERT INTO enrichment_fact (id, property_id, key, value, source) VALUES ('f2', 'p-c1', 'has_website', 'NO', 'MANUAL')")
@@ -1366,7 +1367,7 @@ class Handlers(Harness):
             "SELECT c.enrichment_key, a.value, a.basis, a.rationale FROM ai_run_answer a JOIN rubric_criterion c ON c.id = a.criterion_id WHERE a.ai_run_id = 'r1'"
         ).fetchall()
         got = {row[0]: (row[1], row[2]) for row in rows}
-        self.assertEqual(got, {"has_website": ("NO", "FACT"), "core_web_vitals_mobile": ("NO", "FACT"), "website_provider": ("AGENCY", "FACT"), "mobile_friendly": ("NO", "FACT")})
+        self.assertEqual(got, {"has_website": ("NO", "FACT"), "core_web_vitals_mobile": ("NO", "FACT"), "website_provider": ("AGENCY", "FACT"), "mobile_friendly": ("NO", "FACT"), "regular_blog": ("NO", "FACT")})
         said = {row[0]: row[3] for row in rows}
         self.assertTrue(said["has_website"].endswith('It is a fact that a person entered. The research that was scored says "YES", which differs.'))
         # Where the two differ is stored, shown on the run, and said in the timeline; nowhere else.
@@ -1376,6 +1377,8 @@ class Handlers(Harness):
         self.assertIn("(the entered fact NO, the research YES)", self.entries()[-1])
         self.assertIn("from the research that was scored. The research was by", said["core_web_vitals_mobile"])
         self.assertTrue(said["mobile_friendly"].endswith("It is a fact that a person entered."))
+        # The explanation says where the blog was found (specs/138-regular-blog/spec.md, FR-008).
+        self.assertIn("the fact regular_blog is NO. On Medium; the newest post is from 2024-03-01. Source: Medium, https://medium.com/@acme It is from the research", said["regular_blog"])
         # A fact that is no answer, and a key the research gives two values for, are left to the model.
         self.assertEqual({"employee_count", "https"} - set(asked), set())
         self.assertEqual(set(got) & set(asked), set())

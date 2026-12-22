@@ -34,6 +34,10 @@ BOOKING = re.compile(r"\b(?:book(?:ing|ings|sy)?|appointments?|schedul(?:e|er|in
 PRICING = re.compile(r"\b(?:pric(?:e|es|ing)|rates?|fees?|costs?|plans?|packages?|quotes?|quotations?|estimat(?:es?|or)|calculators?|menus?)\b", re.IGNORECASE)
 # The words of a link about a newsletter (specs/137-newsletter/spec.md). "news" alone and "sign up" (an account) are not among them.
 NEWSLETTER = re.compile(r"\b(?:e?-?newsletters?|e-?news|(?:e-?)?mail(?:ing)?[ -]lists?|subscribe)\b", re.IGNORECASE)
+# The words of a link about a blog or a news section (specs/138-regular-blog/spec.md). "newsletter" has none.
+BLOG = re.compile(r"\b(?:blogs?|articles?|news|newsroom|insights|medium\.com|substack)\b", re.IGNORECASE)
+MAX_BLOG_LABEL = 3  # words: "Read our blog" leads to the blog, and a longer label is the title of one post
+ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 EMAIL = re.compile(r"[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+")  # a judgment of form only, to tell an address from other text
 HIDDEN_EMAIL = "/cdn-cgi/l/email-protection"  # where Cloudflare's email protection points a link that had an address
 MAX_SHOWN = 200  # characters of an address that is written into a page's text
@@ -86,6 +90,12 @@ def _field(given: Mapping[str, str | None]) -> str | None:
     return " ".join((given.get("value") or "").split())[:MAX_SHOWN] if kind == "submit" else None
 
 
+def _blog_page(path: str, label: str) -> bool:
+    """Whether a link leads to the site's blog or news section, not to one post of it: the last part of its path is such a
+    word ("/blog", "/company/news"), or its label is short and has one."""
+    return bool(BLOG.fullmatch(path.rstrip("/").rsplit("/", 1)[-1]) or (len(label.split()) <= MAX_BLOG_LABEL and BLOG.search(label)))
+
+
 def _decoded(encoded: str | None) -> str | None:
     """The address that Cloudflare's email protection encoded, as its script shows it in a browser: hexadecimal, the
     first byte combined (XOR) with each of the others. None when it is not such an address."""
@@ -121,6 +131,7 @@ class _Page(HTMLParser):
         self._frame = 0  # how deep inside a header, nav, or footer element
         self._href: str | None = None
         self._label: list[str] = []
+        self._day: tuple[str, int] | None = None  # the date of the open time element, and where its text starts
         self._hidden: str | None = None  # the address that the next "[email protected]" stands for
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -132,6 +143,9 @@ class _Page(HTMLParser):
             self._skip += 1
         elif tag == "a":
             self._href, self._label = dict(attrs).get("href"), []
+        elif tag == "time":
+            day = ISO_DAY.match((dict(attrs).get("datetime") or "").strip())
+            self._day = (day.group(), len(self.text)) if day else None
         elif tag == "input" and not self._skip:
             if field := _field(dict(attrs)):
                 self.text.append(f" {field} ")
@@ -151,13 +165,19 @@ class _Page(HTMLParser):
             if self._href:
                 label = " ".join(self._label)
                 self.links.append((self._href, label))
-                if not self._skip and (_asked_about(label) or _asked_about(self._href)) and (shown := _shown(self._href)):
+                if not self._skip and any(_asked_about(text) or BLOG.search(text) for text in (label, self._href)) and (shown := _shown(self._href)):
                     self.text.append(f" (link to {shown})")
                 if not self._skip and (address := _mail_link(self._href)) and address.lower() not in label.lower():
                     self.text.append(f" (email to {address})")
                 if self._frame:
                     self.chrome.add(self._href)
             self._href = None
+        elif tag == "time" and self._day:
+            day, start = self._day
+            # "3 days ago" and "March 3" do not say when a post was written; its attribute does.
+            if not self._skip and day[:4] not in "".join(self.text[start:]):
+                self.text.append(f" ({day})")
+            self._day = None
         elif tag in BLOCKS:
             self.text.append(BREAK)
 
@@ -187,6 +207,18 @@ def read_page(html: str) -> tuple[str, list[tuple[str, str]], set[str]]:
         logger.warning(json.dumps({"event": "carmen_page_damaged", "why": f"{type(e).__name__}: {e}"[:200]}))
     lines = (" ".join(line.split()) for line in "".join(page.text).split(BREAK))
     return "\n".join(line for line in lines if line), page.links, page.chrome
+
+
+PLACES = {"medium.com": "Medium", "substack.com": "Substack", "linkedin.com": "LinkedIn"}  # where a company also keeps a blog
+
+
+def place(url: str, website: object) -> str:
+    """Whose site an address is on, as the words before it: "its own site, " for the host of the website or a name under
+    it, "Medium, " and the like, or nothing for any other site. Never raises."""
+    host, own = host_of(url), host_of(site_url(website) or "")
+    if own and (host == own or host.endswith(f".{own}")):
+        return "its own site, "
+    return next((f"{name}, " for domain, name in PLACES.items() if host == domain or host.endswith(f".{domain}")), "")
 
 
 def _host(url: str) -> str:
@@ -228,7 +260,7 @@ def same_page(url: str) -> str:
 
 
 def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]:
-    """Up to limit pages of the same site that look like about, services, contact, booking, pricing, or newsletter pages.
+    """Up to limit pages of the same site that look like about, services, contact, booking, pricing, newsletter, or blog pages.
     Pages nearer the top of the site come first."""
     found: dict[str, tuple[int, str]] = {}
     home = urldefrag(base).url.rstrip("/")
@@ -242,7 +274,7 @@ def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]
         if parts.scheme not in ("http", "https") or other or url.rstrip("/") == home:
             continue
         path = parts.path.lower()
-        wanted = any(word in path or word in label.lower() for word in WANTED) or _asked_about(path) or _asked_about(label)
+        wanted = any(word in path or word in label.lower() for word in WANTED) or _asked_about(path) or _asked_about(label) or _blog_page(path, label)
         if path.endswith((*NOT_PAGES, HIDDEN_EMAIL)) or not wanted:
             continue
         found.setdefault(same_page(url), (path.strip("/").count("/"), url))
