@@ -8,7 +8,10 @@
 # the preview Worker, and smoke tests it through Cloudflare Access. Stops at the first failure.
 # Never touches production.
 #
-# Usage: ./deploy-prev.sh
+# Usage: ./deploy-prev.sh [--tested]
+#
+#   --tested  The unit tests passed on these files a moment ago, so they are not run again. The pipeline
+#             gives it: there they are a job of their own (specs/142-skip-smoke-for-text/spec.md).
 #
 # Requires: uv, cf (logged in), python3, and what health.sh requires.
 
@@ -20,8 +23,18 @@ unset VIRTUAL_ENV
 
 cd "$(dirname "$0")"
 
-echo "Unit tests..."
-./test-unit.sh
+TESTED=""
+for option in "$@"; do
+    case "${option}" in
+        --tested) TESTED=yes ;;
+        *) echo "error: unknown option ${option}" >&2; exit 1 ;;
+    esac
+done
+
+if [[ -z "${TESTED}" ]]; then
+    echo "Unit tests..."
+    ./test-unit.sh
+fi
 
 echo "Applying migrations to the preview database..."
 python3 tools/migrate.py prev
