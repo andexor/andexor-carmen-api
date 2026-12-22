@@ -428,6 +428,7 @@ class ModelReplies(unittest.TestCase):
                 pass
         ai.claude_usage([reply])
         ai.claude_searches([reply])
+        ai.claude_fetches([reply])
         ai.workers_ai_usage([reply])
 
     @CARMEN

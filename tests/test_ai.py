@@ -439,8 +439,16 @@ class ClaudeRequests(unittest.TestCase):
     def test_the_search_request_caps_searches_and_asks_for_no_fixed_shape(self):
         body = ai.claude_search_body("claude-sonnet-5-5", "prompt", 5)
         self.assertEqual(body["model"], "claude-sonnet-5-5")
-        self.assertEqual(body["tools"], [{"type": ai.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 5, "allowed_callers": ["direct"]}])
+        self.assertEqual(body["tools"][0], {"type": ai.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 5, "allowed_callers": ["direct"]})
         self.assertNotIn("output_config", body)  # web search returns citations, which a fixed JSON shape refuses
+
+    def test_claude_may_open_pages_of_google_listings_and_no_others(self):
+        tools = ai.claude_search_body("m", "prompt", 5)["tools"]
+        self.assertEqual([tool["name"] for tool in tools], ["web_search", "web_fetch"])
+        self.assertEqual(tools[1]["allowed_domains"], ["business.google.com"])
+        self.assertEqual((tools[1]["max_uses"], tools[1]["max_content_tokens"]), (ai.MAX_FETCHES, ai.FETCH_TOKENS))
+        self.assertEqual(tools[1]["allowed_callers"], ["direct"])
+        self.assertNotIn("blocked_domains", tools[1])  # the API refuses both lists together
 
     def test_the_json_request_has_a_schema_and_no_tools(self):
         body = ai.claude_json_body("m", "prompt", ai.ANSWERS_SCHEMA)
@@ -464,7 +472,7 @@ class ClaudeRequests(unittest.TestCase):
         check(ai.ANSWERS_SCHEMA)
 
     def test_prompts_are_files_with_named_placeholders(self):
-        research = ai.render("research", services="Web Hosting", company=ai.company_text(COMPANY), max_searches="5", today="2026-12-22", site_owner="")
+        research = ai.render("research", services="Web Hosting", company=ai.company_text(COMPANY), max_searches="5", max_fetches="2", today="2026-12-22", site_owner="")
         self.assertIn("Web Hosting", research)
         self.assertIn("<company_data>\nname: Acme\nwebsite: https://acme.com\n</company_data>", research)
         self.assertNotIn("555", research)
@@ -476,7 +484,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_both_research_prompts_ask_when_the_phone_is_answered(self):
         # specs/132-phone-answered/spec.md, FR-004.
         for prompt in (
-            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
             for wanted in ("when the business answers its phone", "emergencies only", "voicemail after hours", "opening hours", "who may call it"):
@@ -485,7 +493,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_both_research_prompts_ask_how_an_appointment_is_made(self):
         # specs/133-online-booking/spec.md, FR-004.
         for prompt in (
-            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
             for wanted in ("how a customer makes an appointment", "picks a date and time", "only asks for an appointment", "call or email for one", "only existing customers"):
@@ -494,7 +502,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_both_research_prompts_ask_how_a_customer_learns_a_price(self):
         # specs/135-online-quotes/spec.md, FR-005.
         for prompt in (
-            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
             for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for a price", "call today for a free estimate", "publishes no set price and tells customers to call for an estimate", "One set price is enough", "never conclude that customers cannot get a price online"):
@@ -503,7 +511,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_both_research_prompts_ask_which_email_addresses_are_shown(self):
         # specs/136-own-domain-email/spec.md, FR-005.
         for prompt in (
-            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
             for wanted in ("which email addresses the company shows in public", "at a domain of the company", "gmail.com", "never conclude that the company has no email at its own domain"):
@@ -512,7 +520,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_both_research_prompts_ask_for_a_newsletter_and_state_the_date(self):
         # specs/137-newsletter/spec.md, FR-005 and FR-006.
         for prompt in (
-            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
             for wanted in ("Today is 2026-12-22.", "whether the company sends a newsletter", "whatever it is called", "in the last 12 months", "only existing customers", "never conclude that the company sends no newsletter"):
@@ -523,7 +531,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_both_research_prompts_ask_for_a_blog(self):
         # specs/138-regular-blog/spec.md, FR-005 and FR-006.
         for prompt in (
-            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
             for wanted in ("whether the company keeps a blog", "say where it is (its own site, Medium, Substack, or LinkedIn)", "from the last 12 months", "from the last six months", "it could not be told whether the blog is kept up", "I looked for a blog and found none"):
@@ -531,7 +539,7 @@ class ClaudeRequests(unittest.TestCase):
 
     def test_both_research_prompts_ask_for_a_claimed_listing_on_google(self):
         # specs/144-google-listing/spec.md, FR-001 and FR-002.
-        search = ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner="")
+        search = ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner="")
         for prompt in (search, ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner="")):
             for wanted in ("listing on Google Maps", "in a sentence of its own", "do not show it", "never conclude that the business is not on Google Maps"):
                 self.assertIn(wanted, prompt)
@@ -543,7 +551,7 @@ class ClaudeRequests(unittest.TestCase):
         self.assertIn("that is never a NO, for any key", ai.render("facts", dossier="d", keys="k"))
         self.assertIn("is never a NO, for any criterion", ai.render("scoring", criteria="c", material="m"))
         for prompt in (
-            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
             self.assertIn("report it and quote its words", prompt)
@@ -552,7 +560,7 @@ class ClaudeRequests(unittest.TestCase):
     def test_both_research_prompts_ask_for_announcements(self):
         # specs/139-recent-announcements/spec.md, FR-005.
         for prompt in (
-            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research", services="s", company="c", max_searches="5", max_fetches="2", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
             for wanted in ("whether the company has announced news about itself in the last 12 months", "are not announcements", "a news or press page of its own", "it could not be told when the newest item is from", "never conclude that the company announces no news", "it also counts for the question about a blog", "with posts that the company wrote itself", "nly a press release service publishes what the company wrote"):
@@ -686,6 +694,24 @@ class ClaudeAdapter(unittest.TestCase):
         with self.assertLogs("carmen", level="INFO") as logs:
             self.assertEqual(asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))["dossier"], "Dossier.")
         self.assertIn("max_uses_exceeded", logs.output[0])
+
+    def test_a_page_that_could_not_be_opened_is_logged_and_the_run_goes_on(self):
+        opened: Row = {"type": "web_fetch_tool_result", "content": {"type": "web_fetch_result", "url": "https://business.google.com/v/acme"}}
+        refused: Row = {"type": "web_fetch_tool_result", "content": {"type": "web_fetch_tool_result_error", "error_code": "url_not_allowed"}}
+        content: list[Row] = [{"type": "web_search_tool_result", "content": [{"url": "u"}]}, {"type": "text", "text": "I will open it."}, opened, refused, {"type": "text", "text": "Dossier."}]
+        fake = FakeClaude((200, reply(content=content)), (200, reply('{"facts": []}')))
+        with self.assertLogs("carmen", level="INFO") as logs:
+            result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
+        self.assertEqual(result["dossier"], "Dossier.")  # not the note before the fetch
+        self.assertIn('"worked": 1, "errors": ["url_not_allowed"]', logs.output[0])
+        self.assertIn(f"at most {ai.MAX_FETCHES} pages", fake.bodies[0]["messages"][0]["content"])
+        self.assertEqual(ai.claude_fetches([{}, {"content": [{"type": "web_fetch_tool_result", "content": "bad"}, None]}]), (0, ["no error code"]))
+
+    def test_a_page_alone_with_no_search_is_no_research(self):
+        opened: Row = {"type": "web_fetch_tool_result", "content": {"type": "web_fetch_result", "url": "https://business.google.com/v/acme"}}
+        fake = FakeClaude((200, reply(content=[opened, {"type": "text", "text": "From memory."}])))
+        with self.assertLogs("carmen", level="ERROR"), self.assertRaisesRegex(ai.RunError, "gave no results"):
+            asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
 
     def test_an_empty_dossier_and_an_api_error_fail_the_run(self):
         with self.assertRaisesRegex(ai.RunError, "no dossier"):
