@@ -619,17 +619,20 @@ class Handlers(Harness):
             self.assertTrue(asyncio.run(runs.process_run(type("Env", (), {"DB": self.database})(), "r1")))
         self.assertEqual(self.get("SELECT key FROM ai_run_fact WHERE ai_run_id = 'r1'"), ["employee_count"])
 
-    def test_a_research_run_does_not_propose_a_no_for_a_yes_only_key(self):
-        """specs/131-research-yes-only/spec.md, FR-002: the column of enrichment_key decides, read with the keys."""
+    def test_a_research_run_proposes_a_no_only_with_words_of_its_dossier(self):
+        """specs/140-published-evidence/spec.md, FR-002: for online_checkout too, whose NO only a person could record before."""
         self.put("INSERT INTO ai_run (id, property_id, kind, ai_model_id, status, run_trigger) SELECT 'r1', 'p-c1', 'RESEARCH', id, 'QUEUED', 'MANUAL' FROM ai_model WHERE provider = 'STUB' AND can_research = 1 LIMIT 1")
-        said: dict[str, object] = {"dossier": "d", "facts": [{"key": "online_checkout", "value": "NO"}, {"key": "has_website", "value": "NO"}]}
+        said: dict[str, object] = {
+            "dossier": "They say: we take no payments online. No blog was found.",
+            "facts": [{"key": "online_checkout", "value": "NO", "quote": "we take no payments online"}, {"key": "regular_blog", "value": "NO", "quote": "No blog was found"}, {"key": "newsletter", "value": "NO"}],
+        }
 
         async def research(*_: object) -> dict[str, object]:
             return said
 
         with unittest.mock.patch.object(api.ai.ADAPTERS["STUB"], "research", research):
             self.assertTrue(asyncio.run(runs.process_run(type("Env", (), {"DB": self.database})(), "r1")))
-        self.assertEqual(self.get("SELECT key FROM ai_run_fact WHERE ai_run_id = 'r1'"), ["has_website"])
+        self.assertEqual(self.get("SELECT key FROM ai_run_fact WHERE ai_run_id = 'r1'"), ["online_checkout"])
 
     def test_the_fact_names_in_use_are_listed_through_the_index(self):
         known = self.get("SELECT key FROM enrichment_key WHERE active = 1 ORDER BY sort_order IS NULL, sort_order, key")
@@ -1262,34 +1265,49 @@ class Handlers(Harness):
                 self.assertTrue(asyncio.run(runs.process_run(env, run)))
             self.assertEqual(self.said(run), said)
 
-    def test_a_scoring_model_cannot_answer_no_where_only_a_person_may(self):
-        """specs/131-research-yes-only/spec.md, FR-006: the NO is noted and in no score. A YES, and a NO to another question, are kept."""
-        checkout = "00000000-0000-4000-8000-000000000220"
-        other: list[str] = []
-        said = {"value": "NO"}
+    def test_a_scoring_model_s_no_needs_words_of_the_material(self):
+        """specs/140-published-evidence/spec.md, FR-005: for every yes-or-no question, also one with no fact. A YES needs none."""
+        checkout, blog, leads, near = (f"00000000-0000-4000-8000-000000000{number}" for number in ("220", "229", "214", "101"))
+        self.put("INSERT INTO enrichment_fact (id, property_id, key, value, source) VALUES ('f1', 'p-c1', 'opening', 'Call us to order, 9 am to 5 pm', 'AI')")
 
         class Says:
             async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
-                other[:] = [row["id"] for row in criteria if row["answer_type"] == "YES_NO" and not row["enrichment_key"]][:1]
-                answers = [{"criterion_id": checkout, "value": said["value"], "probability": 0.9, "rationale": "No checkout was seen."}]
-                marks = {checkout: {"basis": "STRONG", "evidence": 0.8, "evidence_needed": 0.7}}
-                return {"answers": [*answers, *({"criterion_id": own, "value": "NO"} for own in other)], "marks": marks}
+                return {
+                    "answers": [
+                        {"criterion_id": checkout, "value": "NO", "probability": 0.9, "rationale": "They sell by phone.", "quote": "call us to order"},
+                        {"criterion_id": blog, "value": "NO", "probability": 0.8, "rationale": "No blog was seen.", "quote": "No blog was seen"},
+                        {"criterion_id": leads, "value": "NO", "rationale": "Nothing says so."},
+                        {"criterion_id": near, "value": "YES"},
+                    ]
+                }
 
-        for run, value in (("r1", "NO"), ("r2", "YES")):
-            said["value"] = value
-            env = self.queued(run, "SCORING", "CLAUDE")
-            with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Says()}):
-                self.assertTrue(asyncio.run(runs.process_run(env, run)))
-            kept = dict(self.database.link.execute("SELECT criterion_id, value FROM ai_run_answer WHERE ai_run_id = ?", (run,)).fetchall())
-            self.assertEqual(kept, {other[0]: "NO"} | ({checkout: "YES"} if value == "YES" else {}))
-        self.assertIn("(0 weak evidence, 0 not sure, 1 NO that only a person may record)", " ".join(self.entries()))
-        left = self.database.link.execute("SELECT ai_run_id, criterion_id, reason, leaning, leaning_probability, evidence, evidence_needed, note, question FROM ai_run_unknown").fetchall()
-        self.assertEqual([tuple(row)[:7] for row in left], [("r1", checkout, "PERSON_ONLY", "NO", 0.9, 0.8, 0.7)])
-        self.assertIn("The model said: No checkout was seen.", left[0][7])
-        self.assertIn("Can customers buy or pay online?", left[0][8])
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Says()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        kept = {row[0]: tuple(row)[1:] for row in self.database.link.execute("SELECT criterion_id, value, rationale FROM ai_run_answer WHERE ai_run_id = 'r1'")}
+        self.assertEqual(kept, {checkout: ("NO", 'They sell by phone. The evidence: "call us to order"'), near: ("YES", None)})
+        self.assertIn("(0 weak evidence, 0 not sure, 2 NO with nothing published that shows it)", " ".join(self.entries()))
+        left = self.database.link.execute("SELECT criterion_id, reason, leaning, leaning_probability, note, question FROM ai_run_unknown ORDER BY criterion_id").fetchall()
+        self.assertEqual([tuple(row)[:4] for row in left], [(leads, "NO_EVIDENCE", "NO", None), (blog, "NO_EVIDENCE", "NO", 0.8)])
+        self.assertIn("The model said: No blog was seen.", left[1][4])
+        self.assertIn("Do they publish articles regularly?", left[1][5])
 
-    def test_a_person_s_no_to_a_yes_only_question_is_used_in_scoring(self):
-        """specs/131-research-yes-only/spec.md, FR-003 and FR-006: code answers from the person's fact, and no model is asked."""
+    def test_a_decision_model_s_no_is_kept_by_its_mark(self):
+        """specs/140-published-evidence/spec.md, FR-006: it quotes nothing, and its adapter has asked it for the evidence."""
+        near = "00000000-0000-4000-8000-000000000101"
+
+        class Says:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                marks = {near: {"basis": "STRONG", "evidence": 0.8, "evidence_needed": 0.7}}
+                return {"answers": [{"criterion_id": near, "value": "NO"}], "marks": marks}
+
+        env = self.queued("r1", "SCORING", "CLAUDE")
+        with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Says()}):
+            self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.get("SELECT value FROM ai_run_answer WHERE ai_run_id = 'r1'"), ["NO"])
+
+    def test_a_person_s_no_needs_no_quote(self):
+        """specs/140-published-evidence/spec.md, FR-007: code answers from the person's fact, and no model is asked."""
         checkout = "00000000-0000-4000-8000-000000000220"
         self.put("INSERT INTO enrichment_fact (id, property_id, key, value, source) VALUES ('f1', 'p-c1', 'online_checkout', 'NO', 'MANUAL')")
         env = self.queued("r1", "SCORING", "STUB")

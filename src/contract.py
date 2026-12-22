@@ -421,7 +421,7 @@ class ModelStats(Row):
     answers_not_rated: int = Field(description="Questions answered by a model that does not rate its evidence")
     unknown_weak: int = Field(description="Questions left out of the scores because the evidence was weak")
     unknown_not_sure: int = Field(description="Questions left out of the scores because the model was not sure")
-    unknown_person_only: int = Field(description="Questions left out of the scores because the model answered NO, which only a person may record there")
+    unknown_no_evidence: int = Field(description="Questions left out of the scores because the model answered NO and named nothing published that shows it")
 
 
 # ---- AI runs -------------------------------------------------------------------------------------
@@ -441,7 +441,7 @@ class RunOut(models.AiRun):
     answers_not_rated: int = Field(description="Questions answered by a model that does not rate its evidence")
     unknown_weak: int = Field(description="Questions left out of the scores because the evidence was weak")
     unknown_not_sure: int = Field(description="Questions left out of the scores because the model was not sure")
-    unknown_person_only: int = Field(description="Questions left out of the scores because the model answered NO, which only a person may record there")
+    unknown_no_evidence: int = Field(description="Questions left out of the scores because the model answered NO and named nothing published that shows it")
 
 
 class RunAnswer(Row):
@@ -579,7 +579,7 @@ class ModelFindingBase(Row):
     criterion_id: str
     section: str
     question: str
-    finding: str = Field(description="STRONG, WEAK, NOT_SURE, NOT_RATED (the model rates no evidence), or PERSON_ONLY (a NO that only a person may record)")
+    finding: str = Field(description="STRONG, WEAK, NOT_SURE, NOT_RATED (the model rates no evidence), or NO_EVIDENCE (a NO with nothing published that shows it)")
     counted: bool = Field(description="True when the answer is in the scores of its run, false when the question was left unknown")
     answer: str | None = Field(description="The answer, or the answer the model leaned to. Null when it leaned to none, and for every number question")
 

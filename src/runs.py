@@ -57,6 +57,7 @@ from core import (
     with_links,
 )
 from budget import RUN_COST
+from evidence import stated
 from records import BadBody, RUN_FIELDS, clean, id_list, whole_setting
 from roles import READ, WRITE, action
 from scores import COMPANY_ANSWERS, SCORED_COMPANY, SCORED_PROPERTIES, SCORE_TRIES, answers_by_property, load_rubric, read_for_scoring, score_writes, scores_body, scores_moved
@@ -89,7 +90,7 @@ RUN_COUNTS = (
     ("answers_not_rated", "ai_run_answer", "basis", "NOT_RATED"),
     ("unknown_weak", "ai_run_unknown", "reason", "WEAK_EVIDENCE"),
     ("unknown_not_sure", "ai_run_unknown", "reason", "NOT_SURE"),
-    ("unknown_person_only", "ai_run_unknown", "reason", "PERSON_ONLY"),
+    ("unknown_no_evidence", "ai_run_unknown", "reason", "NO_EVIDENCE"),
 )
 RUN_COUNT_COLUMNS = "".join(f" (SELECT COUNT(*) FROM {table} n WHERE n.ai_run_id = r.id AND n.{column} = '{code}') AS {name}," for name, table, column, code in RUN_COUNTS)
 
@@ -478,12 +479,12 @@ async def call_twice(run: Row, call: Callable[[], Awaitable[Row]]) -> Row:
 async def research_statements(env: Any, run: Row, model: Row) -> tuple[list[Any], Row, str]:
     database = env.DB
     company = await database.prepare(RUN_SUBJECT).bind(run["id"]).first()
-    known = await database.prepare("SELECT key, value_type, research_may_say_no FROM enrichment_key").all()
+    known = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
     output = await call_twice(run, lambda: ai.ADAPTERS[model["provider"]].research(env, model, company))
     facts = ai.clean_facts(
         output.get("facts"),
         {row["key"]: row["value_type"] for row in known["results"]},
-        {row["key"] for row in known["results"] if not row["research_may_say_no"]},
+        output.get("dossier"),
     )
     # A fact that only the checker measures is not proposed, so it cannot be accepted and then answer
     # the measured question in place of the measurement.
@@ -545,32 +546,35 @@ def fact_detail(fact: Row, website: object) -> str:
     return " ".join([*told, *([f"Source: {site.place(source, website)}{source}"] if source else [])])
 
 
-def without_person_only(answers: list[Row], output: Row, asked: list[Row], yes_only: set[str]) -> tuple[list[Row], list[Row]]:
-    """(a model's answers without a NO that only a person may give, the questions this leaves unknown).
+def without_unshown_no(answers: list[Row], output: Row, asked: list[Row], material: str) -> tuple[list[Row], list[Row]]:
+    """(a model's answers without a NO that nothing published shows, the questions this leaves unknown).
 
-    yes_only holds the keys with enrichment_key.research_may_say_no 0. What was read never shows that
-    something is absent, so a model's NO there is noted and not used (specs/131-research-yes-only/spec.md, FR-006).
+    That nothing was found is never a NO, for any yes-or-no question (specs/140-published-evidence/spec.md, FR-005). A NO is
+    kept when the words that the model quoted for it stand in the material and say more than that something is missing. A
+    decision model quotes nothing: its adapter has asked it for the evidence (ai.NO_SHOWN) and marked the NOs it kept.
     """
-    held = {criterion["id"]: criterion for criterion in asked if criterion["answer_type"] == "YES_NO" and criterion.get("enrichment_key") in yes_only}
+    questions = {criterion["id"]: criterion for criterion in asked if criterion["answer_type"] == "YES_NO"}
     marks: dict[str, Row] = output.get("marks") or {}
+    read = stated(material)
     kept: list[Row] = []
     unknown: list[Row] = []
     for answer in answers:
-        criterion = held.get(answer["criterion_id"])
-        if criterion is None or answer["value"] != "NO":
+        quote = answer.pop("quote", None)
+        criterion = questions.get(answer["criterion_id"])
+        if criterion is None or answer["value"] != "NO" or criterion["id"] in marks:
             kept.append(answer)
             continue
-        mark = marks.get(criterion["id"], {})
+        if ai.no_is_shown(criterion.get("enrichment_key"), quote, answer["rationale"], read):
+            kept.append({**answer, "rationale": ai.quoted(answer["rationale"], quote)})
+            continue
         said = f"The model said: {answer['rationale']}" if answer["rationale"] else "The model gave no reason."
         unknown.append(
             {
                 "criterion_id": criterion["id"],
-                "note": f"The model answered NO, but only a person may record a NO for this question, so it is left unknown. {said}",
-                "reason": "PERSON_ONLY",
+                "note": f"The model answered NO, but it named nothing published that shows it, so this is left unknown: that nothing was found is never a NO. {said}",
+                "reason": "NO_EVIDENCE",
                 "leaning": "NO",
                 "leaning_probability": answer["probability"],
-                "evidence": mark.get("evidence"),
-                "evidence_needed": mark.get("evidence_needed"),
                 "question": ai.question_text(criterion),
             }
         )
@@ -605,9 +609,8 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         research, given = "No research report was scored, only the company's own facts.", facts["results"]
         known = facts_for_measuring(facts["results"], [])
         of_run = []
-    keys = await database.prepare("SELECT key, value_type, research_may_say_no FROM enrichment_key").all()
+    keys = await database.prepare("SELECT key, value_type FROM enrichment_key").all()
     key_types = {row["key"]: row["value_type"] for row in keys["results"]}
-    yes_only = {row["key"] for row in keys["results"] if not row["research_may_say_no"]}
     criteria, services, thresholds = await load_rubric(database)
     in_use = scoring_in_use(criteria, services)
     # A measured criterion is answered by code from its fact, and no model is asked it: a model that
@@ -645,7 +648,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     # out what the material does not support, and failing it would favor a model that guesses.
     if dropped and not answers:
         raise ai.RunError("None of the model's answers could be used", ai.add_usage({}, output))
-    answers, person_only = without_person_only(answers, output, asked, yes_only)
+    answers, unshown = without_unshown_no(answers, output, asked, text)
     answers += ai.clean_answers([*told, *(from_fact(criterion, usable) for criterion in in_use)], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)
@@ -680,7 +683,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     # What the adapter left unknown with a note. A measured question that code answered is not unknown.
     answered = {answer["criterion_id"] for answer in answers}
     open_asked = {criterion["id"] for criterion in asked} - answered
-    left: list[Row] = [*(output.get("unknown") or []), *person_only]
+    left: list[Row] = [*(output.get("unknown") or []), *unshown]
     unknown = [item for item in left if item["criterion_id"] in open_asked]
     for item in unknown:
         about = what_carmen_knows(by_id[item["criterion_id"]], research, given)
@@ -692,7 +695,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     noted = f" ({used})" if used else ""
     if unknown:
         noted += f"; {len(unknown)} left unknown, each with a note on the run ({reasons.count('WEAK_EVIDENCE')} weak evidence, {reasons.count('NOT_SURE')} not sure"
-        noted += f", {len(person_only)} NO that only a person may record)" if person_only else ")"
+        noted += f", {reasons.count('NO_EVIDENCE')} NO with nothing published that shows it)" if "NO_EVIDENCE" in reasons else ")"
     if differ:
         noted += f"; the research differs from a fact that a person entered for {len(differ)}: {'; '.join(differ)}"
     said = (

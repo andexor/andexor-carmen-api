@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Andexor Network, Inc.
+# Author: Ed Jenkins <ed@andexor.net>
+
+"""When a model's NO is an answer (specs/140-published-evidence/spec.md). Pure.
+
+A NO needs something that the company published and that shows it. That nothing was found shows nothing. So a model gives
+with every NO the words that show it, copied from what it read, and code holds the NO to them: the words must be there, and
+must not say only that something is missing.
+"""
+
+import re
+import unicodedata
+
+NEGATIVE = frozenset({"NO", "FAIL"})  # the values that answer a yes-or-no question with NO (scoring.fact_answer)
+LEAST = 8  # characters: fewer are found in any text
+LONGEST = 500
+
+_MARKS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "*": " ", "_": " ", "`": " "})
+_DASHES = re.compile("[\u2010-\u2015\u2212]")
+_NEGATION = r"(?:no|not|none|nor|never|neither|nothing|without|lacks?|lacking|missing|absent|cannot|can't|couldn't|didn't|doesn't|don't|isn't|aren't|wasn't|weren't)"
+_SEARCH = r"(?:found|find|finds|saw|see|seen|spotted|located|identified|detected|observed|discovered|confirm(?:ed)?|determine[ds]?|evident|evidence|present|visible|shown|listed|mentioned|mentions?|referenced|displayed|indicated|dated|disclosed)"
+# Words of a reader about what the reader did not find: a negation and a word of searching in one sentence.
+_NOT_FOUND = re.compile(rf"\b{_NEGATION}\b[^.;!?]*\b{_SEARCH}\b|\b{_SEARCH}\b[^.;!?]*\b(?:none|nothing|no)\b")
+_MISSING = re.compile(r"\b(?:no|none|nothing|without|lacks?|lacking|missing|absent)\b|\b(?:does|do|is|are)(?: not|n't) (?:have|show|list|mention|name|state|give|display|describe|publish|offer|include|contain|provide|there)\b")
+# What makes a sentence with "no" in it the company's own word, or a fact beside it: the company speaks or gives an
+# instruction, or an email address, a time of day, or a year is stated.
+_STATED = re.compile(r"\b(?:we|our|us|tells?|says?|states?|asks?|call)\b|@|\b\d{1,2}(?::\d\d)? ?(?:am|pm|a\.m|p\.m)\b|\b(?:19|20)\d\d\b", re.ASCII)
+
+
+_SENTENCE = re.compile(r"[.;!?]+(?=\s|$)|\n")
+_PART = re.compile(r"""["():]|\.\.\.""")
+
+
+def plain(text: str) -> str:
+    """Text as it is compared: one form of quotation marks, dashes, and spaces, no emphasis marks, and lowercase."""
+    folded = unicodedata.normalize("NFKC", text).translate(_MARKS)
+    return " ".join(_DASHES.sub("-", folded).lower().split())
+
+
+def only_absence(words: str) -> bool:
+    """True when the words say only that something was not found or is missing."""
+    said = plain(words)
+    return bool(_NOT_FOUND.search(said)) or bool(_MISSING.search(said) and not _STATED.search(said))
+
+
+def stated(source: object) -> list[str]:
+    """The sentences of what a model read that state something, in the form plain() gives. A sentence that says only that
+    something is missing is left out, so no part of it is evidence either ("newsletter sign-up" out of "No newsletter
+    sign-up is present")."""
+    if not isinstance(source, str):
+        return []
+    return [said for said in map(plain, _SENTENCE.split(source)) if said and not only_absence(said)]
+
+
+def shows_no(quote: object, read: list[str]) -> bool:
+    """True when the quote that a model gave for a NO holds words that stand in what it read (stated). Models join two
+    sentences or add a word around the company's own, so one part of the quote is enough; a sentence of the quote that
+    says only that something is missing never counts."""
+    if not isinstance(quote, str) or len(quote) > LONGEST:
+        return False
+    parts = [part.strip(" .,-") for said in stated(quote) for part in _PART.split(said)]
+    return any(len(part) >= LEAST and any(part in sentence for sentence in read) for part in parts)
+
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_DATE = re.compile(
+    rf"\b(?P<y1>(?:19|20)\d\d)-(?P<m1>\d\d)(?:-(?P<d1>\d\d))?\b|\b(?P<m2>\d\d?)/(?P<d2>\d\d?)/(?P<y2>(?:19|20)\d\d)\b"
+    rf"|\b(?:(?P<d3>\d\d?) )?{_MONTH.replace('(', '(?P<n3>', 1)} (?:(?P<d4>\d\d?)(?:st|nd|rd|th)?,? )?(?P<y3>(?:19|20)\d\d)\b|\b(?P<y4>(?:19|20)\d\d)\b",
+    re.ASCII,
+)
+_NEWS = re.compile(r"\b(?:press|news|newsroom|announce\w*|releases?)\b")
+
+
+def dates(said: str) -> list[str]:
+    """The dates that a sentence in the form of plain() states, as YYYY-MM-DD. A part that is not stated is the first of its
+    kind: "november 2026" is 2026-11-01."""
+    found: list[str] = []
+    for match in _DATE.finditer(said):
+        part = match.groupdict()
+        year = part["y1"] or part["y2"] or part["y3"] or part["y4"]
+        month = _MONTHS.index(part["n3"]) + 1 if part["n3"] else int(part["m1"] or part["m2"] or 1)
+        found.append(f"{year}-{month:02d}-{int(part['d1'] or part['d2'] or part['d3'] or part['d4'] or 1):02d}")
+    return found
+
+
+def news_is_old(words: str, read: list[str], since: str) -> bool:
+    """True when the words given for a NO about recent news name a date, and neither they nor any sentence about news in
+    what was read names a date after since, the start of the last 12 months. The newest item of any kind decides, so an old
+    post of the company's own shows no NO beside a newer item (specs/140-published-evidence/spec.md, FR-004)."""
+    named = dates(plain(words))
+    news = [day for sentence in read if _NEWS.search(sentence) for day in dates(sentence)]
+    return bool(named) and all(day <= since for day in [*named, *news])

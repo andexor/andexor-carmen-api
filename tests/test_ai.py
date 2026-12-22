@@ -16,6 +16,7 @@ from typing import Any, cast
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
 
 import ai  # noqa: E402
+import evidence  # noqa: E402
 import pages  # noqa: E402
 import scoring  # noqa: E402
 
@@ -74,7 +75,7 @@ class CleanFacts(unittest.TestCase):
         ]
         types = {"has_website": "YES_NO", "employee_count": "NUMBER", "domain_expires": "DATE"}
         self.assertEqual(
-            ai.clean_facts(raw, types),
+            ai.clean_facts(raw, types, None),
             [
                 {"key": "has_website", "value": "YES", "source_url": "https://acme.com", "notes": None},
                 {"key": "employee_count", "value": "12", "source_url": None, "notes": None},
@@ -93,41 +94,109 @@ class CleanFacts(unittest.TestCase):
             "not an object",
             None,
         ]
-        self.assertEqual(ai.clean_facts(raw, {"domain_expires": "DATE"}), [])
+        self.assertEqual(ai.clean_facts(raw, {"domain_expires": "DATE"}, None), [])
         for not_a_list in (None, "facts", {"key": "k", "value": "v"}, 5):
-            self.assertEqual(ai.clean_facts(not_a_list, {}), [])
+            self.assertEqual(ai.clean_facts(not_a_list, {}, None), [])
 
     def test_a_value_that_only_says_nothing_was_found_is_dropped(self):
         raw = [{"key": "cms", "value": "Not provided."}, {"key": "city", "value": "N/A"}, {"key": "note", "value": "Unknown to most people"}]
-        self.assertEqual([fact["key"] for fact in ai.clean_facts(raw, {})], ["note"])
+        self.assertEqual([fact["key"] for fact in ai.clean_facts(raw, {}, None)], ["note"])
 
     def test_a_no_that_rests_on_a_date_names_one(self):
-        # specs/139-recent-announcements/spec.md, FR-012. The notes are what gpt-oss-120b wrote.
-        types = {"recent_announcements": "YES_NO", "regular_blog": "YES_NO"}
-        for value, notes, kept in (
-            ("NO", "Newest press release dated May 14 2024, which is older than the last 12 months.", True),
-            ("NO", "No press releases or news posts found on site.", False),
-            ("NO", "No announcements dated within the last 12 months", False),
-            ("NO", None, False),
-            ("YES", "Opened a second shop", True),
+        # specs/139-recent-announcements/spec.md, FR-012.
+        dossier = "The newest press release is dated May 14 2024. It tells reporters to call the office."
+        for value, notes, quote, kept in (
+            ("NO", "It is older than the last 12 months.", "newest press release is dated May 14 2024", True),
+            ("NO", "The newest is from 2024.", "tells reporters to call the office", True),
+            ("NO", "They want a call", "tells reporters to call the office", False),
+            ("YES", "Opened a second shop", None, True),
         ):
-            self.assertEqual(len(ai.clean_facts([{"key": "recent_announcements", "value": value, "notes": notes}], types)), int(kept), notes)
-        self.assertEqual(len(ai.clean_facts([{"key": "regular_blog", "value": "NO", "notes": "none was found"}], types)), 1)
+            raw = [{"key": "recent_announcements", "value": value, "notes": notes, "quote": quote}]
+            self.assertEqual(len(ai.clean_facts(raw, {"recent_announcements": "YES_NO"}, dossier)), int(kept), notes)
 
-    def test_research_records_a_yes_only_key_only_as_yes(self):
-        """specs/131-research-yes-only/spec.md, FR-002: a NO of such a key is dropped, any other value kept."""
-        raw = [
-            {"key": "online_checkout", "value": "no"},
-            {"key": "online_checkout", "value": "Yes"},
-            {"key": "has_website", "value": "NO"},
-        ]
-        cleaned = ai.clean_facts(raw, {"online_checkout": "YES_NO", "has_website": "YES_NO"}, {"online_checkout"})
-        self.assertEqual([(fact["key"], fact["value"]) for fact in cleaned], [("online_checkout", "YES"), ("has_website", "NO")])
-        # With no such key, a NO is kept as before.
-        self.assertEqual(len(ai.clean_facts(raw, {"online_checkout": "YES_NO", "has_website": "YES_NO"})), 3)
+    def test_an_old_post_shows_no_no_beside_a_newer_item(self):
+        # specs/140-published-evidence/spec.md, FR-004: www.katzsdelicatessen.com, whose own post of 2022 stands among newer stories.
+        since, own = "2025-12-22", "Its own newest post, a new menu, is from January 12, 2022"
+        for beside, old in (
+            ("", True),
+            ("The newest item on the Press page, a story by Parade, is dated Nov 6, 2026", False),
+            ("The newest press item is from 2026-11-06", False),
+            ("The newest press item is from 6 November 2026", False),
+            ("The Press page's newest item is from 11/06/2026", False),
+            ("The Press page's newest item is from 2026", False),
+            ("The newest news item is from November 2025", True),
+            ("The last 12 months of news began on 2025-12-22", True),
+            ("The blog's newest post is from November 3, 2026", True),  # not about news
+        ):
+            read = evidence.stated(f"{own}. {beside}.")
+            self.assertEqual(evidence.news_is_old(own, read, since), old, beside)
+        self.assertFalse(evidence.news_is_old(f"{own}, but the newest item is from 2026-11-06", [], since))
+        self.assertFalse(evidence.news_is_old("They want a call", [], since))
+
+    def test_research_records_a_no_only_with_words_that_show_it(self):
+        """specs/140-published-evidence/spec.md, FR-002 to FR-004: for every key, one the table does not know and a FAIL included."""
+        dossier = "The home page says \u201cCALL TODAY for your free\u00a0estimate\u201d. Hours: M\u2011F 10 a.m.\u20136 p.m. **I looked for a blog and found none.** No price lists are present."
+        types = {"online_quotes": "YES_NO", "regular_blog": "YES_NO", "core_web_vitals_mobile": "CODE"}
+        shown = "Call today for your free estimate"
+        for key, value, quote, kept in (
+            ("online_quotes", "no", shown, True),
+            ("phone", "NO", "M-F 10 a.m.-6 p.m.", True),
+            ("online_quotes", "NO", None, False),
+            ("online_quotes", "NO", "No price lists are present", False),
+            ("online_quotes", "NO", "call for a price", False),  # not the dossier's words
+            ("online_quotes", "NO", "a", False),
+            ("online_quotes", "NO", "price lists", False),  # part of a sentence that says none are present
+            # Two sentences joined, and words added around the company's own, as gpt-oss-120b wrote them.
+            ("online_quotes", "NO", 'The banner \u201cCall today for your free estimate\u201d is all; no price lists are present', True),
+            ("regular_blog", "NO", "I looked for a blog and found none; no price lists are present", False),
+            ("regular_blog", "NO", "I looked for a blog and found none", False),
+            ("core_web_vitals_mobile", "FAIL", None, False),
+            ("own_key", "no", None, False),
+            ("regular_blog", "YES", None, True),
+        ):
+            cleaned = ai.clean_facts([{"key": key, "value": value, "notes": "A note.", "quote": quote}], types, dossier)
+            self.assertEqual(len(cleaned), int(kept), (key, value, quote))
+            self.assertTrue(all("quote" not in fact for fact in cleaned))
+        [fact] = ai.clean_facts([{"key": "online_quotes", "value": "NO", "notes": "A note.", "quote": shown}], types, dossier)
+        self.assertEqual(fact["notes"], f'A note. The evidence: "{shown}"')
+        self.assertEqual(ai.clean_facts([{"key": "online_quotes", "value": "NO", "quote": shown}], types, None), [])
+        # The stub's NOs are held to the same rule.
+        stub = ai.stub_research({"name": "Acme"})
+        self.assertEqual(ai.clean_facts(stub["facts"], {}, stub["dossier"])[0]["value"], "NO")
+
+    def test_words_that_say_only_that_something_is_missing_are_no_evidence(self):
+        """What gpt-oss-120b and Claude wrote for a NO on the preview, 2026-12-21 and 22, and what a company says itself."""
+        for words in (
+            "No press releases or news posts found on site.",
+            "I looked for a blog and found none",
+            "No price lists, calculators, or instant quote forms are present",
+            "Site lacks a blog, news feed, or regular article publishing",
+            "No social\u2011media links or activity are mentioned on the site",
+            "No announcements dated within the last 12 months",
+            "Pages show no ability to obtain a price or quote online without waiting",
+            "The dossier says no Google Business listing was found.",
+            "Decision\u2011makers are not named or identified on the site",
+            "The site has only four static pages (Home, About, Gallery, Contact) and no blog or articles.",
+            "None of the fetched pages display a shopping cart",
+            "There is no blog, news section, or link to external article platforms",
+            "I found no email address at the company's own domain in the results",
+        ):
+            self.assertTrue(evidence.only_absence(words), words)
+        for words in (
+            "Call today to schedule an appointment",
+            "gtplumbingservicesllc@gmail.com",
+            "M\u2011F 10 a.m.\u20136 p.m., Sat 7 a.m.\u20136 p.m., Sun Closed",
+            "Canton, GA 30114",
+            "The company publishes no set price and tells customers to call for an estimate.",
+            "We do not take online payments",
+            "We have no online store; call us to order",
+            "newest dated post seen is November 3, 2025",
+            "Our newsletter has been discontinued",
+        ):
+            self.assertFalse(evidence.only_absence(words), words)
 
     def test_long_text_is_cut(self):
-        fact = ai.clean_facts([{"key": "k", "value": "x" * 5000}], {})[0]
+        fact = ai.clean_facts([{"key": "k", "value": "x" * 5000}], {}, None)[0]
         self.assertEqual(len(fact["value"]), 2000)
 
 
@@ -324,7 +393,7 @@ class ClaudeRequests(unittest.TestCase):
             ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
-            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for a price", "call today for a free estimate", "publishes no price and tells customers to call for an estimate", "never conclude that customers cannot get a price online"):
+            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for a price", "call today for a free estimate", "publishes no set price and tells customers to call for an estimate", "never conclude that customers cannot get a price online"):
                 self.assertIn(wanted, prompt)
 
     def test_both_research_prompts_ask_which_email_addresses_are_shown(self):
@@ -355,7 +424,17 @@ class ClaudeRequests(unittest.TestCase):
         ):
             for wanted in ("whether the company keeps a blog", "say where it is (its own site, Medium, Substack, or LinkedIn)", "from the last 12 months", "from the last six months", "it could not be told whether the blog is kept up", "I looked for a blog and found none"):
                 self.assertIn(wanted, prompt)
-        self.assertIn("a key whose own description says that none found is a NO, and only when the dossier says that it was looked for and none was found", ai.render("facts", dossier="d", keys="k"))
+
+    def test_every_prompt_says_that_nothing_found_is_never_a_no(self):
+        # specs/140-published-evidence/spec.md, FR-008.
+        self.assertIn("that is never a NO, for any key", ai.render("facts", dossier="d", keys="k"))
+        self.assertIn("is never a NO, for any criterion", ai.render("scoring", criteria="c", material="m"))
+        for prompt in (
+            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
+        ):
+            self.assertIn("report it and quote its words", prompt)
+            self.assertIn("That you found nothing shows nothing", prompt)
 
     def test_both_research_prompts_ask_for_announcements(self):
         # specs/139-recent-announcements/spec.md, FR-005.
@@ -930,7 +1009,7 @@ class RelatedLinks(unittest.TestCase):
 
     def test_code_records_each_related_site_as_a_fact(self):
         facts = ai.related_facts([pages.Related("https://dash.cloudflare.com", "https://www.cloudflare.com/", "https://dash.cloudflare.com/login", True)])
-        cleaned = ai.clean_facts(facts, {"company_site": "TEXT"})
+        cleaned = ai.clean_facts(facts, {"company_site": "TEXT"}, None)
         self.assertEqual([(fact["key"], fact["value"], fact["source_url"]) for fact in cleaned], [("company_site", "https://dash.cloudflare.com", "https://www.cloudflare.com/")])
 
 
@@ -1066,7 +1145,7 @@ class WorkersAIAdapter(unittest.TestCase):
 
 def judged(**answers: Any) -> tuple[int, Row]:
     """A canned TypeSafe reply. A number is a noul; anything else is the answer as given."""
-    shaped = {name.replace("_answerable", ".answerable"): {"type": "noul", "noul": value} if isinstance(value, float) else value for name, value in answers.items()}
+    shaped = {name.replace("_answerable", ".answerable").replace("_no_shown", ".no_shown"): {"type": "noul", "noul": value} if isinstance(value, float) else value for name, value in answers.items()}
     return 200, {"model": "jev-1.16.0", "answers": shaped, "usage": {"input_tokens": 900, "output_tokens": 12}}
 
 
@@ -1095,7 +1174,7 @@ class TypeSafeAdapter(unittest.TestCase):
         self.assertEqual((asked["c2"]["type"], len(asked["c2"]["criteria"])), ("score", 6))
         self.assertEqual(asked["c4"], {"type": "choice", "instructions": "Question c4?", "criteria": {"A": "A", "B": "B"}})
         # Every question gets a companion question; a number and a choice with no options are not asked.
-        self.assertEqual(set(asked), {"c1", "c1.answerable", "c2", "c2.answerable", "c4", "c4.answerable"})
+        self.assertEqual(set(asked), {"c1", "c1.answerable", "c2", "c2.answerable", "c4", "c4.answerable", "c1.no_shown"})
         self.assertEqual(asked["c2.answerable"]["type"], "noul")
         self.assertIn("Question c2?", asked["c2.answerable"]["instructions"])
 
@@ -1120,9 +1199,15 @@ class TypeSafeAdapter(unittest.TestCase):
         self.assertEqual((len(kept), dropped), (3, 0))
 
         # A NO is kept only on enough evidence. Otherwise it is unknown, with a note that says why.
-        _, no = judged(c1=0.1, c1_answerable=0.7)
+        _, no = judged(c1=0.1, c1_answerable=0.7, c1_no_shown=0.8)
         kept, unknown = ai.typesafe_answers(self.ASKED[:1], no["answers"], {})
-        self.assertEqual(([(a["value"], a["probability"], a["rationale"]) for a in kept], unknown), ([("NO", 0.9, "Jev: no 0.90. Enough information to answer: 0.70.")], []))
+        self.assertEqual(([(a["value"], a["probability"], a["rationale"]) for a in kept], unknown), ([("NO", 0.9, "Jev: no 0.90. Enough information to answer: 0.70. Something published shows the NO: 0.80.")], []))
+        # That nothing was found is never a NO (specs/140-published-evidence/spec.md, FR-006).
+        for third, scored in (({"c1_no_shown": 0.2}, "Asked whether something published shows the NO, Jev scored 0.20; 0.70 is needed."), ({}, "Jev did not score whether something published shows the NO; 0.70 is needed.")):
+            _, bare = judged(c1=0.1, c1_answerable=0.9, **third)
+            kept, [left] = ai.typesafe_answers(self.ASKED[:1], bare["answers"], {})
+            self.assertEqual((kept, left["reason"], left["leaning"]), ([], "NO_EVIDENCE", "NO"))
+            self.assertIn(scored, left["note"])
         for companion, evidence, scored in (
             ({"c1_answerable": 0.07}, 0.07, 'Asked "is there enough information to answer this?", Jev scored 0.07; 0.70 is needed.'),
             ({}, None, "Jev did not score whether there was enough information; 0.70 is needed."),
@@ -1235,7 +1320,7 @@ class NeverAResult(unittest.TestCase):
             ai.json_list("[" * 100_000, "facts")
 
     def test_a_source_is_a_web_address(self):
-        facts = ai.clean_facts([{"key": "cms", "value": "x", "source_url": "javascript:alert(1)"}, {"key": "host", "value": "y", "source_url": "https://a.example"}], {})
+        facts = ai.clean_facts([{"key": "cms", "value": "x", "source_url": "javascript:alert(1)"}, {"key": "host", "value": "y", "source_url": "https://a.example"}], {}, None)
         self.assertEqual([fact["source_url"] for fact in facts], [None, "https://a.example"])
 
     def test_outside_text_stays_on_its_own_line_in_every_prompt(self):

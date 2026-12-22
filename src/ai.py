@@ -21,13 +21,14 @@ import logging
 import pathlib
 import re
 import time
-from collections.abc import Awaitable, Callable, Collection, Generator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
 import pages as site
 import screens
+from evidence import NEGATIVE, news_is_old, plain, shows_no, stated
 from records import BadBody, add_months, fact_key, fact_value, fill, whole_setting
 from scoring import Row, points
 
@@ -86,11 +87,14 @@ def paying(replies: list[dict[str, Any]], count: Callable[[list[dict[str, Any]]]
 
 class Adapter(Protocol):
     async def research(self, env: Any, model: Row, company: Row) -> Row:
-        """Return {dossier, facts[{key, value, source_url?, notes?}], input_tokens, output_tokens}."""
+        """Return {dossier, facts[{key, value, source_url?, notes?, quote?}], input_tokens, output_tokens}. A NO has a
+        quote: words of the dossier that show it (evidence.py)."""
         ...
 
     async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
-        """Return {answers[{criterion_id, value, probability?, rationale?}], input_tokens, output_tokens}."""
+        """Return {answers[{criterion_id, value, probability?, rationale?, quote?}], input_tokens, output_tokens}. A NO has a
+        quote: words of the material that show it (evidence.py), or a mark with no_shown, which only a decision model's
+        adapter makes."""
         ...
 
 
@@ -115,13 +119,18 @@ def stub_sites(domain: str | None) -> list[Row]:
     ]
 
 
+# What the stub's NOs rest on. It is in every dossier of the stub, so its NOs are held to the rule for every model
+# (specs/140-published-evidence/spec.md). Without a dossier it quotes the company's name, which every material holds.
+STUB_SAYS = "The stub model gives fixed answers."
+
+
 def stub_research(company: Row) -> Row:
     name = company.get("name") or company.get("domain") or "this company"
     website = company.get("website")
     return {
-        "dossier": f"Stub dossier for {name}. This text is canned: no model wrote it and nothing was looked up.",
+        "dossier": f"Stub dossier for {name}. {STUB_SAYS} This text is canned: no model wrote it and nothing was looked up.",
         "facts": [
-            {"key": "has_website", "value": "YES" if website else "NO", "source_url": website, "notes": "Stub fact"},
+            {"key": "has_website", "value": "YES" if website else "NO", "source_url": website, "notes": "Stub fact", "quote": STUB_SAYS},
             {"key": "employee_count", "value": "12", "notes": "Stub fact"},
             {"key": "geographic_scale", "value": "LOCAL", "notes": "Stub fact"},
             *stub_sites(company.get("domain")),
@@ -151,7 +160,8 @@ def stub_answer(criterion: Row) -> str | None:
     return None
 
 
-def stub_score(criteria: list[Row]) -> Row:
+def stub_score(criteria: list[Row], material: str = "") -> Row:
+    quote = STUB_SAYS if STUB_SAYS in material else next((line[:200] for line in material.split("\n") if line.startswith("name: ")), None)
     answers: list[Row] = []
     for criterion in criteria:
         value = stub_answer(criterion)
@@ -163,6 +173,7 @@ def stub_score(criteria: list[Row]) -> Row:
                     "value": value,
                     "probability": 0.5 + (seed % 50) / 100,
                     "rationale": "Stub answer, derived from the criterion id.",
+                    "quote": quote,
                 }
             )
     return {"answers": answers, "input_tokens": 0, "output_tokens": 0}
@@ -173,7 +184,7 @@ class Stub:
         return stub_research(company)
 
     async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
-        return stub_score(criteria)
+        return stub_score(criteria, material)
 
 
 # ---- Prompts -------------------------------------------------------------------------------------
@@ -285,11 +296,12 @@ FACTS_SCHEMA: Row = {
                 "type": "object",
                 "properties": {
                     "key": {"type": "string"},
+                    "quote": _TEXT_OR_NULL,  # before the value, so that a model looks for the evidence before it answers
                     "value": {"type": "string"},
                     "source_url": _TEXT_OR_NULL,
                     "notes": _TEXT_OR_NULL,
                 },
-                "required": ["key", "value", "source_url", "notes"],
+                "required": ["key", "quote", "value", "source_url", "notes"],
                 "additionalProperties": False,
             },
         }
@@ -306,11 +318,12 @@ ANSWERS_SCHEMA: Row = {
                 "type": "object",
                 "properties": {
                     "criterion_id": {"type": "string"},
+                    "quote": _TEXT_OR_NULL,
                     "value": {"type": "string"},
                     "probability": {"anyOf": [{"type": "number"}, {"type": "null"}]},
                     "rationale": _TEXT_OR_NULL,
                 },
-                "required": ["criterion_id", "value", "probability", "rationale"],
+                "required": ["criterion_id", "quote", "value", "probability", "rationale"],
                 "additionalProperties": False,
             },
         }
@@ -767,6 +780,12 @@ NO_AT = 0.3  # and NO at or below this
 # marked "weak evidence" in its rationale when the companion is low.
 ANSWERABLE_AT = 0.7  # a rating, a choice, or a NO is kept when its companion question reaches this
 ANSWERABLE = "Is there enough information here to answer this question: {prompt}"
+# A YES_NO question has a third one: a decision model quotes nothing, so it is asked whether anything shows the NO. That
+# nothing was found shows none (specs/140-published-evidence/spec.md, FR-006). It is held to ANSWERABLE_AT too.
+NO_SHOWN = (
+    "Does the material state something that the company published, or a fact about the company, that shows that the answer to the question below is no?"
+    " That something was not found, not seen, or not mentioned does not show it. The question: {prompt}"
+)
 # Wherever an answer or a note says "weak evidence", it says this too: Jev does not call anything weak.
 WEAK_MEANS = (
     f"Weak is Carmen's rule, not Jev's word: it means that Jev's score, when asked whether there was enough information to answer this question, was below {ANSWERABLE_AT:.2f}, or was missing."
@@ -813,8 +832,8 @@ def question_text(criterion: Row) -> str:
 
 
 def typesafe_questions(criteria: list[Row]) -> Row:
-    """One typed question per criterion, named by the criterion's id, and a companion question for
-    each (see ANSWERABLE_AT). A NUMBER criterion is not asked: Jev gives no number, and code takes one from its fact."""
+    """One typed question per criterion, named by the criterion's id, a companion question for each
+    (see ANSWERABLE_AT), and for a YES_NO question one that asks what shows a NO (NO_SHOWN). A NUMBER criterion is not asked: Jev gives no number, and code takes one from its fact."""
     questions: Row = {}
     for criterion in criteria:
         prompt = question_text(criterion)
@@ -830,6 +849,8 @@ def typesafe_questions(criteria: list[Row]) -> Row:
         # The companion question of this criterion: can the material answer it at all?
         # It is named by the criterion's id and ".answerable", and typesafe_answers reads it.
         questions[f"{criterion['id']}.answerable"] = {"type": "noul", "instructions": ANSWERABLE.format(prompt=prompt)}
+        if kind == "YES_NO":
+            questions[f"{criterion['id']}.no_shown"] = {"type": "noul", "instructions": NO_SHOWN.format(prompt=prompt)}
     return questions
 
 
@@ -841,7 +862,7 @@ def _chance(value: object) -> float | None:
 
 def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[list[Row], list[Row]]:
     """(the answers to store, from the model's judgments; the criteria left unknown for a reason that is noted). A criterion that is not settled is left out
-    and counts as unknown. A NO on weak evidence counts as unknown too, and is noted."""
+    and counts as unknown. A NO on weak evidence, or that nothing published shows, counts as unknown too, and is noted."""
     answers: list[Row] = []
     unknown: list[Row] = []
 
@@ -853,7 +874,7 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
     count, length = len(parts.get("facts", {})), len(str(parts.get("dossier") or parts.get("material") or ""))
     had = f"Jev had {count} {'fact' if count == 1 else 'facts'} and {f'a research report of {length:,} characters' if length else 'no research report'}."
 
-    def leave(criterion: Row, reason: str, leaning: str | None, probability: float, answerable: float | None) -> None:
+    def leave(criterion: Row, reason: str, leaning: str | None, probability: float, answerable: float | None, shown: float | None = None) -> None:
         """Leave a criterion unknown, with why: in parts for a screen, and in words."""
         if answerable is None:
             scored = f"Jev did not score whether there was enough information; {ANSWERABLE_AT:.2f} is needed."
@@ -862,6 +883,9 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
         if reason == "WEAK_EVIDENCE":
             what = f"level {leaning}" if criterion.get("answer_type") == "RATING" else str(leaning)
             said = f"Jev scored {what} ({probability:.2f}) on weak evidence, so this is left unknown. {WEAK_MEANS}"
+        elif reason == "NO_EVIDENCE":
+            asked = "Jev did not score whether something published shows the NO" if shown is None else f"Asked whether something published shows the NO, Jev scored {shown:.2f}"
+            said = f"Jev scored NO ({probability:.2f}), but that nothing was found is never a NO, so this is left unknown. {asked}; {ANSWERABLE_AT:.2f} is needed."
         else:
             said = f"Jev was not sure either way (yes {probability:.2f}), so this is left unknown. YES needs {YES_AT:.2f} or more, and NO {NO_AT:.2f} or less."
         unknown.append(
@@ -901,10 +925,14 @@ def typesafe_answers(criteria: list[Row], replies: Row, parts: Row) -> tuple[lis
             if yes is not None and yes >= YES_AT:
                 keep(criterion, "YES", yes, f"Jev: yes {yes:.2f}.{evidence}", basis, answerable)
             elif yes is not None and yes <= NO_AT:
-                if answerable is not None and answerable >= ANSWERABLE_AT:
-                    keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence}", basis, answerable)
-                else:
+                third: Any = replies.get(f"{criterion['id']}.no_shown")
+                shown = _chance(cast(Row, third).get("noul")) if isinstance(third, dict) else None
+                if answerable is None or answerable < ANSWERABLE_AT:
                     leave(criterion, "WEAK_EVIDENCE", "NO", 1 - yes, answerable)
+                elif shown is None or shown < ANSWERABLE_AT:
+                    leave(criterion, "NO_EVIDENCE", "NO", 1 - yes, answerable, shown)
+                else:
+                    keep(criterion, "NO", 1 - yes, f"Jev: no {1 - yes:.2f}.{evidence} Something published shows the NO: {shown:.2f}.", basis, answerable)
             elif yes is not None:
                 leave(criterion, "NOT_SURE", None, yes, answerable)
             continue
@@ -1030,22 +1058,34 @@ def _web_address(value: object) -> str | None:
     return text if text and text.lower().startswith(("http://", "https://")) else None
 
 
+def quoted(said: str | None, quote: object) -> str:
+    """What a model said about a NO, with the words that show it, which a person then reads too."""
+    words = one_line(quote).strip(" \"")
+    return said if said and plain(words) in plain(said) else f'{said or ""} The evidence: "{words}"'.strip()
+
+
 NO_VALUE = ("not provided", "not found", "not available", "not specified", "not stated", "not mentioned", "unknown", "n/a", "none", "null")
 
 
 # The keys whose NO rests on a date that research found: a news page whose newest item is old. The key's description asks
-# for that date in the notes, so a NO whose notes name no year rests on nothing found, which is never a fact
-# (specs/139-recent-announcements/spec.md, FR-012).
+# for that date, so a NO that names none rests on nothing found, and one beside a newer item is wrong
+# (specs/139-recent-announcements/spec.md, FR-012; specs/140-published-evidence/spec.md, FR-004).
 DATED_NO = frozenset({"recent_announcements"})
-YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)", re.ASCII)
 
 
-def clean_facts(raw: object, key_types: dict[str, str], yes_only: Collection[str] = ()) -> list[Row]:
+def no_is_shown(key: object, quote: object, said: object, read: list[str]) -> bool:
+    """Whether a model's NO for a fact key, or for the question tied to it, rests on evidence. said is what the model wrote
+    about it, and read is evidence.stated() of what it read."""
+    return shows_no(quote, read) and (key not in DATED_NO or news_is_old(f"{said or ''}\n{quote}", read, add_months(today(), -12)))
+
+
+def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list[Row]:
     """The facts a research run proposed, in the stored form. A fact with no key or value is dropped,
-    and so is a date that is not understood. key_types maps a well-known key to its value type. A NO for a key
-    in yes_only (enrichment_key.research_may_say_no 0) is dropped: only a person records it
-    (specs/131-research-yes-only/spec.md). So is a NO for a key in DATED_NO whose notes name no year."""
+    and so is a date that is not understood. key_types maps a well-known key to its value type. A NO, of any
+    key, is dropped unless its quote stands in the dossier and says more than that nothing was found
+    (specs/140-published-evidence/spec.md); its notes then keep the quote. A key in DATED_NO needs an old date too."""
     facts: list[Row] = []
+    read = stated(dossier)
     for item in cast(list[Any], raw) if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
@@ -1060,8 +1100,12 @@ def clean_facts(raw: object, key_types: dict[str, str], yes_only: Collection[str
         except BadBody:
             continue
         notes = _text(fact.get("notes"), 2000)
-        if value == "NO" and (key in yes_only or (key in DATED_NO and not YEAR.search(notes or ""))):
-            continue
+        if value.upper() in NEGATIVE:
+            quote = fact.get("quote")
+            if not no_is_shown(key, quote, notes, read):
+                logger.info(json.dumps({"event": "carmen_no_without_evidence", "key": key, "quote": str(quote)[:200], "notes": (notes or "")[:200]}))
+                continue
+            notes = quoted(notes, quote)
         facts.append(
             {
                 "key": key,
@@ -1106,6 +1150,8 @@ def clean_answers(raw: object, criteria: list[Row]) -> tuple[list[Row], int]:
             "probability": probability,
             "rationale": _text(answer.get("rationale"), 2000),
         }
+        if value in NEGATIVE and isinstance(answer.get("quote"), str):
+            answers[criterion["id"]]["quote"] = answer["quote"]  # checked and taken out by runs.without_unshown_no
     return list(answers.values()), dropped
 
 
