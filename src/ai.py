@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
+import listings
 import pages as site
 import screens
 from evidence import NEGATIVE, POSTS, SOCIAL, is_any_hour, is_claimed, is_recent, news_is_old, of_its_kind, plain, shows_no, stated
@@ -280,17 +281,13 @@ CLAUDE_URL = "https://api.anthropic.com/v1/messages"
 CLAUDE_VERSION = "2026-10-21"
 CLAUDE_MAX_TOKENS = 16000
 WEB_SEARCH_TOOL = "web_search_20260209"
-WEB_FETCH_TOOL = "web_fetch_20260209"
-# The one host whose pages Claude may open: a search returns only part of a listing's page on Google, without what it
-# says about the owner (specs/144-google-listing/spec.md). A fetch costs its tokens and nothing more.
-FETCH_HOST = "business.google.com"
-MAX_FETCHES = 2
-FETCH_TOKENS = 10_000  # the most of one page that Claude reads
 DEFAULT_MAX_SEARCHES = 16  # each search is billed; the setting ai.research.max_searches overrides this
 MAX_PAUSES = 3
 
 # post(env, body) sends one request and returns (HTTP status, the response as a dict).
 Poster = Callable[[Any, Row], Awaitable[tuple[int, Row]]]
+# fetch(url) returns (the address after redirects, the HTML), or a short reason why it cannot be read.
+Fetcher = Callable[[str], Awaitable[tuple[str, str] | str]]
 
 _TEXT_OR_NULL = {"anyOf": [{"type": "string"}, {"type": "null"}]}
 FACTS_SCHEMA: Row = {
@@ -346,17 +343,7 @@ def claude_search_body(model_id: str, prompt: str, max_searches: int) -> Row:
         "messages": [{"role": "user", "content": prompt}],
         # "direct": Claude calls the search itself, with no code of its own in between (dynamic filtering). In real runs
         # that code met the search limit and lost every result, and no error block said so (specs/072-add-ai-models/spec.md).
-        "tools": [
-            {"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": max_searches, "allowed_callers": ["direct"]},
-            {
-                "type": WEB_FETCH_TOOL,
-                "name": "web_fetch",
-                "max_uses": MAX_FETCHES,
-                "allowed_domains": [FETCH_HOST],
-                "max_content_tokens": FETCH_TOKENS,
-                "allowed_callers": ["direct"],
-            },
-        ],
+        "tools": [{"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": max_searches, "allowed_callers": ["direct"]}],
     }
 
 
@@ -419,24 +406,16 @@ def claude_searches(replies: list[Row]) -> tuple[int, list[str]]:
     return worked, errors
 
 
-def claude_fetches(replies: list[Row]) -> tuple[int, list[str]]:
-    """How many pages Claude opened, and the error codes of those it could not open. A failed fetch
-    is a block inside a successful reply too, and does not fail the run: the searches still count."""
-    worked = 0
-    errors: list[str] = []
+def claude_found(replies: list[Row]) -> list[object]:
+    """The addresses of the pages that Claude's web searches found, in their order."""
+    urls: list[object] = []
     for reply in replies:
         content: Any = reply.get("content")
         for item in cast(list[Any], content) if isinstance(content, list) else []:
             block: Row = cast(Row, item) if isinstance(item, dict) else {}
-            if block.get("type") != "web_fetch_tool_result":
-                continue
-            found: Any = block.get("content")
-            page: Row = cast(Row, found) if isinstance(found, dict) else {}
-            if page.get("type") == "web_fetch_result":
-                worked += 1
-            else:
-                errors.append(str(page.get("error_code") or "no error code")[:60])
-    return worked, errors
+            found: Any = block.get("content") if block.get("type") == "web_search_tool_result" else None
+            urls += [cast(Row, page).get("url") for page in cast(list[Any], found) if isinstance(page, dict)] if isinstance(found, list) else []
+    return urls
 
 
 def claude_usage(replies: list[Row]) -> Row:
@@ -522,8 +501,9 @@ async def claude_post(env: Any, body: Row) -> tuple[int, Row]:
 
 
 class Claude:
-    def __init__(self, post: Poster = claude_post) -> None:
+    def __init__(self, post: Poster = claude_post, fetch: Fetcher = site.fetch_page) -> None:
         self.post = post
+        self.fetch = fetch
 
     async def ask(self, env: Any, body: Row, paid: list[Row]) -> list[Row]:
         """Send a request, and send it again while the API pauses a long search turn. Every reply is
@@ -555,7 +535,7 @@ class Claude:
         return []
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_searches: int) -> Row:
-        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches), max_fetches=str(MAX_FETCHES), today=dated(today()), site_owner=owner_task(company))
+        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches), today=dated(today()), site_owner=owner_task(company))
         paid: list[Row] = []
         with paying(paid, claude_usage):
             replies = await self.ask(env, claude_search_body(model_id, prompt, max_searches), paid)
@@ -567,13 +547,15 @@ class Claude:
                 raise RunError(f"Claude's web search gave no results{why}, so nothing was researched")
             if errors:
                 logger.info(json.dumps({"event": "carmen_claude_search_errors", "model": model_id, "worked": worked, "errors": errors}))
-            opened, unopened = claude_fetches(replies)
-            if opened or unopened:
-                logger.info(json.dumps({"event": "carmen_claude_fetches", "model": model_id, "worked": opened, "errors": unopened}))
             dossier = claude_text(replies[-1])
             if not dossier:
                 raise RunError("Claude returned no dossier")
             facts = await self.find_facts(env, model_id, dossier, keys, paid)
+            if any(row["key"] == listings.KEY for row in keys):
+                listing = await listings.claimed_listing(claude_found(replies), company.get("phone"), dossier, self.fetch)
+                if listing:
+                    facts = listings.with_fact(facts, *listing)
+                    dossier = f"{dossier}\n\n{listings.said(*listing)}"
             return {"dossier": dossier, "facts": facts, **claude_usage(paid)}
 
     async def research(self, env: Any, model: Row, company: Row) -> Row:
@@ -608,8 +590,6 @@ DEFAULT_MAX_PAGES = 8  # used only when the setting ai.research.max_pages is mis
 
 # run(env, model id, body) sends one request and returns the reply as a dict.
 Runner = Callable[[Any, str, Row], Awaitable[Row]]
-# fetch(url) returns (the address after redirects, the HTML), or a short reason why it cannot be read.
-Fetcher = Callable[[str], Awaitable[tuple[str, str] | str]]
 
 
 def workers_ai_limits(model_id: str) -> tuple[int, int]:
