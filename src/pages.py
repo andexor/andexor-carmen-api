@@ -115,6 +115,23 @@ def _email(text: str) -> str | None:
     return found.group() if found else None
 
 
+def _other_host(href: str, own: str) -> str | None:
+    """The host of a link that leads away from the site whose host is own, or None when it stays there, is under the same
+    name, or either host is not known. A headline on a press page is often a story on a newspaper's site, and nothing but
+    the link says so (specs/139-recent-announcements/spec.md, FR-010)."""
+    host = _host(shown)[:MAX_SHOWN] if (shown := _shown(href)) and _plain(shown) else ""
+    if not own or not re.fullmatch(r"[\w.-]+", host) or host == own or host.endswith(f".{own}") or own.endswith(f".{host}"):
+        return None
+    return host
+
+
+def _useful(label: str, href: str) -> bool:
+    """Whether the whole address of a headline's link is worth showing: it is about something research asks for, or it is
+    where a company publishes its own words (a press release service, Medium, Substack, or LinkedIn)."""
+    host = _host(shown) if (shown := _shown(href)) and _plain(shown) else ""
+    return _asked_about(label) or _asked_about(href) or bool(PRESS.search(host)) or any(host == name or host.endswith(f".{name}") for name in PLACES)
+
+
 def _mail_link(href: str) -> str | None:
     """The email address that a link writes to, or None when it is another kind of link."""
     href = href.strip()
@@ -125,8 +142,9 @@ def _mail_link(href: str) -> str | None:
 
 
 class _Page(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, own: str = "") -> None:
         super().__init__(convert_charrefs=True)
+        self.own = own  # the host of the page, or empty when it is not known
         self.text: list[str] = []
         self.links: list[tuple[str, str]] = []
         self.chrome: set[str] = set()  # the addresses of the links in the header, the nav, or the footer
@@ -134,6 +152,7 @@ class _Page(HTMLParser):
         self._frame = 0  # how deep inside a header, nav, or footer element
         self._href: str | None = None
         self._label: list[str] = []
+        self._headlines: list[tuple[int, str, str, str | None]] = []  # each: its place in text, its words, its address, the other site
         self._day: tuple[str, int] | None = None  # the date of the open time element, and where its text starts
         self._hidden: str | None = None  # the address that the next "[email protected]" stands for
 
@@ -168,7 +187,10 @@ class _Page(HTMLParser):
             if self._href:
                 label = " ".join(self._label)
                 self.links.append((self._href, label))
-                if not self._skip and any(_asked_about(text) or BLOG.search(text) or PRESS.search(text) for text in (label, self._href)) and (shown := _shown(self._href)):
+                if self.own and not self._skip and not self._frame and len(label.split()) > MAX_BLOG_LABEL and not _useful(label, self._href):
+                    self._headlines.append((len(self.text), " ".join(label.split()).lower(), self._href, _other_host(self._href, self.own)))
+                    self.text.append("")  # filled by mark_headlines
+                elif not self._skip and any(_asked_about(text) or BLOG.search(text) or PRESS.search(text) for text in (label, self._href)) and (shown := _shown(self._href)):
                     self.text.append(f" (link to {shown})")
                 if not self._skip and (address := _mail_link(self._href)) and address.lower() not in label.lower():
                     self.text.append(f" (email to {address})")
@@ -184,6 +206,20 @@ class _Page(HTMLParser):
         elif tag in BLOCKS:
             self.text.append(BREAK)
 
+    def mark_headlines(self) -> None:
+        """Say after each headline that leads to another site which site that is. A page may also list the same headline
+        with a link to its own page about the story, often with the date, so that one is marked too, unless its words name
+        more than one story ("Read the full post")."""
+        hosts: dict[str, set[str]] = {}
+        own: dict[str, set[str]] = {}
+        for _, words, href, other in self._headlines:
+            hosts.setdefault(words, set()).update([other] if other else [])
+            own.setdefault(words, set()).update([] if other else [href])
+        for place, words, _, other in self._headlines:
+            found = other or (next(iter(hosts[words])) if len(hosts[words]) == 1 and len(own[words]) == 1 else None)
+            if found:
+                self.text[place] = f" (on another site: {found})"
+
     def handle_data(self, data: str) -> None:
         if self._skip:
             return
@@ -194,20 +230,21 @@ class _Page(HTMLParser):
             self._label.append(data)
 
 
-def read(html: str) -> tuple[str, list[tuple[str, str]]]:
-    """The page's visible text, one block per line, and its links as (address, label)."""
-    text, links, _ = read_page(html)
+def read(html: str, url: str = "") -> tuple[str, list[tuple[str, str]]]:
+    """The page's visible text, one block per line, and its links as (address, label). url is the page's own address."""
+    text, links, _ = read_page(html, url)
     return text, links
 
 
-def read_page(html: str) -> tuple[str, list[tuple[str, str]], set[str]]:
+def read_page(html: str, url: str = "") -> tuple[str, list[tuple[str, str]], set[str]]:
     """As read, and the addresses of the links in the page's header, nav, or footer."""
-    page = _Page()
+    page = _Page(_host(url) if site_url(url) else "")
     try:
         page.feed(html[:MAX_HTML])
         page.close()
     except Exception as e:  # damaged HTML: keep what was read
         logger.warning(json.dumps({"event": "carmen_page_damaged", "why": f"{type(e).__name__}: {e}"[:200]}))
+    page.mark_headlines()
     lines = (" ".join(line.split()) for line in "".join(page.text).split(BREAK))
     return "\n".join(line for line in lines if line), page.links, page.chrome
 
@@ -523,7 +560,7 @@ async def read_company_site(
     if site_url(home[0]) is None:
         # A redirect led to something that is not a public web address. Nothing of it is used.
         return [], [_skipped(start, "redirected to an address that is not allowed")], []
-    text, links, chrome = read_page(home[1])
+    text, links, chrome = read_page(home[1], home[0])
     pages = [(home[0], text)] if text else []
     seen = [Seen(home[0], links, chrome)]
     skipped = [] if text else [_skipped(home[0], "no text could be read from the page")]
@@ -539,7 +576,7 @@ async def read_company_site(
         elif same_page(got[0]) in read_already:
             continue  # a redirect led to a page that was already read; it is not sent twice
         else:
-            more, its_links, its_chrome = read_page(got[1])
+            more, its_links, its_chrome = read_page(got[1], got[0])
             if more:
                 pages.append((got[0], more))
                 read_already.add(same_page(got[0]))
@@ -559,7 +596,7 @@ async def read_company_site(
             skipped.append(got)
         elif _host(got[0]) != _host(row.link) or site_url(got[0]) is None:
             skipped.append(_skipped(row.link, "redirected to another site"))
-        elif other := read(got[1])[0]:
+        elif other := read(got[1], got[0])[0]:
             pages.append((got[0], other))
         else:
             skipped.append(_skipped(got[0], "no text could be read from the page"))
