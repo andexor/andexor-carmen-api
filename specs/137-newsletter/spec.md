@@ -12,6 +12,8 @@ Author: Ed Jenkins
 
 **Status**: Built: Part 1 (migration `0097`) and Part 2 (the prompts and the text of a page); the real runs on the preview are in the pull request of Part 2.
 
+**Changed later**: The NO rule is replaced by `specs/140-published-evidence/spec.md` (Ed, 2026-12-22): research records a NO from published evidence.
+
 **Input**: Issue #325. In the real runs of 2026-12-09 most models left the question "Do they send a newsletter?" (`00000000-0000-4000-8000-000000000228`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. It is the question of the offering Newsletter.
 
 ## Decisions (Ed, 2026-12-22)

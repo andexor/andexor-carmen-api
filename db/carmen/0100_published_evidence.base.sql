@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Copyright 2026 Andexor Network, Inc.
+-- Author: Ed Jenkins <ed@andexor.net>
+
+-- Migration: published_evidence.
+-- Write only this migration's changes. Never edit another migration file, and do not insert into
+-- schema_migration (tools/migrate.py does). Mark every column that holds an SRT code with a
+-- "-- SRT domain: X" comment on its line, in CREATE TABLE or ALTER TABLE ... ADD COLUMN; the
+-- triggers are generated. Add before you remove: a drop or a rename needs the line
+-- "Unused since #<pull request>" (as a comment of its own). Then run ./tools/build_schema.sh and python3 tools/check_schemas.py.
+
+
+-- specs/140-published-evidence/spec.md (Ed, 2026-12-22): one standard of evidence for every yes-or-no question. YES when
+-- something the company published shows it, NO when something the company published shows the opposite, and unknown when
+-- neither was found. That nothing was found is never a NO, with no exception. This replaces the exceptions of
+-- specs/131-research-yes-only/spec.md (online_checkout, newsletter) and specs/138-regular-blog/spec.md (regular_blog).
+-- This migration changes what models are told. enrichment_key.research_may_say_no stays as it is until the code that
+-- holds a NO to its evidence is live and no longer reads it.
+INSERT INTO srt (domain, code, label, description, sort_order) VALUES
+  ('UNKNOWN_REASON', 'NO_EVIDENCE', 'NO without evidence', 'The model answered NO and named nothing published that shows it, so its answer is not used', 4);
+
+UPDATE enrichment_key SET description = 'Answers: Can customers buy or pay online? YES when the dossier shows a cart, a buy button, or a payment page that works on the researched site''s own pages. A shop on another site, even one the company runs, is not it: that site is a company_site fact. NO when the company says that it takes no orders or payments online, or tells customers to order or pay by phone, by mail, or in person, and no checkout is shown. A phone number or an address that says nothing about ordering or paying is no fact. Nothing found is no fact'
+ WHERE key = 'online_checkout';
+UPDATE rubric_criterion SET help = 'YES when the material shows a cart, a buy button, or a payment page that works on the company''s researched site. NO when the company says that it takes no orders or payments online, or tells customers to order or pay by phone, by mail, or in person, and no checkout is shown. That none was found is not a NO. Otherwise unknown.'
+ WHERE id = '00000000-0000-4000-8000-000000000220';
+
+UPDATE enrichment_key SET description = 'Answers: Do they send a newsletter? YES when the dossier shows one of these: a sign-up where anyone can ask to get the company''s newsletter, news, offers, or updates by email, whatever it is called and also when nothing shows that one was sent; an archive of issues with one from the last 12 months; or a statement by the company that it sends a newsletter. A newsletter that only existing customers can get is not a YES. A sign-up for an account, a waiting list, or text messages alone is not one, and neither is a blog, a contact form, a link to follow it on social media, or a newsletter of another business. NO when the company says that it sends no newsletter or has stopped sending it, or when the newest issue in its archive is older than the last 12 months, and no sign-up is shown. Nothing found is no fact'
+ WHERE key = 'newsletter';
+UPDATE rubric_criterion SET help = 'YES when the material shows a sign-up where anyone can ask to get the company''s newsletter, news, offers, or updates by email, whatever it is called; an archive of issues with one from the last 12 months; or a statement by the company that it sends a newsletter. A newsletter that only existing customers can get is not a YES, and neither is a sign-up for an account or for text messages alone, a blog, or a contact form. NO when the company says that it sends no newsletter or has stopped sending it, or when the newest issue in its archive is older than the last 12 months, and no sign-up is shown. That none was found is not a NO. Otherwise unknown.'
+ WHERE id = '00000000-0000-4000-8000-000000000228';
+
+UPDATE enrichment_key SET description = 'Answers: Do they publish articles regularly? A blog here is a blog, a news section, or articles that the company publishes on a site of its own, or on a page that it runs on Medium, Substack, or LinkedIn. YES when the dossier shows at least three dated posts from the last 12 months, the newest from the last six. NO when the dossier shows the dates of the posts and they are too few or too old for a YES, or when the company says that it has no blog. No fact when no blog was found, when the posts show no dates, when a blog is there but its posts could not be read, when newer posts than the dossier gives may exist, or when the dossier says nothing about a blog. Short posts on social media are not articles, and neither are articles about the company on the site of another business. Nothing found is no fact. When a blog was found, source_url is the address of the blog, and notes say where it is (its own site, Medium, Substack, or LinkedIn) and the date of the newest post, for a YES and for a NO'
+ WHERE key = 'regular_blog';
+UPDATE rubric_criterion SET help = 'A blog, a news section, or articles that the company publishes on a site of its own, or on a page that it runs on Medium, Substack, or LinkedIn. YES when the material shows at least three dated posts from the last 12 months, the newest from the last six. NO when it shows the dates of the posts and they are too few or too old for a YES, or when the company says that it has no blog. That none was found is not a NO. Unknown when the posts show no dates, when a blog is there but its posts could not be read, when newer posts than the material gives may exist, or when the material says nothing about a blog. Short posts on social media are not articles. Say where the blog is.'
+ WHERE id = '00000000-0000-4000-8000-000000000229';
+
+-- The question about a form had a NO for pages that show none, and no help for a model that judges it with no fact.
+UPDATE enrichment_key SET description = 'Answers: Can customers send a request or sign up through a form on their own site? YES when the dossier shows a contact, quote, sign-up, or booking form that a customer fills in on the company''s own pages. A link to another site''s form is not it. NO when the company sends customers elsewhere for it: it tells them to call or email for a request, or links them to a form on another site, and shows no form of its own. A phone number or an email address that says nothing about requests is no fact. That the pages show no form is no fact. Nothing found is no fact'
+ WHERE key = 'contact_form_on_site';
+UPDATE rubric_criterion SET help = 'YES when the material shows a contact, quote, sign-up, or booking form that a customer fills in on the company''s own pages. A link to another site''s form is not a YES. NO when the company tells customers to call or email for a request, or links them to a form on another site, and no form of its own is shown. That none was found is not a NO. Otherwise unknown.'
+ WHERE id = '00000000-0000-4000-8000-000000000219';
+
+-- An old newest item shows a NO only when the list was read to its top: a page that was read in part, as by a search engine,
+-- may hold newer ones (www.bravoroof.com, 2026-12-22).
+UPDATE enrichment_key SET description = replace(description, 'when its items show no dates or could not be read,', 'when its items show no dates or could not be read, when newer items than the dossier gives may exist,')
+ WHERE key = 'recent_announcements';
+UPDATE rubric_criterion SET help = replace(help, 'when its items show no dates or could not be read,', 'when its items show no dates or could not be read, when newer items than the material gives may exist,')
+ WHERE id = '00000000-0000-4000-8000-000000000231';
+
+-- specs/135-online-quotes/spec.md, decision 9 (Ed, 2026-12-22): the question asks for the cost of the customer's own order or
+-- job. A starting price, a range, a typical cost, and a figure for the industry no longer count as a YES.
+UPDATE enrichment_key SET description = 'Answers: Can customers find out online what their own order or job will cost? YES when the dossier shows that a customer learns the price of what they want at once, on the company''s own pages or in a shop or a tool that they link to or embed: set prices for things it sells (a price list, a menu with prices, a price on a product or a service, a plan with its price), or a calculator or a form that gives a price at once for what the customer enters. One is enough, also when other things it sells are quoted by staff. These are not a YES, because they do not tell customers what their own order or job will cost: a starting price ("from $99"), a price range, a typical or average cost, also of the company''s own jobs, a price by the hour or by the square foot with no total, a figure for the industry or the area, a discount, a coupon, and a "free estimate". A form whose price or estimate staff send later is not a YES either. Prices that only existing customers can see, as behind a customer login, are not a YES and say nothing about others. NO when the dossier shows that the company tells customers to call, email, visit, or send a form for a price, a quote, or an estimate, or says that it gives none online, and shows no set price and no tool that gives one; a starting price, a range, or a typical cost beside such an instruction is still a NO. Such a figure with no such instruction is no fact, and neither is a phone number or a contact form that says nothing about prices. Nothing found is no fact'
+ WHERE key = 'online_quotes';
+UPDATE rubric_criterion SET prompt = 'Can customers find out online what their own order or job will cost?', help = 'The customer is anyone, also a person who is not yet a customer. YES when a customer learns the price of what they want at once, on the company''s own pages or in a shop or a tool that they link to or embed: set prices for things it sells (a price list, a menu with prices, a price on a product or a service, a plan with its price), or a calculator or a form that gives a price at once for what the customer enters. One is enough. A starting price ("from $99"), a price range, a typical or average cost, also of the company''s own jobs, a price by the hour or by the square foot with no total, a figure for the industry or the area, a discount, and a "free estimate" are not a YES, and neither is a form whose price staff send later. Prices that only existing customers can see are never a YES. NO when the company tells customers to call, email, visit, or send a form for a price, a quote, or an estimate, or says that it gives none online, and no set price and no tool that gives one is shown, also when a range or a typical cost is. That none was found is not a NO. Otherwise unknown.'
+ WHERE id = '00000000-0000-4000-8000-000000000226';

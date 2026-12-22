@@ -499,11 +499,11 @@ class ResearchedQuestions(unittest.TestCase):
         self.assertEqual((question["enrichment_key"], question["company_wide"]), ("regular_blog", 1))
         self.assertEqual(question["prompt"], "Do they publish articles regularly?")
         self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
-        self.assertIn("for this key alone, none found is a NO", key["description"])
+        self.assertIn("Nothing found is no fact", key["description"])  # specs/140-published-evidence/spec.md
         self.assertIn("notes say where it is", key["description"])
         self.assertEqual(key["research_may_say_no"], 1)
         # A model that judges the question when there is no fact is told the same rule.
-        self.assertIn("a blog was looked for and none was found", ai.criteria_text([question]))
+        self.assertIn("That none was found is not a NO", ai.criteria_text([question]))
         for value in ("YES", "NO"):
             answer = scoring.fact_answer(question, {"regular_blog": value}, {"regular_blog": key["value_type"]})
             self.assertEqual(answer and answer["value"], value)
@@ -570,7 +570,6 @@ class ResearchedQuestions(unittest.TestCase):
         key = database.execute("SELECT * FROM enrichment_key WHERE key = 'newsletter' AND active = 1").fetchone()
         self.assertEqual((question["enrichment_key"], question["company_wide"]), ("newsletter", 1))
         self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
-        self.assertEqual(key["research_may_say_no"], 0)  # a NO comes only from a person
         # A model that judges the question when there is no fact is told the same rule (FR-003).
         self.assertIn("whatever it is called", ai.criteria_text([question]))
         for value in ("YES", "NO"):  # the NO is a person's
@@ -578,25 +577,24 @@ class ResearchedQuestions(unittest.TestCase):
             self.assertEqual(answer and answer["value"], value)
         self.assertIsNone(scoring.fact_answer(question, {}, {"newsletter": key["value_type"]}))  # nothing found: no answer
 
-    def test_research_records_checkout_only_as_yes(self) -> None:
-        """specs/131-research-yes-only/spec.md, FR-001."""
-        database = sqlite3.connect(":memory:")
-        self.addCleanup(database.close)
-        for file in sorted(f for f in (ROOT / "db" / "carmen").glob("[0-9]*.sql") if not f.name.endswith(".base.sql")):
-            database.executescript(file.read_text())
-        rows = database.execute("SELECT key FROM enrichment_key WHERE research_may_say_no = 0 ORDER BY key").fetchall()
-        self.assertEqual([row[0] for row in rows], ["newsletter", "online_checkout"])  # specs/137-newsletter/spec.md, FR-001
-
-    def test_a_model_is_told_that_only_a_person_answers_no_to_a_yes_only_question(self) -> None:
-        """specs/131-research-yes-only/spec.md, FR-007: every question tied to such a key says it in its help."""
+    def test_every_question_with_a_rule_holds_a_no_to_published_evidence(self) -> None:
+        """specs/140-published-evidence/spec.md, FR-001: a yes-or-no question that states when it is NO also states that nothing
+        found is not one, and so does its fact. No question and no fact is an exception."""
         database = gen_models.database(gen_models.migrations(), triggers=True)
         self.addCleanup(database.close)
-        found = database.execute("SELECT c.* FROM rubric_criterion c JOIN enrichment_key k ON k.key = c.enrichment_key WHERE k.research_may_say_no = 0")
-        questions = [dict(zip([column[0] for column in found.description], row)) for row in found.fetchall()]
-        self.assertTrue(questions)
-        for question in questions:
-            self.assertIn("Never NO", ai.criteria_text([question]))
-            self.assertIn("only a person records a NO", ai.question_text(question))
+        sql = (
+            "SELECT c.prompt, c.help, k.description FROM rubric_criterion c JOIN enrichment_key k ON k.key = c.enrichment_key"
+            " WHERE c.active = 1 AND c.answer_type = 'YES_NO' AND k.value_type = 'YES_NO' AND c.section = 'NEED' AND c.help IS NOT NULL ORDER BY c.id"
+        )
+        found = database.execute(sql).fetchall()
+        self.assertEqual(len(found), 9)
+        for prompt, help_text, description in found:
+            self.assertRegex(description, r"(?i)nothing found is no fact|no statement found is no fact", prompt)
+            self.assertIn("NO when", help_text, prompt)
+            self.assertIn("Otherwise unknown" if "none was found" not in help_text.lower() else "none was found is not a NO", help_text, prompt)
+        words = " ".join(str(value) for row in database.execute("SELECT description FROM enrichment_key UNION ALL SELECT help FROM rubric_criterion") for value in row)
+        for exception in ("none found is a NO", "Never NO", "only a person records", "Research records only YES"):
+            self.assertNotIn(exception, words)
 
 
 if __name__ == "__main__":

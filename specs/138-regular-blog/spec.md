@@ -12,6 +12,8 @@ Author: Ed Jenkins
 
 **Status**: Built: Part 1 (migration `0098`) and Part 2 (the prompts, the text of a page, and the explanation of an answer); the real runs on the preview are in the pull request of Part 2.
 
+**Changed later**: The NO for a blog that was not found (decision 2, FR-006) is replaced by `specs/140-published-evidence/spec.md` (Ed, 2026-12-22): it is unknown.
+
 **Input**: Issue #326. In the real runs of 2026-12-09 most models left the question "Do they publish articles on their site regularly?" (`00000000-0000-4000-8000-000000000229`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. It is the question of the offering Blog.
 
 ## Decisions (Ed, 2026-12-22)
