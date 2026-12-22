@@ -807,6 +807,36 @@ class WorkersAIAdapter(unittest.TestCase):
         first, second = model.calls[0][1]["max_tokens"], model.calls[1][1]["max_tokens"]
         self.assertEqual((result["dossier"], second, result["input_tokens"]), ("Dossier", first * 2, 300))
 
+    def test_an_answer_that_runs_on_in_blank_space_is_asked_for_again_with_the_same_room(self):
+        """What gpt-oss-120b did with the facts of gtplumber.com (specs/134-workers-ai-runaway/spec.md)."""
+        blank = '{"facts": [{"key": "location", "value":' + "\n  \r\n" * 500
+        model = FakeModel(chat("Dossier"), chat(blank, finish="length"), chat('{"facts": []}'))
+        with self.assertLogs("carmen", level="INFO") as logs:
+            result = asyncio.run(ai.WorkersAI(model, FakeSite(self.WEB)).run_research(None, "@cf/openai/gpt-oss-120b", COMPANY, "s", KEYS, 8))
+        self.assertEqual([sent["max_tokens"] for _, sent in model.calls], [16000, ai.JSON_TOKENS, ai.JSON_TOKENS])
+        self.assertEqual((result["facts"], result["input_tokens"]), ([], 300))
+        self.assertIn("carmen_workers_ai_ran_on", " ".join(logs.output))
+        self.assertEqual(sum("carmen_workers_ai_reply" in line for line in logs.output), 3)
+        # Twice in a row fails the run, and three replies are paid for.
+        model = FakeModel(chat("Dossier"), chat(blank, finish="length"), chat(blank, finish="length"))
+        with self.assertLogs("carmen", level="INFO"), self.assertRaisesRegex(ai.RunError, "cut off") as caught:
+            asyncio.run(ai.WorkersAI(model, FakeSite(self.WEB)).run_research(None, "@cf/openai/gpt-oss-120b", COMPANY, "s", KEYS, 8))
+        self.assertEqual(caught.exception.usage["input_tokens"], 300)
+        self.assertFalse(ai.ran_on(chat(blank)))
+        self.assertFalse(ai.ran_on(chat(None, finish="length")))
+
+    def test_the_prompts_for_json_state_its_form(self):
+        """A model held to a JSON schema that its prompt does not mention may write blank space without end."""
+        self.assertIn('{"facts": [{"key"', ai.render("facts", dossier="d", keys="k"))
+        self.assertIn('{"answers": [{"criterion_id"', ai.render("scoring", criteria="c", material="m"))
+
+    def test_a_failure_names_the_request(self):
+        async def gone(env: Any, model_id: str, body: Row) -> Row:
+            raise ai.RunError("Workers AI gave up on the model: it did not answer in time")
+
+        with self.assertRaisesRegex(ai.RunError, r"in time \(the request for the dossier\)"):
+            asyncio.run(ai.WorkersAI(gone, FakeSite(self.WEB)).run_research(None, "m", COMPANY, "s", KEYS, 8))
+
     def test_a_second_try_never_asks_for_more_than_the_window_holds(self):
         for prompt, asked in (("x" * 3 * 14_000, [6000, 10_000]), ("x" * 3 * 19_000, [6000])):
             body = {"messages": [{"role": "user", "content": prompt}], "max_tokens": 6000}
