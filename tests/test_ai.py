@@ -151,6 +151,23 @@ class CleanFacts(unittest.TestCase):
             facts = ai.clean_facts([{"key": "phone_answered_any_hour", "value": "YES"}], {"phone_answered_any_hour": "YES_NO"}, report)
             self.assertEqual(len(facts), int(kept), report)
 
+    def test_a_link_shows_no_activity_and_no_claimed_profile(self):
+        """specs/140-published-evidence/spec.md, FR-015: the links of bravoroof.com and www.katzsdelicatessen.com got a YES each."""
+        social, maps = "social_media_active", "google_business_profile"
+        for key, report, kept in (
+            (social, "**Other sites** \u2013 Social\u2011media links: Facebook, Instagram, and YouTube.\n**Blog**\nNewest post December 1, 2026.", False),
+            (social, "**Social media**\nThe newest post on Facebook is from May 3, 2026.", False),
+            (social, "**Social media**\nThe newest post on Facebook is from December 3, 2026.", True),
+            (maps, "The location page has a link to Google Maps.", False),
+            (maps, "The listing on Google Maps shows hours, photos, and 235 reviews.", False),
+            (maps, "The profile on Google Maps is likely claimed.", False),
+            (maps, "The profile on Google Maps is unclaimed.", False),
+            (maps, "The owner replies to reviews on Google Maps.", True),
+            (maps, "Its Google Business Profile is claimed.", True),
+        ):
+            with unittest.mock.patch.object(ai, "today", return_value="2026-12-22"):
+                self.assertEqual(len(ai.clean_facts([{"key": key, "value": "YES"}], {key: "YES_NO"}, report)), int(kept), report)
+
     def test_an_old_post_shows_no_no_beside_a_newer_item(self):
         # specs/140-published-evidence/spec.md, FR-004: www.katzsdelicatessen.com, whose own post of 2022 stands among newer stories.
         since, own = "2025-12-22", "Its own newest post, a new menu, is from January 12, 2022"

@@ -2,7 +2,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-"""When a model's NO, or its YES about recent posts or the phone, is an answer (specs/140-published-evidence/spec.md). Pure.
+"""When a model's NO, or its YES about recent posts, the phone, or a Google listing, is an answer (specs/140-published-evidence/spec.md). Pure.
 
 A NO needs something that the company published and that shows it. That nothing was found shows nothing. So a model gives
 with every NO the words that show it, copied from what it read, and code holds the NO to them: the words must be there, and
@@ -84,6 +84,8 @@ _KINDS_AS_TEXT = {
     "phone_answered_any_hour": r"\b\d{1,2}(?::\d\d)? ?(?:am|pm|a|p|a\.m|p\.m)\b|\b(?:hours|closed|voicemail|after-hours|business days?)\b",
     "newsletter": r"\b(?:newsletters?|e-?mail updates?|mailing list|issues?|subscri\w+)\b",
     "regular_blog": r"\b(?:19|20)\d\d\b|\b(?:we|our)\b",
+    "social_media_active": r"\b(?:19|20)\d\d\b|\b(?:we|our)\b",
+    "google_business_profile": r"\bunclaimed\b|\b(?:own|claim) this business\b",
 }
 KINDS = {key: re.compile(pattern, re.ASCII) for key, pattern in _KINDS_AS_TEXT.items()}
 
@@ -125,17 +127,19 @@ def news_is_old(words: str, read: list[str], since: str) -> bool:
     return bool(named) and all(day <= since for day in [*named, *news])
 
 
-# A report is read in parts, which start at a heading. Only a part about posts or news dates one.
+# A report is read in parts, which start at a heading. Only a part about posts or news dates one, and only a part about social
+# media dates a post there.
 _HEADING = re.compile(r"\n(?=\s*(?:#{1,6} |\*\*))")
-_POSTS = re.compile(r"\b(?:blogs?|articles?|posts?|press|news|newsroom|announce\w*|releases?)\b")
+POSTS = re.compile(r"\b(?:blogs?|articles?|posts?|press|news|newsroom|announce\w*|releases?)\b")
+SOCIAL = re.compile(r"\b(?:social[- ]media|facebook|instagram|linkedin|twitter|youtube|tiktok|bluesky|threads|mastodon|pinterest)\b")
 
 
-def is_recent(source: object, since: str, today: str, given: tuple[str, ...] = ()) -> bool:
-    """True when a part of what was read that is about posts or news states a date after since and before today: a YES about
+def is_recent(source: object, since: str, today: str, given: tuple[str, ...] = (), about: re.Pattern[str] = POSTS) -> bool:
+    """True when a part of what was read that is about posts or news, or about social media, states a date after since and before today: a YES about
     recent posts needs one. A date in given, which the prompt told the model, is no post's date, and neither is today. A month
     with no day counts when any of its days is after since."""
     parts = _HEADING.split(source) if isinstance(source, str) else []
-    named = {day for part in parts if _POSTS.search(plain(part)) for sentence in stated(part) for day in dates(sentence)}
+    named = {day for part in parts if about.search(plain(part)) for sentence in stated(part) for day in dates(sentence)}
     return any(day < today and (since < day or (day.endswith("-01") and since[:7] == day[:7])) for day in named.difference(given))
 
 
@@ -161,3 +165,14 @@ def is_any_hour(source: object) -> bool:
     return any(
         _CALLS.search(said) and (not some_days and _ANY_HOUR.search(said) or _AFTER_HOURS.search(said) and "voicemail" not in said) for said in read
     )
+
+
+# What shows that a business runs its listing on Google Maps. Hours, photos, and reviews do not: Google and its users add them.
+_CLAIMED = re.compile(r"\b(?:claimed|verified)\b|\bowner (?:has |also )?(?:repl|respon|answer)\w*|\b(?:repl|respon)\w* (?:from|by) (?:the|its) (?:owner|business|company)\b")
+_GUESSED = re.compile(r"\b(?:likely|probably|possibly|perhaps|appears?|seems?|may|might|could|suggests?|implies|unclear|whether)\b")
+
+
+def is_claimed(source: object) -> bool:
+    """True when a sentence of what was read says that the listing of the business on Google is claimed. A link to Google Maps
+    shows no claim, and neither does a guess."""
+    return any("google" in said and _CLAIMED.search(said) and not _GUESSED.search(said) for said in stated(source))
