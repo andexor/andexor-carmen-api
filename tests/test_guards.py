@@ -498,6 +498,17 @@ class ResearchedQuestions(unittest.TestCase):
         rows = database.execute("SELECT key FROM enrichment_key WHERE research_may_say_no = 0").fetchall()
         self.assertEqual([row[0] for row in rows], ["online_checkout"])
 
+    def test_a_model_is_told_that_only_a_person_answers_no_to_a_yes_only_question(self) -> None:
+        """specs/131-research-yes-only/spec.md, FR-007: every question tied to such a key says it in its help."""
+        database = gen_models.database(gen_models.migrations(), triggers=True)
+        self.addCleanup(database.close)
+        found = database.execute("SELECT c.* FROM rubric_criterion c JOIN enrichment_key k ON k.key = c.enrichment_key WHERE k.research_may_say_no = 0")
+        questions = [dict(zip([column[0] for column in found.description], row)) for row in found.fetchall()]
+        self.assertTrue(questions)
+        for question in questions:
+            self.assertIn("Never NO", ai.criteria_text([question]))
+            self.assertIn("only a person records a NO", ai.question_text(question))
+
 
 if __name__ == "__main__":
     unittest.main()
