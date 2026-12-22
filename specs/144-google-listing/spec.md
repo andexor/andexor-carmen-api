@@ -8,7 +8,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-22
 
-**Status**: Built. Five real runs on the preview gave no wrong answer and no YES. FR-008 to FR-010 follow from the last two; a run with them is still to be made.
+**Status**: Built. Seven real runs on the preview gave no wrong answer. The first five gave no YES; the last two, on splatterdash.com with FR-008 to FR-010, both recorded the claimed listing as a YES.
 
 **Input**: Issue #319. The question "Is the business listed on Google Maps with a claimed profile?" (`00000000-0000-4000-8000-000000000221`) has had a fact key and a check of its YES since migration `0103` (`specs/140-published-evidence/spec.md`, FR-015), but no research prompt asked for the listing. None of the 33 reports of real models on the preview named one. [The review and plan](https://claude.ai/artifact/GXcKxnniSBuj1Z453YMrey) compares research with the Google APIs and DataForSEO.
 
