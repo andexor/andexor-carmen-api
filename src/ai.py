@@ -279,7 +279,10 @@ def criteria_text(criteria: list[Row]) -> str:
 
 CLAUDE_URL = "https://api.anthropic.com/v1/messages"
 CLAUDE_VERSION = "2026-10-21"
-CLAUDE_MAX_TOKENS = 16000
+CLAUDE_MAX_TOKENS = 16000  # thinking counts toward it
+# How much Claude thinks and checks. Named in every request, because the default differs by model: high on Sonnet 5.5,
+# medium on Sonnet 5.6 and Haiku 5.5 (specs/145-upgrade-sonnet-5-6/spec.md).
+CLAUDE_EFFORT = "medium"
 WEB_SEARCH_TOOL = "web_search_20260209"
 DEFAULT_MAX_SEARCHES = 16  # each search is billed; the setting ai.research.max_searches overrides this
 MAX_PAUSES = 3
@@ -344,6 +347,7 @@ def claude_search_body(model_id: str, prompt: str, max_searches: int) -> Row:
         # "direct": Claude calls the search itself, with no code of its own in between (dynamic filtering). In real runs
         # that code met the search limit and lost every result, and no error block said so (specs/072-add-ai-models/spec.md).
         "tools": [{"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": max_searches, "allowed_callers": ["direct"]}],
+        "output_config": {"effort": CLAUDE_EFFORT},
     }
 
 
@@ -352,12 +356,13 @@ def claude_json_body(model_id: str, prompt: str, schema: Row) -> Row:
         "model": model_id,
         "max_tokens": CLAUDE_MAX_TOKENS,
         "messages": [{"role": "user", "content": prompt}],
-        "output_config": {"format": {"type": "json_schema", "schema": schema}},
+        "output_config": {"effort": CLAUDE_EFFORT, "format": {"type": "json_schema", "schema": schema}},
     }
 
 
 def claude_check(status: int, reply: Row) -> None:
-    """Raise RunError unless the reply is a complete answer. The message is safe to store and show."""
+    """Raise RunError unless the reply is a complete answer, or BadOutput, which is asked for once more, when
+    it does not match the schema. The message is safe to store and show."""
     if status != 200:
         problem: Any = reply.get("error") if isinstance(reply.get("error"), dict) else {}
         # The provider's own message stays in the log. Only its error type is shown.
@@ -368,6 +373,9 @@ def claude_check(status: int, reply: Row) -> None:
         raise RunError("Claude declined the request")
     if reason == "max_tokens":
         raise RunError("Claude's answer was cut off at the token limit")
+    if reason == "schema_enforcement_failed":
+        # From Sonnet 5.6 on. What came back can be cut short, so none of it is read. The same request can succeed.
+        raise BadOutput("Claude's answer does not match the schema")
     # Only a reason that is known to mean a complete answer, or a pause, counts (specs/078-audit6-patterns/spec.md).
     if reason not in ("end_turn", "stop_sequence", "pause_turn"):
         raise RunError(f"Claude's answer is not complete (stop reason {str(reason)[:60]})")
@@ -444,7 +452,11 @@ def json_list(text: str, key: str) -> list[Any]:
 
 
 def claude_json(reply: Row, key: str) -> list[Any]:
-    return json_list(claude_text(reply), key)
+    """The list under the key. The JSON is the last text block of a reply that has a schema."""
+    content: Any = reply.get("content")
+    blocks = [cast(Row, item) for item in cast(list[Any], content) if isinstance(item, dict)] if isinstance(content, list) else []
+    texts = [str(block.get("text") or "") for block in blocks if block.get("type") == "text"]
+    return json_list(texts[-1] if texts else "", key)
 
 
 async def research_inputs(env: Any, setting: str, default: int, most: int) -> tuple[str, list[Row], int]:
@@ -526,8 +538,8 @@ class Claude:
         the costly part, and it is not repeated for this."""
         body = claude_json_body(model_id, render("facts", dossier=dossier, keys=keys_text(keys)), FACTS_SCHEMA)
         for attempt in (1, 2):
-            replies = await self.ask(env, body, paid)
             try:
+                replies = await self.ask(env, body, paid)
                 return claude_json(replies[-1], "facts")
             except BadOutput:
                 if attempt == 2:
