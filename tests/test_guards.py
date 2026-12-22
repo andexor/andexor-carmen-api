@@ -164,6 +164,7 @@ class Guards(unittest.TestCase):
         units, rest = text.split("\n  units:\n")[1].split("\n  smoke:\n")
         smoke, rest = rest.split("\n  check:\n")
         check, production = rest.split("\n  production:\n")
+        check = check.split("\n  # Nobody waits")[0]
         self.assertIn("if: ${{ !cancelled() && needs.plan.outputs.test != 'none' }}", units)
         self.assertIn("if: ${{ !cancelled() && needs.units.result == 'success' && needs.plan.outputs.test != 'units' }}", smoke)
         self.assertIn("name: Preview and smoke test\n    needs: [plan, units, smoke]\n    if: ${{ always() }}\n", check)
@@ -171,14 +172,15 @@ class Guards(unittest.TestCase):
         self.assertIn("needs.check.result == 'success' && needs.plan.outputs.deploy != 'false'", production)
         script = textwrap.dedent(check.split("run: |\n")[1])
         for ran, passes in {
-            "all success success": True,
+            "full success success": True,
+            "short success success": True,
             " success success": True,  # the plan is not known, so everything ran
             "units success skipped": True,
             "none skipped skipped": True,
-            "all success skipped": False,
-            "all success failure": False,
-            "all success cancelled": False,
-            "all failure skipped": False,
+            "full success skipped": False,
+            "full success failure": False,
+            "full success cancelled": False,
+            "full failure skipped": False,
             "units failure skipped": False,
             "none skipped failure": False,
             " success skipped": False,
@@ -221,39 +223,62 @@ class Guards(unittest.TestCase):
                 return run("tools/plan.sh", event, at, **answers).split("\n")
 
             run("git", "init", "-b", "main")
-            start = commit("one.py", "guide.md")
+            start = commit("src/one.py", "guide.md")
             run("git", "update-ref", "refs/remotes/origin/main", start)
             for names, kind in {
                 ("README.md", "specs/142-x/spec.md", "doc/uml/a.puml", "reports/a.txt", ".specify/memory/constitution.md", "NOTICE"): "text",
                 ("a file with spaces.md",): "text",
-                ("README.md", "src/prompts/research.md"): "code",
-                ("src/templates/email/digest.txt",): "code",
-                ("db/README.md",): "code",
-                ("wrangler.jsonc",): "code",
-                ("uv.lock",): "code",
-                ("a-new-file",): "code",
-                (".github/workflows/ci.yml",): "code",
+                ("README.md", "src/prompts/research.md"): "short",
+                ("src/templates/email/digest.txt",): "short",
+                ("src/app.py", "tests/test_app.py", "specs/143-x/spec.md"): "short",
+                ("src/app.py", "db/carmen/0001_init.sql"): "full",
+                ("deploy-prev.sh",): "full",
+                ("tools/plan.sh.new",): "full",
+                ("db/README.md",): "full",
+                ("wrangler.jsonc",): "full",
+                ("uv.lock",): "full",
+                ("a-new-file",): "full",
+                (".github/workflows/ci.yml",): "full",
             }.items():
                 run("git", "checkout", "-q", "--detach", start)
                 at = commit(*names)
                 self.assertEqual(run("tools/changed.sh", start, at), kind, names)
-                self.assertEqual(plan("pull_request", at), ["test=units" if kind == "text" else "test=all", "deploy=false"], names)
+                self.assertEqual(plan("pull_request", at), [f"test={'units' if kind == 'text' else kind}", "deploy=false"], names)
             run("git", "checkout", "-q", "--detach", start)
-            run("git", "mv", "one.py", "one.md")
+            run("git", "mv", "src/one.py", "db.sql")
             run("git", "commit", "-m", "x")
-            self.assertEqual(run("tools/changed.sh", start, "HEAD"), "code")  # code that became text is gone
-            self.assertEqual(run("tools/changed.sh", start, start), "code")
-            self.assertEqual(run("tools/changed.sh", "0" * 40, start), "code")
+            self.assertEqual(run("tools/changed.sh", start, "HEAD"), "full")  # a file that moved counts in both places
+            self.assertEqual(run("tools/changed.sh", start, start), "full")
+            self.assertEqual(run("tools/changed.sh", "0" * 40, start), "full")
 
             run("git", "checkout", "-q", "--detach", start)
-            code = commit("two.py")
+            code = commit("db/two.sql")
             text = commit("README.md")
             self.assertEqual(plan("push", text, LIVE=code), ["test=units", "deploy=false"])
             # Production does not run the code that main held before the text, so it is tested and deployed now.
             for answers in ({"LIVE": start}, {"LIVE": code, "STATE": "failure"}, {"LIVE": code, "STATE": "in_progress"}, {"LIVE": code, "LOST": "1"}, {"LIVE": "null"}, {"LIVE": "0" * 40}):
-                self.assertEqual(plan("push", text, **answers), ["test=all", "deploy=true"], answers)
+                self.assertEqual(plan("push", text, **answers), ["test=full", "deploy=true"], answers)
             self.assertEqual(plan("push", code, LIVE=start, SAME="true"), ["test=none", "deploy=true"])
-            self.assertEqual(plan("push", code, LIVE=text), ["test=all", "deploy=true"])  # an older commit than production runs
+            self.assertEqual(plan("push", code, LIVE=text), ["test=full", "deploy=true"])  # an older commit than production runs
+            app = commit("src/three.py")
+            self.assertEqual(plan("push", app, LIVE=text), ["test=short", "deploy=true"])
+            self.assertEqual(plan("push", app, LIVE=start), ["test=full", "deploy=true"])  # with a migration that never went live
+            for event in ("schedule", "workflow_dispatch"):
+                self.assertEqual(plan(event, text, LIVE=code), ["test=full", "deploy=false"])
+
+    def test_the_short_smoke_test_calls_each_part_that_only_the_worker_has(self):
+        # specs/143-short-smoke-test/spec.md
+        script = (ROOT / "deploy-prev.sh").read_text()
+        short = script.split('\necho "Smoke test..."\n')[1].split('\nif [[ -n "${SHORT}" ]]; then\n')[0]
+        for part in ("with no credentials", "expect 409", '\ndocument "${ID}"\n', "\nstub_on\n", "pipeline_auto_run", "\nstub_off\n", "\nrescored\n", ".time_zone", "scheduler/run?pipeline=true"):
+            self.assertIn(part, short)
+        self.assertLess(script.index("./health.sh preview"), script.index('\necho "Smoke test..."\n'))
+        self.assertIn("\n./deploy-prev.sh\n", (ROOT / "deploy-prod.sh").read_text())  # by hand it is the full one
+
+    def test_a_preview_ahead_of_the_repo_is_told_from_a_broken_one(self):
+        files = [(number, f"{number:04}_x", pathlib.Path("x")) for number in (1, 2)]
+        for applied, expected in (({1, 2, 3}, True), ({1, 2}, False), ({1}, False), (set[int](), False), ({1, 2, 4}, False), ({2, 3, 4}, False)):
+            self.assertEqual(migrate.ahead(applied, files), expected, applied)
 
     def test_only_a_merge_that_changed_no_file_and_passed_counts_as_tested(self):
         # tools/tested.sh on a small repository, with a stand-in for gh that answers from its environment.

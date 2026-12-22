@@ -4,13 +4,15 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-# Is the difference between two commits text alone? Prints "text" or "code", and the reason to stderr
-# (specs/142-skip-smoke-for-text/spec.md).
+# How much testing does the difference between two commits need? Prints one word, and the reason to stderr
+# (specs/142-skip-smoke-for-text/spec.md, specs/143-short-smoke-test/spec.md):
 #
-# Text is a file that is listed here: nothing deploys it, and no script of the smoke test reads it. Every
-# other file is code, also one of a kind that nobody thought of. So a prompt (src/prompts/*.md), an email
-# template, a migration, and a lock file are code. Whatever is not known is "code" too: no difference at
-# all, and a commit that Git does not have.
+#   text   Only text differs: files that nothing deploys and that no script of the smoke test reads.
+#   short  Only text, the app in src/, and the tests in tests/ differ: the short smoke test is enough.
+#   full   Anything else: a migration, the configuration, a dependency, the pipeline, or its scripts.
+#
+# Both lists are here, and a file on neither is "full", also one of a kind that nobody thought of. So is
+# whatever is not known: no difference at all, and a commit that Git does not have.
 #
 # Usage: ./tools/changed.sh <from> <to>
 #
@@ -32,15 +34,17 @@ cd "$(dirname "$0")/.."
 FILES=$(mktemp)
 trap 'rm -f "${FILES}"' EXIT
 # A renamed file counts under both names.
-git diff --name-only --no-renames -z "${FROM}...${TO}" > "${FILES}" || answer code "${FROM} and ${TO} could not be compared: code."
-[[ -s "${FILES}" ]] || answer code "No file differs from ${FROM}: code."
+git diff --name-only --no-renames -z "${FROM}...${TO}" > "${FILES}" || answer full "${FROM} and ${TO} could not be compared: full."
+[[ -s "${FILES}" ]] || answer full "No file differs from ${FROM}: full."
+FOUND=text
 while IFS= read -r -d '' file; do
     case "${file}" in
         specs/* | doc/* | reports/* | .specify/*) ;;
         LICENSE | NOTICE | DCO | prompt.txt) ;;
-        */*) answer code "${file} is not on the list of text: code." ;;
+        src/* | tests/*) FOUND=short ;;
+        */*) answer full "${file} is on neither list: full." ;;
         *.md | *.adoc) ;;
-        *) answer code "${file} is not on the list of text: code." ;;
+        *) answer full "${file} is on neither list: full." ;;
     esac
 done < "${FILES}"
-answer text "Only text differs from ${FROM}."
+answer "${FOUND}" "What differs from ${FROM}: ${FOUND}."

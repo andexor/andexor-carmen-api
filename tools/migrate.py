@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
-"""Apply pending migrations to a Carmen D1 database. Usage: tools/migrate.py prev|prod [--dry-run]
+"""Apply pending migrations to a Carmen D1 database. Usage: tools/migrate.py prev|prod [--dry-run|--ahead]
 schema_migration decides what is pending. Each file runs in one batch with its own schema_migration
-row (INSERT OR IGNORE, because 0001 and 0002 insert theirs). Run preview first, then production."""
+row (INSERT OR IGNORE, because 0001 and 0002 insert theirs). Run preview first, then production. --ahead applies nothing: it prints
+ahead=true when the database holds migrations that this repo does not have after all of its own."""
 import hashlib
 import json
 import os
@@ -54,6 +55,11 @@ def pending(applied: set[int], files: list[Migration]) -> list[Migration]:
     if have != [m[0] for m in files[: len(have)]]:
         raise SystemExit(f"database has versions {have}, which are not the first {len(have)} migrations in the repo")
     return files[len(have):]
+
+
+def ahead(applied: set[int], files: list[Migration]) -> bool:
+    """The database holds every migration of the repo and then more: those of a pull request that is not merged."""
+    return len(applied) > len(files) and sorted(applied) == list(range(1, len(applied) + 1))
 
 
 CHECKSUM_FROM = 65  # the migration that adds schema_migration.checksum
@@ -139,7 +145,7 @@ def run(db_id: str, sql: str) -> list[dict[str, Any]]:
 
 
 def main() -> None:
-    args = [a for a in sys.argv[1:] if a != "--dry-run"]
+    args = [a for a in sys.argv[1:] if a not in ("--dry-run", "--ahead")]
     if len(args) != 1 or args[0] not in ENVIRONMENTS:
         raise SystemExit(__doc__)
     wanted = configured(args[0])
@@ -154,6 +160,9 @@ def main() -> None:
     has = run(db_id, "SELECT name FROM sqlite_master WHERE name='schema_migration'")
     rows = run(db_id, "SELECT * FROM schema_migration") if has else []  # every column: an older database has no checksum
     applied: set[int] = {r["version"] for r in rows}
+    if "--ahead" in sys.argv:
+        print(f"ahead={'true' if ahead(applied, migrations()) else 'false'}")
+        return
     todo = pending(applied, migrations())
     different = changed(rows, migrations())
     if different:

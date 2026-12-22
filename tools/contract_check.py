@@ -9,7 +9,10 @@ one with the specification the same Worker serves: the status must be documented
 have exactly the documented fields, and the body that was sent must fit the documented body. So a
 model that disagrees with the API fails the smoke test. See specs/032-openapi-models/spec.md.
 
-    python3 tools/contract_check.py <specification.json> <calls.jsonl>
+    python3 tools/contract_check.py <specification.json> <calls.jsonl> [--some]
+
+With --some the calls are those of the short smoke test (specs/143-short-smoke-test/spec.md): each is compared,
+and that others were not made is no problem.
 """
 
 import json
@@ -104,7 +107,8 @@ if __name__ == "__main__":
     except (OSError, ValueError, IndexError) as e:
         raise SystemExit(f"FAILED: the specification or the recorded calls could not be read: {e}") from e
     wrong_ones, count, exercised = problems_of(specification, recorded)
-    wrong_ones += [f"{name}: the smoke test never calls it with success, so its answer was not compared" for name in never_called(specification, exercised)]
+    if "--some" not in sys.argv[3:]:
+        wrong_ones += [f"{name}: the smoke test never calls it with success, so its answer was not compared" for name in never_called(specification, exercised)]
     for line in wrong_ones:
         print(f"FAILED: {line}")
     if wrong_ones:
