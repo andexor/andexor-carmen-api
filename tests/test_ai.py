@@ -324,7 +324,7 @@ class ClaudeRequests(unittest.TestCase):
             ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
-            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for one", "never conclude that customers cannot get a price online"):
+            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for a price", "call today for a free estimate", "publishes no price and tells customers to call for an estimate", "never conclude that customers cannot get a price online"):
                 self.assertIn(wanted, prompt)
 
     def test_both_research_prompts_ask_which_email_addresses_are_shown(self):
@@ -616,6 +616,12 @@ class Pages(unittest.TestCase):
         # specs/133-online-booking/spec.md, FR-006.
         links = [("/book", "Start"), ("/x", "Schedule a visit"), ("/facebook", "Facebook"), ("/legal", "All rights reserved"), ("https://calendly.com/a", "Book")]
         self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/book", "https://acme.com/x"])
+
+    def test_the_facts_prompt_takes_a_reported_instruction_as_evidence(self):
+        # specs/135-online-quotes/spec.md, FR-012.
+        prompt = ai.render("facts", dossier="d", keys="k")
+        self.assertIn("that is never a NO", prompt)
+        self.assertIn("An instruction that the dossier reports is something that was found", prompt)
 
     def test_a_pricing_page_of_the_same_site_is_read(self):
         # specs/135-online-quotes/spec.md, FR-006.
@@ -918,7 +924,7 @@ class WorkersAIAdapter(unittest.TestCase):
     WEB = {"https://acme.com": ("https://acme.com/", HOME), "https://acme.com/about": "<p>" + "About Acme. " * 20000 + "</p>"}
 
     def test_the_pages_are_sized_to_the_model(self):
-        self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 15000 * 3))
+        self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 14500 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/unknown/model"), ai.workers_ai_limits(self.LLAMA))
         self.assertEqual(ai.workers_ai_limits("@cf/deepseek-ai/deepseek-v4.1-flash-1017"), (16000, 40000 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/zai-org/glm-5.3"), (16000, 40000 * 3))
@@ -941,7 +947,7 @@ class WorkersAIAdapter(unittest.TestCase):
         self.assertIn("PAGE https://acme.com/about\nAbout Acme.", prompt)
         self.assertIn("Web Hosting", prompt)
         self.assertNotIn("555", prompt)
-        self.assertLess(len(prompt), (15000 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
+        self.assertLess(len(prompt), (14500 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
         self.assertEqual(first["max_tokens"], 6000)
         self.assertNotIn("response_format", first)
         self.assertEqual(second["response_format"]["json_schema"]["schema"], ai.FACTS_SCHEMA)
