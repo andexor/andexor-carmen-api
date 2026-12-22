@@ -59,7 +59,7 @@ A rejected value fails the statement with a message that names the table, column
 | `ANSWER_TYPE` | YES_NO, RATING, NUMBER, CHOICE |
 | `ANSWER_SOURCE` | MANUAL, AI |
 | `PROPOSAL_STATUS` | PROPOSED, ACCEPTED, REJECTED |
-| `UNKNOWN_REASON` | WEAK_EVIDENCE, NOT_SURE, PERSON_ONLY, NO_EVIDENCE |
+| `UNKNOWN_REASON` | WEAK_EVIDENCE, NOT_SURE, NO_EVIDENCE |
 | `ANSWER_BASIS` | STRONG, WEAK, FACT, NOT_RATED |
 | `APPLY_SKIP` | NEWER_APPLIED, PERSON_APPLIED, FAILED |
 | `KEPT_REASON` | ENTERED, CLEARED, FACT |
@@ -166,7 +166,6 @@ An unanswered criterion has no row. The scoring formulas are in master PRD secti
 | `value_type` | `YES_NO`, `NUMBER`, `RATING`, `DATE`, `CODE`, or `TEXT` (the `ENRICHMENT_VALUE_TYPE` domain), so the UI can show a toggle for a quick YES or NO |
 | `description` | What it means, and for a `CODE` key the allowed codes |
 | `sort_order`, `active` | Display order, and whether it is suggested |
-| `research_may_say_no` | No longer read, and to be dropped: every NO needs published evidence, for every key (`specs/140-published-evidence/spec.md`) |
 
 The table is a hint list, not a constraint. `enrichment_fact.key` has no foreign key to it, so a new key never needs a migration. The API suggests the well-known keys plus any key already used in `enrichment_fact`, for auto-complete. A fact that answers a rubric question is an exact value, usually YES or NO, so the matcher can use it without reading prose. Any fact can also carry optional `notes`. `source_detail` says where a fact came from, such as a URL or a tool name. `check_schemas.py` fails if a rubric question's hint is not a key in the table.
 

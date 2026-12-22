@@ -62,7 +62,7 @@ Readings of these decisions, made while building:
 
 ### Part 3: removals
 
-- **FR-011**: A migration drops `research_may_say_no`, turns the rows with the reason `PERSON_ONLY` into `NO_EVIDENCE`, and removes that code.
+- **FR-011**: Migration `0101` drops `research_may_say_no`, turns the rows with the reason `PERSON_ONLY` into `NO_EVIDENCE`, and removes that code. The note of such a row stays as it was written.
 
 ## The action of each endpoint
 
