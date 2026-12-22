@@ -287,6 +287,15 @@ class ClaudeRequests(unittest.TestCase):
         with self.assertRaises(ai.RunError):
             ai.render("scoring", criteria="c")  # material has no value
 
+    def test_both_research_prompts_ask_when_the_phone_is_answered(self):
+        # specs/132-phone-answered/spec.md, FR-004.
+        for prompt in (
+            ai.render("research", services="s", company="c", max_searches="5", site_owner=""),
+            ai.render("research-pages", services="s", company="c", pages="p", site_owner=""),
+        ):
+            for wanted in ("when the business answers its phone", "emergencies only", "voicemail after hours", "opening hours", "who may call it"):
+                self.assertIn(wanted, prompt)
+
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):
         # A page that shows its own unfilled template, and a value that names another placeholder.
         prompt = ai.render("research-pages", services="s", company="{{pages}}", pages="Hello {{ user.name }}", site_owner="")
@@ -726,7 +735,7 @@ class WorkersAIAdapter(unittest.TestCase):
         self.assertIn("PAGE https://acme.com/about\nAbout Acme.", prompt)
         self.assertIn("Web Hosting", prompt)
         self.assertNotIn("555", prompt)
-        self.assertLess(len(prompt), 16500 * 3 + 3000)
+        self.assertLess(len(prompt), (16500 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
         self.assertEqual(first["max_tokens"], 6000)
         self.assertNotIn("response_format", first)
         self.assertEqual(second["response_format"]["json_schema"]["schema"], ai.FACTS_SCHEMA)

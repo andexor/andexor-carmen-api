@@ -241,7 +241,7 @@ CLAUDE_URL = "https://api.anthropic.com/v1/messages"
 CLAUDE_VERSION = "2026-10-21"
 CLAUDE_MAX_TOKENS = 16000
 WEB_SEARCH_TOOL = "web_search_20260209"
-DEFAULT_MAX_SEARCHES = 5  # each search is billed; the setting ai.research.max_searches overrides this
+DEFAULT_MAX_SEARCHES = 16  # each search is billed; the setting ai.research.max_searches overrides this
 MAX_PAUSES = 3
 
 # post(env, body) sends one request and returns (HTTP status, the response as a dict).
