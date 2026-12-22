@@ -438,14 +438,14 @@ COMPANY = {"name": "Acme", "website": "https://acme.com", "phone": "555"}
 
 class ClaudeRequests(unittest.TestCase):
     def test_the_search_request_caps_searches_and_asks_for_no_fixed_shape(self):
-        body = ai.claude_search_body("claude-sonnet-5-5", "prompt", 5)
-        self.assertEqual(body["model"], "claude-sonnet-5-5")
+        body = ai.claude_search_body("claude-sonnet-5-6", "prompt", 5)
+        self.assertEqual(body["model"], "claude-sonnet-5-6")
         self.assertEqual(body["tools"], [{"type": ai.WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 5, "allowed_callers": ["direct"]}])
-        self.assertNotIn("output_config", body)  # web search returns citations, which a fixed JSON shape refuses
+        self.assertEqual(body["output_config"], {"effort": ai.CLAUDE_EFFORT})  # and no format: web search returns citations, which a fixed JSON shape refuses
 
     def test_the_json_request_has_a_schema_and_no_tools(self):
         body = ai.claude_json_body("m", "prompt", ai.ANSWERS_SCHEMA)
-        self.assertEqual(body["output_config"]["format"], {"type": "json_schema", "schema": ai.ANSWERS_SCHEMA})
+        self.assertEqual(body["output_config"], {"effort": ai.CLAUDE_EFFORT, "format": {"type": "json_schema", "schema": ai.ANSWERS_SCHEMA}})
         self.assertNotIn("tools", body)
 
     def test_every_object_in_a_schema_is_closed(self):
@@ -625,6 +625,10 @@ class ClaudeReplies(unittest.TestCase):
 
     def test_json_that_was_not_asked_for_is_bad_output(self):
         self.assertEqual(ai.claude_json(reply('{"answers": [1]}'), "answers"), [1])
+        last = [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "A note."}, {"type": "text", "text": '{"answers": [2]}'}]
+        self.assertEqual(ai.claude_json(reply(content=last), "answers"), [2])
+        with self.assertRaises(ai.BadOutput):
+            ai.claude_json(reply(content=[]), "answers")
         for text in ("not json", '{"other": []}', '{"answers": "x"}', "[]"):
             with self.assertRaises(ai.BadOutput, msg=text):
                 ai.claude_json(reply(text), "answers")
@@ -664,6 +668,21 @@ class ClaudeAdapter(unittest.TestCase):
         fake = FakeClaude(*[(200, paused)] * (ai.MAX_PAUSES + 1))
         with self.assertRaisesRegex(ai.RunError, "paused"):
             asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
+
+    def test_an_answer_that_does_not_match_the_schema_is_dropped_and_asked_for_once_more(self):
+        failed = reply('{"facts": [{"key": "has_', stop="schema_enforcement_failed")
+        fake = FakeClaude((200, searched("Dossier.", searches=2)), (200, failed), (200, reply('{"facts": []}')))
+        result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
+        self.assertEqual((result["facts"], result["search_count"], result["input_tokens"]), ([], 2, 360))  # one search, three requests paid
+        self.assertEqual(fake.bodies[1], fake.bodies[2])
+        with self.assertRaisesRegex(ai.RunError, "twice") as twice:
+            asyncio.run(ai.Claude(FakeClaude((200, searched("Dossier.")), (200, failed), (200, failed))).run_research(None, "m", COMPANY, "s", KEYS, 5))
+        self.assertEqual(twice.exception.usage["input_tokens"], 360)
+        # Scoring is asked for once more by the run (runs.call_twice), which does so for BadOutput. Even whole JSON is not read.
+        whole = reply('{"answers": []}', stop="schema_enforcement_failed")
+        with self.assertRaises(ai.BadOutput) as scored:
+            asyncio.run(ai.Claude(FakeClaude((200, whole))).score(None, {"model_id": "m"}, CRITERIA[:1], "x"))
+        self.assertEqual(scored.exception.usage["input_tokens"], 120)
 
     def test_unreadable_facts_are_asked_for_once_more_without_searching_again(self):
         fake = FakeClaude((200, searched("Dossier.", searches=2)), (200, reply("oops")), (200, reply('{"facts": []}')))
@@ -747,11 +766,11 @@ class ClaudeAdapter(unittest.TestCase):
     def test_scoring_is_one_request_with_a_fixed_shape(self):
         answers = {"answers": [{"criterion_id": "c1", "value": "YES", "probability": 0.8, "rationale": "It says so."}]}
         fake = FakeClaude((200, reply(json.dumps(answers))))
-        result = asyncio.run(ai.Claude(fake).score(None, {"model_id": "claude-sonnet-5-5"}, CRITERIA[:1], "MATERIAL TEXT"))
+        result = asyncio.run(ai.Claude(fake).score(None, {"model_id": "claude-sonnet-5-6"}, CRITERIA[:1], "MATERIAL TEXT"))
         self.assertEqual(result["answers"], answers["answers"])
         self.assertEqual(result["search_count"], 0)
         body = fake.bodies[0]
-        self.assertEqual(body["model"], "claude-sonnet-5-5")
+        self.assertEqual(body["model"], "claude-sonnet-5-6")
         self.assertIn("MATERIAL TEXT", body["messages"][0]["content"])
         self.assertIn('"criterion_id": "c1"', body["messages"][0]["content"])
         kept, dropped = ai.clean_answers(result["answers"], CRITERIA)
