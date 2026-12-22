@@ -195,6 +195,35 @@ class CleanFacts(unittest.TestCase):
         ):
             self.assertFalse(evidence.only_absence(words), words)
 
+    def test_a_no_rests_on_words_of_its_own_kind(self):
+        """specs/140-published-evidence/spec.md, FR-012: quotes of the real runs of 2026-12-22, and wordings that a NO rests on."""
+        for key, quote, shown in (
+            ("online_checkout", "the website does not currently support online purchases or payments", False),  # a reader's conclusion
+            ("online_checkout", "Please order by phone", True),
+            ("online_checkout", "Phone number: (404) 288-5786", False),
+            ("online_quotes", "Cut \u2013 $30+up", False),
+            ("online_quotes", "Most full roof replacements in Marietta fall between $14,000 and $20,000", False),
+            ("online_quotes", "Free, no\u2011obligation estimate", True),
+            ("online_quotes", "Request Your Free Quote", True),
+            ("online_quotes", "Get My Fair & Accurate Quote", True),
+            ("online_quotes", "Schedule a Complimentary Inspection", True),
+            ("online_quotes", "Free estimates provided", True),
+            ("online_quotes", "The company publishes no set price and tells customers to call for an estimate", True),
+            ("contact_form_on_site", "Phone number: (404) 288\u20115786.", False),
+            ("contact_form_on_site", "The only instruction is to call", True),
+            ("online_booking", "Group reservations are handled by phone", True),
+            ("online_booking", "no hours, voicemail notice, or call\u2011center description is provided", False),
+            ("own_domain_email", "The only email shown is acme@gmail.com", True),
+            ("own_domain_email", "Phone number: (404) 288-5786", False),
+            ("phone_answered_any_hour", "Hours listed: \u201cM\u2011F 10a\u20136p, Sa 7a\u20136p, Su Closed\u201d", True),
+            ("newsletter", "Our newsletter has been discontinued", True),
+            ("regular_blog", "The newest post (Nov 3 2025) is outside the last 12 months", True),
+            ("regular_blog", "A blog is linked in the menu", False),
+            ("in_metro_atlanta", "location: Englewood, FL", True),
+            (None, "location: Englewood, FL", True),
+        ):
+            self.assertEqual(ai.no_is_shown(key, quote, None, evidence.stated(quote)), shown, (key, quote))
+
     def test_long_text_is_cut(self):
         fact = ai.clean_facts([{"key": "k", "value": "x" * 5000}], {}, None)[0]
         self.assertEqual(len(fact["value"]), 2000)

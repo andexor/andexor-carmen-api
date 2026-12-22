@@ -53,6 +53,10 @@ Readings of these decisions, made while building:
 - **FR-009**: The column `enrichment_key.research_may_say_no` is no longer read. The counts of a run and of a model have `unknown_no_evidence` in place of `unknown_person_only`, and the reports have the finding `NO_EVIDENCE` in place of `PERSON_ONLY`.
 - **FR-010**: Real runs on the preview with Claude Sonnet 5.5, gpt-oss-120b, and Jev follow, and what they cost goes in the pull request of Part 2.
 
+### After the first real runs (2026-12-22)
+
+- **FR-012**: A denial of any kind is no evidence, not only "no" and "not found": "the website does not currently support online purchases" is a reader's conclusion. An offer such as "free, no-obligation estimate" is no denial. For the questions about one kind of published thing (`evidence.KINDS`: price, booking, form, checkout, email, phone, newsletter, blog) the quote must also be of that kind. For a price, a booking, or a form, the company asks customers to call, visit, or send a request; a price range, a starting price, or a phone number alone shows no NO. A new fact key whose NO rests on one kind of thing gets an entry.
+
 ### Part 3: removals
 
 - **FR-011**: A migration drops `research_may_say_no`, turns the rows with the reason `PERSON_ONLY` into `NO_EVIDENCE`, and removes that code.
@@ -70,7 +74,7 @@ With stored dossiers of www.gtplumber.com and www.katzsdelicatessen.com, and the
 | Question | Answer |
 | --- | --- |
 | Part 1 is live and Part 2 is not | The old code still drops a NO for `online_checkout` and `newsletter`. A blog that was not found may still get a NO. |
-| A model quotes words that are there and show nothing | The NO is kept. Code checks that the words were read and are no statement of absence, not what they mean. The quote is shown with the answer, so a person can see it. |
+| A model quotes words that are there and show nothing | For a key in `evidence.KINDS` the question is unknown unless the words are of the right kind (FR-012). Otherwise the NO is kept: code does not know what words mean. The quote is shown with the answer, so a person can see it. |
 | The dossier itself reports something wrongly | The quote is held to the dossier, not to the company's page. |
 | A model has the evidence and quotes the wrong sentence | The NO is lost and the question is unknown, which lowers no score. |
 | A company says "no online orders" in words that read like a finding | Unknown, unless the sentence holds "we", "our", "us", or an instruction. A person's fact answers it. |

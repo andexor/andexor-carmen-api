@@ -28,7 +28,7 @@ from typing import Any, Protocol, cast
 
 import pages as site
 import screens
-from evidence import NEGATIVE, news_is_old, plain, shows_no, stated
+from evidence import NEGATIVE, news_is_old, of_its_kind, plain, shows_no, stated
 from records import BadBody, add_months, fact_key, fact_value, fill, whole_setting
 from scoring import Row, points
 
@@ -1076,7 +1076,7 @@ DATED_NO = frozenset({"recent_announcements"})
 def no_is_shown(key: object, quote: object, said: object, read: list[str]) -> bool:
     """Whether a model's NO for a fact key, or for the question tied to it, rests on evidence. said is what the model wrote
     about it, and read is evidence.stated() of what it read."""
-    return shows_no(quote, read) and (key not in DATED_NO or news_is_old(f"{said or ''}\n{quote}", read, add_months(today(), -12)))
+    return shows_no(quote, read) and of_its_kind(key, quote) and (key not in DATED_NO or news_is_old(f"{said or ''}\n{quote}", read, add_months(today(), -12)))
 
 
 def clean_facts(raw: object, key_types: dict[str, str], dossier: object) -> list[Row]:
