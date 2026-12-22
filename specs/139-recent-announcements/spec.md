@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-22
 
-**Status**: Part 1 (migration `0099`) built; Part 2 (the prompts and the pages that are read) follows.
+**Status**: Built: Part 1 (migration `0099`) and Part 2 (the prompts and the pages that are read); the real runs on the preview are in the pull request of Part 2.
 
 **Input**: Issue #328. In the real runs of 2026-12-09 most models left the question "Have they announced news about themselves in the past year?" (`00000000-0000-4000-8000-000000000231`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. It is the question of the offering Press Releases.
 
@@ -44,7 +44,7 @@ The limit of searches (`ai.research.max_searches`) stays 16, which `specs/132-ph
 
 ### Part 2: code
 
-- **FR-005**: `src/prompts/research.md` and `src/prompts/research-pages.md` ask for the company's own announcements, with the date of the newest and whether it is in the last 12 months, and for the newest dated item of its news or press page. The dossier says whether a date is in the period, so the steps that read it need no date.
+- **FR-005**: `src/prompts/research.md` and `src/prompts/research-pages.md` ask for the company's own announcements, with the date of the newest and whether it is in the last 12 months, and for the newest dated item of its news or press page. The dossier says whether a date is in the period, so the steps that read it need no date. The prompts say that a news or press page also counts for the question about a blog (`specs/138-regular-blog/spec.md`): in a direct test gpt-oss-120b said "I looked for a blog and found none" of a site with a news page, which is a NO for `regular_blog`.
 - **FR-006**: `pages.pick_links` reads the site's own press page (`pages.PRESS`) as it reads its blog or news page, and not every release on it. The text of a page shows where a link about press releases goes when it names its host. The limit of pages (`ai.research.max_pages`) does not change.
 - **FR-007**: Code answers question 231 from the fact (`scoring.fact_answer`), the company's answer is `scoring.company_answers`, and the explanation gives the fact's notes and source (`runs.fact_detail`). None needs new code.
 - **FR-008**: Tests: the key is seeded and the question points at it and is company-wide; `fact_answer` answers from a YES and from a NO, and gives nothing for no fact; both prompts ask for it; a press page is read; the text of a page shows where a link to a press release service goes.

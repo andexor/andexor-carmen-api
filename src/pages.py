@@ -36,6 +36,8 @@ PRICING = re.compile(r"\b(?:pric(?:e|es|ing)|rates?|fees?|costs?|plans?|packages
 NEWSLETTER = re.compile(r"\b(?:e?-?newsletters?|e-?news|(?:e-?)?mail(?:ing)?[ -]lists?|subscribe)\b", re.IGNORECASE)
 # The words of a link about a blog or a news section (specs/138-regular-blog/spec.md). "newsletter" has none.
 BLOG = re.compile(r"\b(?:blogs?|articles?|news|newsroom|insights|medium\.com|substack)\b", re.IGNORECASE)
+# The words of a link about the company's own announcements (specs/139-recent-announcements/spec.md). "wordpress" and "social media" have none.
+PRESS = re.compile(r"\b(?:press|press[ -]?releases?|pressroom|media[ -]?(?:room|cent(?:er|re)|releases?)|announcements?|in[ -]the[ -]news|prnewswire\.com|businesswire\.com|globenewswire\.com)\b", re.IGNORECASE)
 MAX_BLOG_LABEL = 3  # words: "Read our blog" leads to the blog, and a longer label is the title of one post
 ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 EMAIL = re.compile(r"[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+")  # a judgment of form only, to tell an address from other text
@@ -90,10 +92,11 @@ def _field(given: Mapping[str, str | None]) -> str | None:
     return " ".join((given.get("value") or "").split())[:MAX_SHOWN] if kind == "submit" else None
 
 
-def _blog_page(path: str, label: str) -> bool:
-    """Whether a link leads to the site's blog or news section, not to one post of it: the last part of its path is such a
-    word ("/blog", "/company/news"), or its label is short and has one."""
-    return bool(BLOG.fullmatch(path.rstrip("/").rsplit("/", 1)[-1]) or (len(label.split()) <= MAX_BLOG_LABEL and BLOG.search(label)))
+def _posts_page(path: str, label: str) -> bool:
+    """Whether a link leads to the site's blog, news, or press page, not to one post of it: the last part of its path is
+    such a word ("/blog", "/company/news", "/press-releases"), or its label is short and has one."""
+    last, short = path.rstrip("/").rsplit("/", 1)[-1], len(label.split()) <= MAX_BLOG_LABEL
+    return any(words.fullmatch(last) or (short and words.search(label)) for words in (BLOG, PRESS))
 
 
 def _decoded(encoded: str | None) -> str | None:
@@ -165,7 +168,7 @@ class _Page(HTMLParser):
             if self._href:
                 label = " ".join(self._label)
                 self.links.append((self._href, label))
-                if not self._skip and any(_asked_about(text) or BLOG.search(text) for text in (label, self._href)) and (shown := _shown(self._href)):
+                if not self._skip and any(_asked_about(text) or BLOG.search(text) or PRESS.search(text) for text in (label, self._href)) and (shown := _shown(self._href)):
                     self.text.append(f" (link to {shown})")
                 if not self._skip and (address := _mail_link(self._href)) and address.lower() not in label.lower():
                     self.text.append(f" (email to {address})")
@@ -260,7 +263,7 @@ def same_page(url: str) -> str:
 
 
 def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]:
-    """Up to limit pages of the same site that look like about, services, contact, booking, pricing, newsletter, or blog pages.
+    """Up to limit pages of the same site that look like about, services, contact, booking, pricing, newsletter, blog, or press pages.
     Pages nearer the top of the site come first."""
     found: dict[str, tuple[int, str]] = {}
     home = urldefrag(base).url.rstrip("/")
@@ -274,7 +277,7 @@ def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]
         if parts.scheme not in ("http", "https") or other or url.rstrip("/") == home:
             continue
         path = parts.path.lower()
-        wanted = any(word in path or word in label.lower() for word in WANTED) or _asked_about(path) or _asked_about(label) or _blog_page(path, label)
+        wanted = any(word in path or word in label.lower() for word in WANTED) or _asked_about(path) or _asked_about(label) or _posts_page(path, label)
         if path.endswith((*NOT_PAGES, HIDDEN_EMAIL)) or not wanted:
             continue
         found.setdefault(same_page(url), (path.strip("/").count("/"), url))
