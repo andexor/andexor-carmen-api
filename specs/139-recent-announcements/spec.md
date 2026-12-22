@@ -50,6 +50,13 @@ The limit of searches (`ai.research.max_searches`) stays 16, which `specs/132-ph
 - **FR-008**: Tests: the key is seeded and the question points at it and is company-wide; `fact_answer` answers from a YES and from a NO, and gives nothing for no fact; both prompts ask for it; a press page is read; the text of a page shows where a link to a press release service goes.
 - **FR-009**: The new prompts are tried on gpt-oss-120b directly before Part 2 is merged. Real runs on the preview with Claude Sonnet 5.5 (it searches) and with gpt-oss-120b (it reads the site's pages) follow, and what they cost goes in the pull request of Part 2. Ed runs `./test-ai.sh`, since a cloud session cannot reach the preview.
 
+### Correction after the first real run
+
+On www.katzsdelicatessen.com, gpt-oss-120b answered YES for this question and for `regular_blog` from a Press page that lists stories by Parade, CBS News, and others. The text of the page had the headlines and no word of who wrote them: only the address of each link said so.
+
+- **FR-010**: The text of a page shows the host of a link whose label is a headline (more than three words) and that leads to another site: "(on another site: parade.com)". Where the page lists the same headline again with a link to its own page about the story, as Katz's does beside the dates, that one is marked too: with the first mark alone, the model took the second for the company's own post in 4 of 4 tries. A link in a header, nav, or footer is left alone, and a link to a press release service, Medium, Substack, or LinkedIn shows its whole address.
+- **FR-011**: Both research prompts say that a story that leads to a newspaper or another business was written there and is not an announcement, and that a page that only lists such stories is not a blog. A news or press page counts for the question about a blog by the company's own posts alone.
+
 ## The action of each endpoint
 
 No endpoint changes.

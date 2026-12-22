@@ -16,7 +16,7 @@ Author: Ed Jenkins
 
 ## Decisions (Ed, 2026-12-22)
 
-1. YES is what the issue says: at least three dated posts in the last 12 months, the newest in the last six. A news section counts as a blog.
+1. YES is what the issue says: at least three dated posts in the last 12 months, the newest in the last six. A news section counts as a blog. A page that only lists stories by newspapers or other businesses is not one (`specs/139-recent-announcements/spec.md`, FR-011).
 2. NO is a blog whose dates show too few recent posts for a YES, a company that says it has no blog, and also a site on which research finds no blog. The last is an exception, for this question alone, to the rule that nothing found is never a NO (`specs/072-add-ai-models/spec.md`), and it changes the text of issue #326. A blog that research missed is then a wrong NO; a person's fact corrects one.
 3. Posts without dates leave the question unanswered.
 4. A blog on any site of the company counts, and so do regular articles on a page that it runs on Medium, Substack, or LinkedIn.

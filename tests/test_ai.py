@@ -350,7 +350,7 @@ class ClaudeRequests(unittest.TestCase):
             ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
-            for wanted in ("whether the company has announced news about itself in the last 12 months", "are not announcements", "a news or press page of its own", "it could not be told when the newest item is from", "never conclude that the company announces no news", "it also counts for the question about a blog"):
+            for wanted in ("whether the company has announced news about itself in the last 12 months", "are not announcements", "a news or press page of its own", "it could not be told when the newest item is from", "never conclude that the company announces no news", "it also counts for the question about a blog", "with posts that the company wrote itself", "nly a press release service publishes what the company wrote"):
                 self.assertIn(wanted, prompt)
 
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):
@@ -693,6 +693,28 @@ class Pages(unittest.TestCase):
         links = [("/press-releases/", "All"), ("/press-releases/acme-opens-in-austin", "Acme opens a new office in Austin"), ("/a/media-center", "More"), ("/x", "In the News"), ("/y", "Built with WordPress"), ("/z", "Social media")]
         self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/press-releases/", "https://acme.com/x", "https://acme.com/a/media-center"])
         self.assertEqual(pages.read("<a href='https://www.prnewswire.com/news/acme/'>Releases</a>")[0], "Releases (link to https://www.prnewswire.com/news/acme/)")
+
+    def test_the_text_shows_the_site_that_a_headline_leads_to(self):
+        # specs/139-recent-announcements/spec.md, FR-010: nothing but the link says that a newspaper wrote the story.
+        story = "Legendary deli brings a feast to your door"
+        for href, html, expected in (
+            ("https://parade.com/food/x?y=1", "<a href='{}'>{}</a>", f"{story} (on another site: parade.com)"),
+            ("//www.nytimes.com/x", "<a href='{}'>{}</a>", f"{story} (on another site: nytimes.com)"),
+            ("https://www.acme.com/stories/1", "<a href='{}'>{}</a>", story),
+            ("https://shop.acme.com/x", "<a href='{}'>{}</a>", story),
+            ("/stories/1", "<a href='{}'>{}</a>", story),
+            ("http://[x/", "<a href='{}'>{}</a>", story),
+            ("https://parade.com/x", "<footer><a href='{}'>{}</a></footer>", story),
+        ):
+            self.assertEqual(pages.read(html.format(href, story), "https://www.acme.com/press")[0], expected)
+        # The same headline on the site's own page about the story is marked too; "Read the full post" is not one story.
+        twice = f"<a href='https://parade.com/x'>{story}</a><p><a href='https://www.acme.com/press/post/feast'>{story}</a></p>"
+        self.assertEqual(pages.read(twice, "https://acme.com/press")[0], f"{story} (on another site: parade.com)\n{story} (on another site: parade.com)")
+        more = "<a href='https://parade.com/x'>Read the full post</a><p><a href='/a'>Read the full post</a></p><p><a href='/b'>Read the full post</a></p>"
+        self.assertEqual(pages.read(more, "https://acme.com/press")[0], "Read the full post (on another site: parade.com)\nRead the full post\nRead the full post")
+        self.assertIn("(link to https://www.prnewswire.com/x)", pages.read(f"<a href='https://www.prnewswire.com/x'>{story}</a>", "https://acme.com/press")[0])
+        self.assertEqual(pages.read("<a href='https://parade.com/x'>Parade</a>", "https://acme.com/")[0], "Parade")  # no headline
+        self.assertEqual(pages.read(f"<a href='https://parade.com/x'>{story}</a>")[0], story)  # the page's own site is not known
 
     def test_a_page_that_says_it_is_over_the_limit_is_too_large(self):
         self.assertTrue(pages.too_large(str(pages.MAX_BYTES + 1)))
