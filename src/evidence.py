@@ -67,6 +67,10 @@ def shows_no(quote: object, read: list[str]) -> bool:
     return any(len(part) >= LEAST and any(part in sentence for sentence in read) for part in parts)
 
 
+# A sentence that names another site of listings does not say which listing is claimed ("listed on Google and on Yelp
+# (unclaimed)"), so it shows nothing about the one on Google.
+_OTHER_LISTINGS = r"\b(?:yelp|manta|bbb|better business bureau|nextdoor|angi|angie's list|mapquest|yellow ?pages|yahoo|bing|apple maps|facebook|tripadvisor|houzz|thumbtack|homeadvisor|booksy|foursquare)\b"
+
 # What a quote must be about to show a NO, for a fact key whose NO rests on one kind of published thing. A quote can stand
 # in the report and still show nothing: a price range is no word on how to get a price, and a phone number alone asks
 # nobody to call. A key that is not here, or a question with no key, is held to shows_no alone.
@@ -85,7 +89,7 @@ _KINDS_AS_TEXT = {
     "newsletter": r"\b(?:newsletters?|e-?mail updates?|mailing list|issues?|subscri\w+)\b",
     "regular_blog": r"\b(?:19|20)\d\d\b|\b(?:we|our)\b",
     "social_media_active": r"\b(?:19|20)\d\d\b|\b(?:we|our)\b",
-    "google_business_profile": r"\bunclaimed\b|\b(?:own|claim) this business\b",
+    "google_business_profile": rf"^(?!.*{_OTHER_LISTINGS})(?:.*\bown this business\b|(?=.*\bgoogle\b).*\b(?:unclaimed|claim this business)\b)",
 }
 KINDS = {key: re.compile(pattern, re.ASCII) for key, pattern in _KINDS_AS_TEXT.items()}
 
@@ -168,11 +172,18 @@ def is_any_hour(source: object) -> bool:
 
 
 # What shows that a business runs its listing on Google Maps. Hours, photos, and reviews do not: Google and its users add them.
-_CLAIMED = re.compile(r"\b(?:claimed|verified)\b|\bowner (?:has |also )?(?:repl|respon|answer)\w*|\b(?:repl|respon)\w* (?:from|by) (?:the|its) (?:owner|business|company)\b")
+# "Claimed" and "verified" count when they are about the listing: a company also claims a rating, and has verified reviews.
+_LISTING = re.compile(r"\b(?:profile|listing|verification badge)\b")
+_SAID_CLAIMED = re.compile(r"\bclaimed\b(?! (?:that|to|a|an|over|more|about)\b| \d)|\bverified\b(?! (?:google |customer |5-star |five-star )?(?:reviews?|ratings?|customers?|buyers?)\b)")
+_REPLIES = re.compile(r"\bowner (?:has |also )?(?:repl|respon|answer)\w*|\b(?:repl|respon)\w* (?:from|by) (?:the|its) (?:owner|business|company)\b")
+_NOT_GOOGLE = re.compile(_OTHER_LISTINGS)
 _GUESSED = re.compile(r"\b(?:likely|probably|possibly|perhaps|appears?|seems?|may|might|could|suggests?|implies|unclear|whether)\b")
 
 
 def is_claimed(source: object) -> bool:
     """True when a sentence of what was read says that the listing of the business on Google is claimed. A link to Google Maps
-    shows no claim, and neither does a guess."""
-    return any("google" in said and _CLAIMED.search(said) and not _GUESSED.search(said) for said in stated(source))
+    shows no claim, and neither does a guess, or a sentence that also names another site of listings."""
+    return any(
+        "google" in said and (_LISTING.search(said) and _SAID_CLAIMED.search(said) or _REPLIES.search(said)) and not _GUESSED.search(said) and not _NOT_GOOGLE.search(said)
+        for said in stated(source)
+    )

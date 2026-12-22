@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
+import listings
 import pages as site
 import screens
 from evidence import NEGATIVE, POSTS, SOCIAL, is_any_hour, is_claimed, is_recent, news_is_old, of_its_kind, plain, shows_no, stated
@@ -285,6 +286,8 @@ MAX_PAUSES = 3
 
 # post(env, body) sends one request and returns (HTTP status, the response as a dict).
 Poster = Callable[[Any, Row], Awaitable[tuple[int, Row]]]
+# fetch(url) returns (the address after redirects, the HTML), or a short reason why it cannot be read.
+Fetcher = Callable[[str], Awaitable[tuple[str, str] | str]]
 
 _TEXT_OR_NULL = {"anyOf": [{"type": "string"}, {"type": "null"}]}
 FACTS_SCHEMA: Row = {
@@ -403,6 +406,18 @@ def claude_searches(replies: list[Row]) -> tuple[int, list[str]]:
     return worked, errors
 
 
+def claude_found(replies: list[Row]) -> list[object]:
+    """The addresses of the pages that Claude's web searches found, in their order."""
+    urls: list[object] = []
+    for reply in replies:
+        content: Any = reply.get("content")
+        for item in cast(list[Any], content) if isinstance(content, list) else []:
+            block: Row = cast(Row, item) if isinstance(item, dict) else {}
+            found: Any = block.get("content") if block.get("type") == "web_search_tool_result" else None
+            urls += [cast(Row, page).get("url") for page in cast(list[Any], found) if isinstance(page, dict)] if isinstance(found, list) else []
+    return urls
+
+
 def claude_usage(replies: list[Row]) -> Row:
     """Tokens and searches over every request of one run. Cached input tokens are input tokens too."""
     tokens_in = tokens_out = searches = 0
@@ -486,8 +501,9 @@ async def claude_post(env: Any, body: Row) -> tuple[int, Row]:
 
 
 class Claude:
-    def __init__(self, post: Poster = claude_post) -> None:
+    def __init__(self, post: Poster = claude_post, fetch: Fetcher = site.fetch_page) -> None:
         self.post = post
+        self.fetch = fetch
 
     async def ask(self, env: Any, body: Row, paid: list[Row]) -> list[Row]:
         """Send a request, and send it again while the API pauses a long search turn. Every reply is
@@ -535,6 +551,11 @@ class Claude:
             if not dossier:
                 raise RunError("Claude returned no dossier")
             facts = await self.find_facts(env, model_id, dossier, keys, paid)
+            if any(row["key"] == listings.KEY for row in keys):
+                listing = await listings.claimed_listing(claude_found(replies), company.get("phone"), dossier, self.fetch)
+                if listing:
+                    facts = listings.with_fact(facts, *listing)
+                    dossier = f"{dossier}\n\n{listings.said(*listing)}"
             return {"dossier": dossier, "facts": facts, **claude_usage(paid)}
 
     async def research(self, env: Any, model: Row, company: Row) -> Row:
@@ -562,15 +583,13 @@ WORKERS_AI_CONTEXT = {
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": 1_048_576,
 }
 SMALLEST_CONTEXT = 24_000
-PROMPT_TOKENS = 3_500  # room for the prompt around the pages; a unit test measures the prompt against it
+PROMPT_TOKENS = 4_000  # room for the prompt around the pages; a unit test measures the prompt against it
 MAX_PAGE_TOKENS = 40_000  # a large context is not filled: input tokens are billed
 CHARS_PER_TOKEN = 3  # shortcut: an estimate on the safe side, not a tokenizer; measure if a run is ever refused for length
 DEFAULT_MAX_PAGES = 8  # used only when the setting ai.research.max_pages is missing; the setting is the place to change it
 
 # run(env, model id, body) sends one request and returns the reply as a dict.
 Runner = Callable[[Any, str, Row], Awaitable[Row]]
-# fetch(url) returns (the address after redirects, the HTML), or a short reason why it cannot be read.
-Fetcher = Callable[[str], Awaitable[tuple[str, str] | str]]
 
 
 def workers_ai_limits(model_id: str) -> tuple[int, int]:
