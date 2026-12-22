@@ -924,7 +924,7 @@ class WorkersAIAdapter(unittest.TestCase):
     WEB = {"https://acme.com": ("https://acme.com/", HOME), "https://acme.com/about": "<p>" + "About Acme. " * 20000 + "</p>"}
 
     def test_the_pages_are_sized_to_the_model(self):
-        self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 15000 * 3))
+        self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 14500 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/unknown/model"), ai.workers_ai_limits(self.LLAMA))
         self.assertEqual(ai.workers_ai_limits("@cf/deepseek-ai/deepseek-v4.1-flash-1017"), (16000, 40000 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/zai-org/glm-5.3"), (16000, 40000 * 3))
@@ -947,7 +947,7 @@ class WorkersAIAdapter(unittest.TestCase):
         self.assertIn("PAGE https://acme.com/about\nAbout Acme.", prompt)
         self.assertIn("Web Hosting", prompt)
         self.assertNotIn("555", prompt)
-        self.assertLess(len(prompt), (15000 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
+        self.assertLess(len(prompt), (14500 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
         self.assertEqual(first["max_tokens"], 6000)
         self.assertNotIn("response_format", first)
         self.assertEqual(second["response_format"]["json_schema"]["schema"], ai.FACTS_SCHEMA)
