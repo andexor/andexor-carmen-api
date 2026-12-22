@@ -164,9 +164,31 @@ class CleanFacts(unittest.TestCase):
             (maps, "The profile on Google Maps is unclaimed.", False),
             (maps, "The owner replies to reviews on Google Maps.", True),
             (maps, "Its Google Business Profile is claimed.", True),
+            # The words of a public profile page, https://business.google.com/v/ (specs/144-google-listing/spec.md).
+            (maps, "The page says \u201cthe business owner has claimed their business listing on Google\u201d.", True),
+            (maps, "Its Google profile carries a Verified badge.", True),
+            (maps, "Its Yelp listing is claimed, and it has a listing on Google.", False),
+            (maps, "The site claimed 4.9 stars on its Google listing.", False),
+            (maps, "The site claimed 235 reviews on its Google listing.", False),
+            (maps, "Its Google listing has 235 verified reviews.", False),
+            (maps, "The company is Google Verified.", False),  # a badge of Google's advertisements
         ):
             with unittest.mock.patch.object(ai, "today", return_value="2026-12-22"):
                 self.assertEqual(len(ai.clean_facts([{"key": key, "value": "YES"}], {key: "YES_NO"}, report)), int(kept), report)
+
+    def test_a_no_about_the_google_listing_is_about_the_one_on_google(self):
+        """specs/144-google-listing/spec.md, FR-004: the reports about www.gtplumber.com name an unclaimed listing on Yelp."""
+        key = "google_business_profile"
+        for quote, kept in (
+            ("The company is also listed on Yelp (unclaimed), Nextdoor, and Manta", False),
+            ("It has a listing on Google and an unclaimed one on Yelp", False),
+            ("Manta, which is unclaimed", False),
+            ("The directory says that the listing is unclaimed", False),
+            ("Its listing on Google Maps is unclaimed", True),
+            ("The listing on Google Maps asks \u201cOwn this business?\u201d", True),
+        ):
+            facts = ai.clean_facts([{"key": key, "value": "NO", "quote": quote}], {key: "YES_NO"}, f"{quote}.")
+            self.assertEqual(len(facts), int(kept), quote)
 
     def test_an_old_post_shows_no_no_beside_a_newer_item(self):
         # specs/140-published-evidence/spec.md, FR-004: www.katzsdelicatessen.com, whose own post of 2022 stands among newer stories.
@@ -506,6 +528,15 @@ class ClaudeRequests(unittest.TestCase):
         ):
             for wanted in ("whether the company keeps a blog", "say where it is (its own site, Medium, Substack, or LinkedIn)", "from the last 12 months", "from the last six months", "it could not be told whether the blog is kept up", "I looked for a blog and found none"):
                 self.assertIn(wanted, prompt)
+
+    def test_both_research_prompts_ask_for_a_claimed_listing_on_google(self):
+        # specs/144-google-listing/spec.md, FR-001 and FR-002.
+        search = ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner="")
+        for prompt in (search, ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner="")):
+            for wanted in ("listing on Google Maps", "in a sentence of its own", "do not show it", "never conclude that the business is not on Google Maps"):
+                self.assertIn(wanted, prompt)
+        for wanted in ("https://business.google.com/v/", "Make sure that a listing is this company's", "Own this business?"):
+            self.assertIn(wanted, search)
 
     def test_every_prompt_says_that_nothing_found_is_never_a_no(self):
         # specs/140-published-evidence/spec.md, FR-008.
@@ -1108,7 +1139,7 @@ class WorkersAIAdapter(unittest.TestCase):
     WEB = {"https://acme.com": ("https://acme.com/", HOME), "https://acme.com/about": "<p>" + "About Acme. " * 20000 + "</p>"}
 
     def test_the_pages_are_sized_to_the_model(self):
-        self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 14500 * 3))
+        self.assertEqual(ai.workers_ai_limits(self.LLAMA), (6000, 14000 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/unknown/model"), ai.workers_ai_limits(self.LLAMA))
         self.assertEqual(ai.workers_ai_limits("@cf/deepseek-ai/deepseek-v4.1-flash-1017"), (16000, 40000 * 3))
         self.assertEqual(ai.workers_ai_limits("@cf/zai-org/glm-5.3"), (16000, 40000 * 3))
@@ -1131,7 +1162,7 @@ class WorkersAIAdapter(unittest.TestCase):
         self.assertIn("PAGE https://acme.com/about\nAbout Acme.", prompt)
         self.assertIn("Web Hosting", prompt)
         self.assertNotIn("555", prompt)
-        self.assertLess(len(prompt), (14500 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
+        self.assertLess(len(prompt), (14000 + ai.PROMPT_TOKENS) * 3)  # the room the code keeps for the prompt
         self.assertEqual(first["max_tokens"], 6000)
         self.assertNotIn("response_format", first)
         self.assertEqual(second["response_format"]["json_schema"]["schema"], ai.FACTS_SCHEMA)
