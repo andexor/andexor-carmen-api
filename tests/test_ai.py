@@ -101,6 +101,19 @@ class CleanFacts(unittest.TestCase):
         raw = [{"key": "cms", "value": "Not provided."}, {"key": "city", "value": "N/A"}, {"key": "note", "value": "Unknown to most people"}]
         self.assertEqual([fact["key"] for fact in ai.clean_facts(raw, {})], ["note"])
 
+    def test_a_no_that_rests_on_a_date_names_one(self):
+        # specs/139-recent-announcements/spec.md, FR-012. The notes are what gpt-oss-120b wrote.
+        types = {"recent_announcements": "YES_NO", "regular_blog": "YES_NO"}
+        for value, notes, kept in (
+            ("NO", "Newest press release dated May 14 2024, which is older than the last 12 months.", True),
+            ("NO", "No press releases or news posts found on site.", False),
+            ("NO", "No announcements dated within the last 12 months", False),
+            ("NO", None, False),
+            ("YES", "Opened a second shop", True),
+        ):
+            self.assertEqual(len(ai.clean_facts([{"key": "recent_announcements", "value": value, "notes": notes}], types)), int(kept), notes)
+        self.assertEqual(len(ai.clean_facts([{"key": "regular_blog", "value": "NO", "notes": "none was found"}], types)), 1)
+
     def test_research_records_a_yes_only_key_only_as_yes(self):
         """specs/131-research-yes-only/spec.md, FR-002: a NO of such a key is dropped, any other value kept."""
         raw = [

@@ -57,6 +57,8 @@ On www.katzsdelicatessen.com, gpt-oss-120b answered YES for this question and fo
 - **FR-010**: The text of a page shows the host of a link whose label is a headline (more than three words) and that leads to another site: "(on another site: parade.com)". Where the page lists the same headline again with a link to its own page about the story, as Katz's does beside the dates, that one is marked too: with the first mark alone, the model took the second for the company's own post in 4 of 4 tries. A link in a header, nav, or footer is left alone, and a link to a press release service, Medium, Substack, or LinkedIn shows its whole address.
 - **FR-011**: Both research prompts say that a story that leads to a newspaper or another business was written there and is not an announcement, and that a page that only lists such stories is not a blog. A news or press page counts for the question about a blog by the company's own posts alone.
 
+- **FR-012**: `ai.clean_facts` drops a research NO for `recent_announcements` whose notes name no year. On the real dossier of www.gtplumber.com, which has no news page, gpt-oss-120b gave the NO in 6 of 6 tries with notes such as "No press releases or news posts found on site", and in 2 of 2 with a stronger prompt. A NO rests on the date of the newest item, which the key's description asks for in the notes, so code holds the rule (decision 4). A scoring model that judges the question when there is no fact is held by the question's `help` alone.
+
 ## The action of each endpoint
 
 No endpoint changes.
