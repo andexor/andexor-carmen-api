@@ -302,7 +302,7 @@ for label, sql, refused in (
 # tools/migrate.py plans from schema_migration alone.
 check("nothing pending when every migration is applied", migrate.pending({m[0] for m in files}, files) == [])
 check("a new migration is pending", [m[0] for m in migrate.pending({m[0] for m in files[:-1]}, files)] == [files[-1][0]])
-for label, applied in (("a gap in applied versions", {1, 3}), ("a version the repo does not have", {m[0] for m in files} | {99})):
+for label, applied in (("a gap in applied versions", {1, 3}), ("a version the repo does not have", {m[0] for m in files} | {files[-1][0] + 1})):
     try:
         migrate.pending(applied, files)
         check(f"{label} is rejected", False)
