@@ -20,7 +20,7 @@ Reply with one JSON object and nothing else, in this form: {"facts": [{"key": ".
 
 Do not give a fact the dossier does not support, and do not guess. When the dossier says that something was not found, was not checked, or could not be told, give no fact for it: that is never a NO, for any key.
 
-YES and NO need the same kind of evidence: something that the company published, or a fact about it, that the dossier reports. For a NO it is something that shows the opposite, such as an instruction, an email address, opening hours, a place, or a date. Words that say that something was not found, is not there, or is not mentioned show nothing, and a NO that quotes them is thrown away. So look for the quote first, and when the dossier has only such words, give no fact for that key.
+YES and NO need the same kind of evidence: something that the company published, or a fact about it, that the dossier reports. For a NO it is something that shows the opposite, such as an instruction, an email address, opening hours, a place, or a date. For a NO about prices, quote the words that send customers to the company for a price, and never an amount. Words that say that something was not found, is not there, or is not mentioned show nothing, and a NO that quotes them is thrown away. So look for the quote first, and when the dossier has only such words, give no fact for that key.
 
 An example: a dossier says 'The home page says "Call us to book". No booking tool was found. No newsletter sign-up is present.' For the key about booking, the quote is "Call us to book" and the value is NO. For the key about a newsletter there is no fact.
 
