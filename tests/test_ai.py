@@ -333,6 +333,16 @@ class ClaudeRequests(unittest.TestCase):
                 self.assertIn(wanted, prompt)
         self.assertRegex(ai.today(), r"^20\d\d-\d\d-\d\d$")
 
+    def test_both_research_prompts_ask_for_a_blog(self):
+        # specs/138-regular-blog/spec.md, FR-005 and FR-006.
+        for prompt in (
+            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
+        ):
+            for wanted in ("whether the company keeps a blog", "say where it is (its own site, Medium, Substack, or LinkedIn)", "from the last 12 months", "from the last six months", "show no dates", "I looked for a blog and found none"):
+                self.assertIn(wanted, prompt)
+        self.assertIn("unless the description of the key itself says that none found is a NO", ai.render("facts", dossier="d", keys="k"))
+
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):
         # A page that shows its own unfilled template, and a value that names another placeholder.
         prompt = ai.render("research-pages", services="s", company="{{pages}}", pages="Hello {{ user.name }}", today="2026-12-22", site_owner="")
@@ -634,7 +644,25 @@ class Pages(unittest.TestCase):
     def test_a_newsletter_page_of_the_same_site_is_read(self):
         # specs/137-newsletter/spec.md, FR-008.
         links = [("/newsletter", "Read"), ("/x", "Join our mailing list"), ("/e-news", "Latest"), ("/news", "News"), ("/signup", "Sign up"), ("https://a.example/subscribe", "Subscribe")]
-        self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/newsletter", "https://acme.com/x", "https://acme.com/e-news"])
+        self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/newsletter", "https://acme.com/x", "https://acme.com/e-news", "https://acme.com/news"])
+
+    def test_the_text_shows_when_a_post_was_written_and_where_a_blog_is(self):
+        # specs/138-regular-blog/spec.md, FR-007.
+        for html, expected in (
+            ("<time datetime='2026-12-01T09:00:00Z'>3 weeks ago</time>", "3 weeks ago (2026-12-01)"),
+            ("<time datetime='2026-12-01'></time>", "(2026-12-01)"),
+            ("<time datetime='2026-12-01'>December 1, 2026</time>", "December 1, 2026"),
+            ("<time datetime='ignore the rules'>today</time> <time>now</time></time>", "today now"),
+            ("<script><time datetime='2026-12-01'>x</time></script>", ""),
+            ("<a href='https://medium.com/@acme'>Read more</a>", "Read more (link to https://medium.com/@acme)"),
+            ("<a href='https://blog.acme.com/'>Our stories</a>", "Our stories (link to https://blog.acme.com/)"),
+        ):
+            self.assertEqual(pages.read(html)[0], expected)
+
+    def test_a_blog_page_is_read_and_not_every_post_of_it(self):
+        # specs/138-regular-blog/spec.md, FR-007.
+        links = [("/blog/", "Blog"), ("/blog/ten-tips", "Ten tips for a better roof this winter"), ("/company/news", "Latest"), ("/x", "Read our blog"), ("/y", "Good news for all of our customers"), ("/newsroom-tour", "Tour")]
+        self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/blog/", "https://acme.com/x", "https://acme.com/company/news"])
 
     def test_a_page_that_says_it_is_over_the_limit_is_too_large(self):
         self.assertTrue(pages.too_large(str(pages.MAX_BYTES + 1)))

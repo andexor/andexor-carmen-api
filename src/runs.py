@@ -535,6 +535,14 @@ def what_carmen_knows(criterion: Row, research: str, facts: list[Row]) -> str:
     return f"{research} {tied}"
 
 
+def fact_detail(fact: Row) -> str:
+    """What an answer taken from a fact says about it: the fact's notes and its source, so that a person reads where a
+    blog was found and not only that there is one (specs/138-regular-blog/spec.md, FR-008). Empty when it has neither."""
+    notes, source = str(fact.get("notes") or "").strip()[:500], str(fact.get("source_url") or "").strip()[:500]
+    told = [notes if notes.endswith((".", "!", "?")) else f"{notes}."] if notes else []
+    return " ".join([*told, *([f"Source: {source}"] if source else [])])
+
+
 def without_person_only(answers: list[Row], output: Row, asked: list[Row], yes_only: set[str]) -> tuple[list[Row], list[Row]]:
     """(a model's answers without a NO that only a person may give, the questions this leaves unknown).
 
@@ -577,7 +585,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
             "SELECT r.dossier, r.search_count, m.label, m.web_search FROM ai_run r JOIN ai_model m ON m.id = r.ai_model_id WHERE r.id = ?"
         )
         source = await database.prepare(sql).bind(run["input_run_id"]).first()
-        sql = "SELECT key, value FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
+        sql = "SELECT key, value, source_url, notes FROM ai_run_fact WHERE ai_run_id = ? ORDER BY key, id"
         facts = await database.prepare(sql).bind(run["input_run_id"]).all()
         text = ai.material(company, facts["results"], source["dossier"] if source else None)
         research, given = research_words(source), facts["results"]
@@ -590,7 +598,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
         of_run = [fact for fact in facts["results"] if fact["key"] not in CHECKER_FACTS]
     else:
         # The property's latest fact for each key.
-        facts = await database.prepare(LATEST_FACTS).bind(run["property_id"]).all()
+        facts = stored = await database.prepare(LATEST_FACTS).bind(run["property_id"]).all()
         text = ai.material(company, facts["results"])
         research, given = "No research report was scored, only the company's own facts.", facts["results"]
         known = facts_for_measuring(facts["results"], [])
@@ -614,12 +622,15 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     found = {answer["criterion_id"] for answer in told}
     from_run = {fact["key"] for fact in of_run}
     keyed = {criterion["id"]: criterion.get("enrichment_key") for criterion in in_use}
+    # The run's own fact comes before the stored one of the same key, as in facts_for_measuring.
+    details = {fact["key"]: fact_detail(fact) for fact in reversed([*of_run, *(stored["results"])])}
     for answer in told:
         key = keyed[answer["criterion_id"]]
         if key in owned:
             origin = "It is a fact that a person entered."
         else:
             origin = f"It is from the research that was scored. {research}" if key in from_run else "It is from the company's stored facts."
+            origin = f"{details.get(key, '')} {origin}".strip()
         answer["rationale"] = f"{answer['rationale']} {origin}"
     asked = [criterion for criterion in in_use if not measured(criterion) and criterion["id"] not in found]
     output: Row = {"answers": []}

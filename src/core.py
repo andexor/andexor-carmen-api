@@ -864,7 +864,7 @@ def current_facts(columns: str, where: str = "property_id = ?") -> str:
 
 
 # The property's current fact for each key. Binds: the property.
-LATEST_FACTS = current_facts("key, value") + " ORDER BY key"
+LATEST_FACTS = current_facts("key, value, source_detail AS source_url, notes") + " ORDER BY key"
 
 
 # The same among the facts that a person entered or changed.
