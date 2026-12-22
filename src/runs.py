@@ -546,12 +546,13 @@ def fact_detail(fact: Row, website: object) -> str:
     return " ".join([*told, *([f"Source: {site.place(source, website)}{source}"] if source else [])])
 
 
-def without_unshown_no(answers: list[Row], output: Row, asked: list[Row], material: str) -> tuple[list[Row], list[Row]]:
-    """(a model's answers without a NO that nothing published shows, the questions this leaves unknown).
+def without_unshown(answers: list[Row], output: Row, asked: list[Row], material: str) -> tuple[list[Row], list[Row]]:
+    """(a model's answers without those that nothing published shows, the questions this leaves unknown).
 
     That nothing was found is never a NO, for any yes-or-no question (specs/140-published-evidence/spec.md, FR-005). A NO is
     kept when the words that the model quoted for it stand in the material and say more than that something is missing. A
-    decision model quotes nothing: its adapter has asked it for the evidence (ai.NO_SHOWN) and marked the NOs it kept.
+    decision model quotes nothing: its adapter has asked it for the evidence (ai.NO_SHOWN) and marked the NOs it kept. A YES about
+    recent posts, of any model, is kept when the material states a recent date (FR-013).
     """
     questions = {criterion["id"]: criterion for criterion in asked if criterion["answer_type"] == "YES_NO"}
     marks: dict[str, Row] = output.get("marks") or {}
@@ -561,6 +562,18 @@ def without_unshown_no(answers: list[Row], output: Row, asked: list[Row], materi
     for answer in answers:
         quote = answer.pop("quote", None)
         criterion = questions.get(answer["criterion_id"])
+        if criterion and ai.yes_is_too_old(criterion.get("enrichment_key"), answer["value"], read):
+            months = ai.RECENT_YES[criterion["enrichment_key"]]
+            unknown.append(
+                {
+                    "criterion_id": criterion["id"],
+                    "note": f"The model answered YES, but the material names no date in the last {months} months, so this is left unknown.",
+                    "leaning": "YES",
+                    "leaning_probability": answer["probability"],
+                    "question": ai.question_text(criterion),
+                }
+            )
+            continue
         if criterion is None or answer["value"] != "NO" or criterion["id"] in marks:
             kept.append(answer)
             continue
@@ -648,7 +661,7 @@ async def scoring_statements(env: Any, run: Row, model: Row) -> tuple[list[Any],
     # out what the material does not support, and failing it would favor a model that guesses.
     if dropped and not answers:
         raise ai.RunError("None of the model's answers could be used", ai.add_usage({}, output))
-    answers, unshown = without_unshown_no(answers, output, asked, text)
+    answers, unshown = without_unshown(answers, output, asked, text)
     answers += ai.clean_answers([*told, *(from_fact(criterion, usable) for criterion in in_use)], in_use)[0]
     # The run's own scores, from the same engine as the company's. Nothing is applied to the company.
     scores = score(criteria, {answer["criterion_id"]: answer["value"] for answer in answers}, services, thresholds)

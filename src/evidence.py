@@ -2,7 +2,7 @@
 # Copyright 2026 Andexor Network, Inc.
 # Author: Ed Jenkins <ed@andexor.net>
 
-"""When a model's NO is an answer (specs/140-published-evidence/spec.md). Pure.
+"""When a model's NO, or its YES about recent posts, is an answer (specs/140-published-evidence/spec.md). Pure.
 
 A NO needs something that the company published and that shows it. That nothing was found shows nothing. So a model gives
 with every NO the words that show it, copied from what it read, and code holds the NO to them: the words must be there, and
@@ -123,3 +123,9 @@ def news_is_old(words: str, read: list[str], since: str) -> bool:
     named = dates(plain(words))
     news = [day for sentence in read if _NEWS.search(sentence) for day in dates(sentence)]
     return bool(named) and all(day <= since for day in [*named, *news])
+
+
+def is_recent(read: list[str], since: str, today: str) -> bool:
+    """True when what was read states a date after since and before today: a YES about recent posts needs one. The day of the
+    run itself is no post's date, because a report often states it."""
+    return any(since < day < today for sentence in read for day in dates(sentence))

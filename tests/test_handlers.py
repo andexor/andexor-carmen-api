@@ -1266,8 +1266,9 @@ class Handlers(Harness):
             self.assertEqual(self.said(run), said)
 
     def test_a_scoring_model_s_no_needs_words_of_the_material(self):
-        """specs/140-published-evidence/spec.md, FR-005: for every yes-or-no question, also one with no fact. A YES needs none."""
-        checkout, blog, leads, near = (f"00000000-0000-4000-8000-000000000{number}" for number in ("220", "229", "214", "101"))
+        """specs/140-published-evidence/spec.md, FR-005: for every yes-or-no question, also one with no fact. A YES needs none, but one about
+        recent posts needs a recent date."""
+        checkout, blog, leads, near, news = (f"00000000-0000-4000-8000-000000000{number}" for number in ("220", "229", "214", "101", "231"))
         self.put("INSERT INTO enrichment_fact (id, property_id, key, value, source) VALUES ('f1', 'p-c1', 'opening', 'Call us to order, 9 am to 5 pm', 'AI')")
 
         class Says:
@@ -1278,6 +1279,7 @@ class Handlers(Harness):
                         {"criterion_id": blog, "value": "NO", "probability": 0.8, "rationale": "No blog was seen.", "quote": "No blog was seen"},
                         {"criterion_id": leads, "value": "NO", "rationale": "Nothing says so."},
                         {"criterion_id": near, "value": "YES"},
+                        {"criterion_id": news, "value": "YES", "rationale": "They opened a shop."},  # and no date is given (FR-013)
                     ]
                 }
 
@@ -1288,7 +1290,7 @@ class Handlers(Harness):
         self.assertEqual(kept, {checkout: ("NO", 'They sell by phone. The evidence: "call us to order"'), near: ("YES", None)})
         self.assertIn("(0 weak evidence, 0 not sure, 2 NO with nothing published that shows it)", " ".join(self.entries()))
         left = self.database.link.execute("SELECT criterion_id, reason, leaning, leaning_probability, note, question FROM ai_run_unknown ORDER BY criterion_id").fetchall()
-        self.assertEqual([tuple(row)[:4] for row in left], [(leads, "NO_EVIDENCE", "NO", None), (blog, "NO_EVIDENCE", "NO", 0.8)])
+        self.assertEqual([tuple(row)[:4] for row in left], [(leads, "NO_EVIDENCE", "NO", None), (blog, "NO_EVIDENCE", "NO", 0.8), (news, None, "YES", None)])
         self.assertIn("The model said: No blog was seen.", left[1][4])
         self.assertIn("Do they publish articles regularly?", left[1][5])
 

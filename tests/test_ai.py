@@ -11,6 +11,7 @@ import json
 import pathlib
 import sys
 import unittest
+import unittest.mock
 from typing import Any, cast
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
@@ -109,10 +110,24 @@ class CleanFacts(unittest.TestCase):
             ("NO", "It is older than the last 12 months.", "newest press release is dated May 14 2024", True),
             ("NO", "The newest is from 2024.", "tells reporters to call the office", True),
             ("NO", "They want a call", "tells reporters to call the office", False),
-            ("YES", "Opened a second shop", None, True),
         ):
             raw = [{"key": "recent_announcements", "value": value, "notes": notes, "quote": quote}]
             self.assertEqual(len(ai.clean_facts(raw, {"recent_announcements": "YES_NO"}, dossier)), int(kept), notes)
+
+    def test_a_yes_about_recent_posts_needs_a_recent_date(self):
+        """specs/140-published-evidence/spec.md, FR-013: bravoroof.com on 2026-12-22, whose newest post was called recent."""
+        for key, report, kept in (
+            ("regular_blog", "Dossier (as of 2026-12-22). Newest post Nov 3 2025, within the last six months.", False),
+            ("regular_blog", "Posts of December 1 2026, December 1 2026, and June 29 2026.", True),
+            ("regular_blog", "The newest post is from June 22, 2026.", False),
+            ("regular_blog", "A blog with many posts.", False),
+            ("recent_announcements", "Opened a second shop on March 3, 2026.", True),
+            ("recent_announcements", "Opened a second shop on March 3, 2025.", False),
+            ("recent_announcements", "The next event is on January 15, 2027.", False),
+            ("newsletter", "A sign-up form.", True),
+        ):
+            with unittest.mock.patch.object(ai, "today", return_value="2026-12-22"):
+                self.assertEqual(len(ai.clean_facts([{"key": key, "value": "yes"}], {key: "YES_NO"}, report)), int(kept), report)
 
     def test_an_old_post_shows_no_no_beside_a_newer_item(self):
         # specs/140-published-evidence/spec.md, FR-004: www.katzsdelicatessen.com, whose own post of 2022 stands among newer stories.
@@ -152,7 +167,6 @@ class CleanFacts(unittest.TestCase):
             ("regular_blog", "NO", "I looked for a blog and found none", False),
             ("core_web_vitals_mobile", "FAIL", None, False),
             ("own_key", "no", None, False),
-            ("regular_blog", "YES", None, True),
         ):
             cleaned = ai.clean_facts([{"key": key, "value": value, "notes": "A note.", "quote": quote}], types, dossier)
             self.assertEqual(len(cleaned), int(kept), (key, value, quote))
