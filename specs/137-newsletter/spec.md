@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-22
 
-**Status**: Part 1 (migration `0097`) is built; Part 2 (the prompts and the text of a page) follows it in its own pull request.
+**Status**: Built: Part 1 (migration `0097`) and Part 2 (the prompts and the text of a page); the real runs on the preview are in the pull request of Part 2.
 
 **Input**: Issue #325. In the real runs of 2026-12-09 most models left the question "Do they send a newsletter?" (`00000000-0000-4000-8000-000000000228`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. It is the question of the offering Newsletter.
 
@@ -51,6 +51,7 @@ The limit of searches (`ai.research.max_searches`) stays 16, which `specs/132-ph
 - **FR-009**: Code answers question 228 from the fact (`scoring.fact_answer`), and the company's answer is `scoring.company_answers`. Neither needs new code, and neither does decision 2.
 - **FR-010**: Tests: the key is seeded with `research_may_say_no` 0, and the question points at it and is company-wide; `fact_answer` answers from a YES and from a person's NO, and gives nothing for no fact; both prompts ask for it and state the date; the text of a page shows a sign-up; a newsletter page is read.
 - **FR-011**: The new prompt is tried on gpt-oss-120b directly before Part 2 is merged. Real runs on the preview with Claude Sonnet 5.5 (it searches) and with gpt-oss-120b (it reads the site's pages) follow, and what they cost goes in the pull request of Part 2. Ed runs `./test-ai.sh`, since a cloud session cannot reach the preview.
+- **FR-012**: The room kept for the prompt around the pages (`ai.PROMPT_TOKENS`) goes from 2,000 to 3,000 tokens, because the longer prompt no longer fit it, with room for the questions of #326 and #328. A model with the smallest context gets 1,000 tokens less of page text.
 
 ## The action of each endpoint
 
