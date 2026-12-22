@@ -328,6 +328,18 @@ class OutsideText(unittest.TestCase):
 
     @CARMEN
     @given(words)
+    @example("\x1e")
+    def test_a_headline_adds_at_most_one_bounded_mark(self, value: str) -> None:
+        # specs/139-recent-announcements/spec.md, FR-010.
+        story, own = "One two three four five", "https://acme.com/"
+        for href in (value, f"https://{value}", f"https://{value}/x"):
+            text, _ = pages.read(f"<a href=\"{html.escape(href)}\">{story}</a>", own)
+            self.assertTrue(text.startswith(story))
+            self.assertNotIn("\n", text)
+            self.assertLessEqual(len(text), len(story) + pages.MAX_SHOWN + 20)
+
+    @CARMEN
+    @given(words)
     def test_a_page_and_an_address_are_read_or_left(self, value: str) -> None:
         _, links = pages.read(f"<p>{value}</p><a href=\"{value}\">about</a>")
         for url in pages.pick_links("https://acme.com", [*links, (value, "about")], 5):

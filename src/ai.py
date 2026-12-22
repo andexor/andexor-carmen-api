@@ -1033,11 +1033,18 @@ def _web_address(value: object) -> str | None:
 NO_VALUE = ("not provided", "not found", "not available", "not specified", "not stated", "not mentioned", "unknown", "n/a", "none", "null")
 
 
+# The keys whose NO rests on a date that research found: a news page whose newest item is old. The key's description asks
+# for that date in the notes, so a NO whose notes name no year rests on nothing found, which is never a fact
+# (specs/139-recent-announcements/spec.md, FR-012).
+DATED_NO = frozenset({"recent_announcements"})
+YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)", re.ASCII)
+
+
 def clean_facts(raw: object, key_types: dict[str, str], yes_only: Collection[str] = ()) -> list[Row]:
     """The facts a research run proposed, in the stored form. A fact with no key or value is dropped,
     and so is a date that is not understood. key_types maps a well-known key to its value type. A NO for a key
     in yes_only (enrichment_key.research_may_say_no 0) is dropped: only a person records it
-    (specs/131-research-yes-only/spec.md)."""
+    (specs/131-research-yes-only/spec.md). So is a NO for a key in DATED_NO whose notes name no year."""
     facts: list[Row] = []
     for item in cast(list[Any], raw) if isinstance(raw, list) else []:
         if not isinstance(item, dict):
@@ -1052,14 +1059,15 @@ def clean_facts(raw: object, key_types: dict[str, str], yes_only: Collection[str
             value = fact_value(value, key_types.get(key))
         except BadBody:
             continue
-        if key in yes_only and value == "NO":
+        notes = _text(fact.get("notes"), 2000)
+        if value == "NO" and (key in yes_only or (key in DATED_NO and not YEAR.search(notes or ""))):
             continue
         facts.append(
             {
                 "key": key,
                 "value": value,
                 "source_url": _web_address(fact.get("source_url")),
-                "notes": _text(fact.get("notes"), 2000),
+                "notes": notes,
             }
         )
     return facts
