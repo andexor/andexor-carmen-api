@@ -449,9 +449,9 @@ class ResearchedQuestions(unittest.TestCase):
         answer = scoring.fact_answer(question, {"online_checkout": "YES"}, {"online_checkout": kind})
         self.assertEqual(answer and answer["value"], "YES")
         self.assertIsNone(scoring.fact_answer(question, {}, {"online_checkout": kind}))  # nothing found: no answer
-        # Every question but this one, 224 (the phone), 225 (booking), 226 (prices), and 227 (email) is about one property until a person says otherwise.
+        # Every question but this one, 224 (the phone), 225 (booking), 226 (prices), 227 (email), and 228 (newsletter) is about one property until a person says otherwise.
         company_wide = [row[0][-3:] for row in database.execute("SELECT id FROM rubric_criterion WHERE company_wide = 1 ORDER BY id")]
-        self.assertEqual(company_wide, ["220", "224", "225", "226", "227"])
+        self.assertEqual(company_wide, ["220", "224", "225", "226", "227", "228"])
 
     def test_the_phone_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
         """specs/132-phone-answered/spec.md, FR-001, FR-002, and FR-008."""
@@ -523,14 +523,31 @@ class ResearchedQuestions(unittest.TestCase):
             self.assertEqual(answer and answer["value"], value)
         self.assertIsNone(scoring.fact_answer(question, {}, {"own_domain_email": key["value_type"]}))  # nothing found: no answer
 
+    def test_the_newsletter_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
+        """specs/137-newsletter/spec.md, FR-001 to FR-003."""
+        database = gen_models.database(gen_models.migrations(), triggers=True)
+        self.addCleanup(database.close)
+        database.row_factory = sqlite3.Row
+        question = dict(database.execute("SELECT * FROM rubric_criterion WHERE id = '00000000-0000-4000-8000-000000000228'").fetchone())
+        key = database.execute("SELECT * FROM enrichment_key WHERE key = 'newsletter' AND active = 1").fetchone()
+        self.assertEqual((question["enrichment_key"], question["company_wide"]), ("newsletter", 1))
+        self.assertTrue(key["description"].startswith(f"Answers: {question['prompt']}"))
+        self.assertEqual(key["research_may_say_no"], 0)  # a NO comes only from a person
+        # A model that judges the question when there is no fact is told the same rule (FR-003).
+        self.assertIn("whatever it is called", ai.criteria_text([question]))
+        for value in ("YES", "NO"):  # the NO is a person's
+            answer = scoring.fact_answer(question, {"newsletter": value}, {"newsletter": key["value_type"]})
+            self.assertEqual(answer and answer["value"], value)
+        self.assertIsNone(scoring.fact_answer(question, {}, {"newsletter": key["value_type"]}))  # nothing found: no answer
+
     def test_research_records_checkout_only_as_yes(self) -> None:
         """specs/131-research-yes-only/spec.md, FR-001."""
         database = sqlite3.connect(":memory:")
         self.addCleanup(database.close)
         for file in sorted(f for f in (ROOT / "db" / "carmen").glob("[0-9]*.sql") if not f.name.endswith(".base.sql")):
             database.executescript(file.read_text())
-        rows = database.execute("SELECT key FROM enrichment_key WHERE research_may_say_no = 0").fetchall()
-        self.assertEqual([row[0] for row in rows], ["online_checkout"])
+        rows = database.execute("SELECT key FROM enrichment_key WHERE research_may_say_no = 0 ORDER BY key").fetchall()
+        self.assertEqual([row[0] for row in rows], ["newsletter", "online_checkout"])  # specs/137-newsletter/spec.md, FR-001
 
     def test_a_model_is_told_that_only_a_person_answers_no_to_a_yes_only_question(self) -> None:
         """specs/131-research-yes-only/spec.md, FR-007: every question tied to such a key says it in its help."""
