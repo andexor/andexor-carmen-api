@@ -10,7 +10,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-21
 
-**Status**: Built: Part 1 (migration `0090`) and Part 2 (migration `0091` and the prompts); the real runs on the preview are in the pull request of Part 2.
+**Status**: Built: Part 1 (migration `0090`) and Part 2 (migrations `0091` and `0092`, and the prompts); the real runs on the preview are in the pull request of Part 2.
 
 **Input**: Issue #321. In the real runs of 2026-12-09 most models left the question "Is their phone answered at any hour?" (`00000000-0000-4000-8000-000000000224`, `specs/119-seed-offerings/spec.md`) unanswered, because research never looked. It is the question of the offering AI Phone Assistant. Carmen reads what is published; it never places a call.
 
@@ -36,6 +36,7 @@ Author: Ed Jenkins
 ### Part 2: code
 
 - **FR-009**: Migration `0091` puts decision 7 in the description of the fact, which the facts step reads. The prompts ask who may call each line.
+- **FR-010**: Migration `0092` puts the rule of decisions 2, 3, and 7 in `help` of question 224, which a scoring model gets with the question. When research gives no fact, a model judges the question from the dossier, and in the real run of 2026-12-22 it answered YES for a hotline "only for enterprise customers".
 - **FR-004**: `src/prompts/research.md` and `src/prompts/research-pages.md` ask when the business answers its phone, and for its phone hours and opening hours as they are stated, with the source of each. When none is found the dossier says only that.
 - **FR-005**: Code answers question 224 from the fact (`scoring.fact_answer`), and the company's answer is `scoring.company_answers`. Neither needs new code.
 - **FR-006**: Tests: the key is seeded and the question points at it and is company-wide; `fact_answer` answers from a YES and from a NO, and gives nothing for no fact; both prompts ask for it.
