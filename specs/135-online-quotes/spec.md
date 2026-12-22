@@ -31,6 +31,13 @@ Readings of these decisions, made while building:
 7. One published price is enough, also when the company quotes other things it sells by hand. A menu with prices and an online shop's prices count.
 8. A discount, a coupon, and a "free estimate" give no price, so they are not a YES. A price that a listing or an article guesses for the company is not published by it, so it is not one either; the company's own page in a shop or a tool that it links to is.
 
+Changed by Ed later the same day, after the real runs on www.kirkeyroofing.com and www.bravoroof.com:
+
+9. The question is "Can customers find out online what their own order or job will cost?". YES is a set price for something the company sells, or a calculator or a form that gives a price at once. This replaces decision 1: a starting price ("from $99"), a price range, and a typical cost, also of the company's own jobs, are not a YES, and a figure for the industry or the area is not one either ("It's a general rough estimate, nothing a consumer should construe as an estimate specific for them"). Such a figure is no evidence for a NO: beside an instruction to call, email, visit, or send a form for a price the answer is NO, which rests on the instruction (`specs/140-published-evidence/spec.md`), and alone it gives no fact.
+10. A reading of decision 9: a price by the hour or by the square foot with no total does not tell customers what their own job will cost, so it is not a YES. One set price is still enough when the company quotes other things by hand (decision 7).
+
+Migration `0100` holds the new question, description, and help, and both research prompts ask which kind of figure the company gives.
+
 ## Requirements
 
 ### Part 1: migration `0095`
@@ -63,7 +70,7 @@ No endpoint changes.
 | --- | --- |
 | Part 1 is live and Part 2 is not | The facts step already reads the key, so a dossier that happens to mention prices gives the fact. Otherwise a model judges the question by its `help`. |
 | Two properties differ | YES wins for the company, and each property keeps its own answer. |
-| The company publishes one price and quotes the rest by hand | YES (decision 1), although staff still write most quotes. A person's fact corrects one that matters. |
+| The company publishes one price and quotes the rest by hand | YES when it is a set price (decisions 7 and 9), although staff still write most quotes. A person's fact corrects one that matters. |
 | Prices are put on the page by a script, or are in a PDF | A model that reads pages does not see them, because no script is run and no PDF is read. If the page also says "call for a quote", the fact is a wrong NO; a model that searches, or a person's fact, corrects it. |
 | A site has many pages that match | The limit of pages holds, and pages nearer the top of the site come first, as before. |
 | A link's address carries text meant for the model | It is page text like the rest: between the `pages` tags, declared to be data, with the prompt's own tags taken out (`ai.render`). |

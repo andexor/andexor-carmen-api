@@ -1,0 +1,77 @@
+<!--
+SPDX-License-Identifier: Apache-2.0
+Copyright 2026 Andexor Network, Inc.
+Author: Ed Jenkins
+-->
+
+# Feature Specification: A NO rests on something published
+
+**Feature Branch**: `claude/project-thread-pprfk6`
+
+**Created**: 2026-12-22
+
+**Status**: Part 1 (migration `0100`) and Part 2 (code and prompts) built. Part 3 (removals) follows when Part 2 is live.
+
+**Input**: Ed asked whether the different rules of the questions for a NO had caused problems. They had. `online_checkout` and `newsletter` never got a NO from research, `regular_blog` got one when no blog was found, and the other questions needed evidence. On the preview, models gave a NO for announcements, prices, and a blog because they saw none, whatever the wording said.
+
+## Decisions (Ed, 2026-12-22)
+
+1. One standard of evidence holds for every yes-or-no question that research or a model answers:
+
+   | Answer | When |
+   | --- | --- |
+   | YES | The company published something that shows it. |
+   | NO | The company published something that shows the opposite, such as "call for an estimate" or only a gmail.com address. |
+   | Unknown | Neither was found. |
+
+2. There is no exception. `online_checkout` and `newsletter` can get a NO from published evidence, which replaces decisions 1 to 3 of `specs/131-research-yes-only/spec.md` and the NO rule of `specs/137-newsletter/spec.md`. That no blog was found is unknown, which replaces the last case of decision 2 of `specs/138-regular-blog/spec.md`.
+3. Code checks that each NO comes with its evidence, because models do not reliably follow the wording.
+4. It is a standing rule for every similar question from now on.
+
+Readings of these decisions, made while building:
+
+5. "Every question" includes the yes-or-no questions with no fact of their own, such as "Do they have enough new leads?", and facts under a key that the table does not know. FAIL for Core Web Vitals is a NO. Ratings, numbers, and choices are not yes-or-no answers.
+6. What counts as a NO for the questions that had none: for checkout, the company takes no orders or payments online, or tells customers to order or pay by phone, by mail, or in person; for the newsletter, the company says that it sends none or has stopped, or the newest issue in its archive is older than 12 months; for a form on their own site, the company tells customers to call or email for a request, or links them to a form on another site.
+7. An old newest post or news item shows a NO only when newer ones are not said to be possible. A page that was read in part shows nothing about what is above that part.
+8. Limited hours stay a NO for the phone question (`specs/132-phone-answered/spec.md`): they are published.
+
+## Requirements
+
+### Part 1: migration `0100`
+
+- **FR-001**: The description of `online_checkout`, `newsletter`, `regular_blog`, `contact_form_on_site`, and `recent_announcements`, and the `help` of questions 219, 220, 228, 229, and 231, state the rule. A unit test holds that every NEED question with a rule says that nothing found is not a NO, and that no exception is left. The SRT domain `UNKNOWN_REASON` gets the code `NO_EVIDENCE`. The migration also holds the new wording of question 226 (`specs/135-online-quotes/spec.md`, decisions 9 and 10). No stored answer changes: production has no company, and the preview has no NO of a real model in effect.
+
+### Part 2: code
+
+- **FR-002**: A model gives with each yes-or-no fact or answer a `quote`, the words that show it, before the value (`ai.FACTS_SCHEMA`, `ai.ANSWERS_SCHEMA`).
+- **FR-003**: `src/evidence.py`, which is pure, decides whether a quote shows a NO: a part of it, of at least 8 characters, stands in a sentence of what the model read, and neither that sentence nor the quote's own says only that something is missing or was not found. Quotation marks, dashes, spaces, and emphasis are compared in one form. A sentence that has "no" in it still counts when the company speaks or gives an instruction in it, or when it holds an email address, a time, or a year ("The company publishes no price and tells customers to call for an estimate").
+- **FR-004**: `ai.clean_facts` drops a research NO whose quote does not stand in the dossier, for every key. The quote goes into the fact's notes, so a person reads it with the answer. The drop is logged (`carmen_no_without_evidence`). A NO for `recent_announcements` also needs an old date: its notes or its quote name one (`specs/139-recent-announcements/spec.md`, FR-012), and neither they nor any sentence about news in the dossier names a date in the last 12 months (`evidence.news_is_old`). On www.katzsdelicatessen.com gpt-oss-120b gave a NO from the company's own post of 2022, while the newest item of the page was from 2026-11-06; by decision 8 of that spec a recent item of any kind is no NO. FR-005 holds a scoring model to the same.
+- **FR-005**: `runs.without_unshown_no` takes a scoring model's NO without such a quote out of the run's answers, for every yes-or-no question. The question stays unknown and is in no score. It gets a row in `ai_run_unknown` with the reason `NO_EVIDENCE` and the model's words, and the run's timeline entry counts it.
+- **FR-006**: Jev quotes nothing. It is asked a third question for each yes-or-no question (`ai.NO_SHOWN`): whether the material states something that shows the NO. Below `ANSWERABLE_AT` its NO is unknown, with the reason `NO_EVIDENCE`. This is the model's judgment and not a check of words.
+- **FR-007**: A person's fact and a service's fact (`add_facts`) are not changed. A NO that code takes from a stored fact or a measurement needs no quote.
+- **FR-008**: The four prompts state the rule. The research prompts ask for the company's own words for a NO.
+- **FR-009**: The column `enrichment_key.research_may_say_no` is no longer read. The counts of a run and of a model have `unknown_no_evidence` in place of `unknown_person_only`, and the reports have the finding `NO_EVIDENCE` in place of `PERSON_ONLY`.
+- **FR-010**: Real runs on the preview with Claude Sonnet 5.5, gpt-oss-120b, and Jev follow, and what they cost goes in the pull request of Part 2.
+
+### Part 3: removals
+
+- **FR-011**: A migration drops `research_may_say_no`, turns the rows with the reason `PERSON_ONLY` into `NO_EVIDENCE`, and removes that code.
+
+## The action of each endpoint
+
+No endpoint is added and no action changes. The answers named in FR-009 change.
+
+## Tried directly on gpt-oss-120b (2026-12-22)
+
+With stored dossiers of www.gtplumber.com and www.katzsdelicatessen.com, and the rule in the prompt, the model still gave a NO for up to eight questions of one site because nothing was found, and quoted the sentence that says so. So the wording alone does not hold the rule. The quotes of those runs are the cases of the unit tests.
+
+## How this breaks (design for failure)
+
+| Question | Answer |
+| --- | --- |
+| Part 1 is live and Part 2 is not | The old code still drops a NO for `online_checkout` and `newsletter`. A blog that was not found may still get a NO. |
+| A model quotes words that are there and show nothing | The NO is kept. Code checks that the words were read and are no statement of absence, not what they mean. The quote is shown with the answer, so a person can see it. |
+| The dossier itself reports something wrongly | The quote is held to the dossier, not to the company's page. |
+| A model has the evidence and quotes the wrong sentence | The NO is lost and the question is unknown, which lowers no score. |
+| A company says "no online orders" in words that read like a finding | Unknown, unless the sentence holds "we", "our", "us", or an instruction. A person's fact answers it. |
+| An older NO is in effect and a new run finds nothing | The older answer stays, as for every question that a run does not answer. |

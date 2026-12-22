@@ -12,6 +12,8 @@ Author: Ed Jenkins
 
 **Status**: Part 1 (migration `0089`) and Part 2 (code) built. Part 3 (scoring, migration `0094`) built 2026-12-22.
 
+**Changed later**: Replaced by `specs/140-published-evidence/spec.md` (Ed, 2026-12-22): a NO needs published evidence, for every question, and none is only a person's.
+
 **Input**: The real run of #376 (issue #375) on www.cloudflare.com. gpt-oss-120b proposed `online_checkout = NO` from the pages it read, although the prompt tells it to say only that it found none (`specs/128-online-checkout/spec.md`). Cloudflare takes payment on dash.cloudflare.com, so the NO counted a need that is not there.
 
 ## Decisions (Ed, 2026-12-21)
