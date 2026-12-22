@@ -23,6 +23,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Generator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
 import pages as site
@@ -195,6 +196,11 @@ def render(name: str, **values: str) -> str:
         return fill(text, {key: untag(value, tags) for key, value in values.items()})
     except KeyError as e:
         raise RunError(f"The prompt {name} has a placeholder with no value") from e
+
+
+def today() -> str:
+    """The date a research prompt states, in UTC: a model does not know it, and "the last 12 months" needs it."""
+    return datetime.now(UTC).date().isoformat()
 
 
 def untag(value: str, tags: str) -> str:
@@ -494,7 +500,7 @@ class Claude:
         return []
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_searches: int) -> Row:
-        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches), site_owner=owner_task(company))
+        prompt = render("research", services=services, company=company_text(company), max_searches=str(max_searches), today=today(), site_owner=owner_task(company))
         paid: list[Row] = []
         with paying(paid, claude_usage):
             replies = await self.ask(env, claude_search_body(model_id, prompt, max_searches), paid)
@@ -537,7 +543,7 @@ WORKERS_AI_CONTEXT = {
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": 1_048_576,
 }
 SMALLEST_CONTEXT = 24_000
-PROMPT_TOKENS = 2_000  # room for the prompt around the pages; a unit test measures the prompt against it
+PROMPT_TOKENS = 3_000  # room for the prompt around the pages; a unit test measures the prompt against it
 MAX_PAGE_TOKENS = 40_000  # a large context is not filled: input tokens are billed
 CHARS_PER_TOKEN = 3  # shortcut: an estimate on the safe side, not a tokenizer; measure if a run is ever refused for length
 DEFAULT_MAX_PAGES = 8  # used only when the setting ai.research.max_pages is missing; the setting is the place to change it
@@ -697,7 +703,7 @@ class WorkersAI:
             # The reasons are short and safe to show; the details are in the Worker log.
             raise RunError(f"No page of the company's website could be read ({'; '.join(skipped[:3])}). This model cannot search the web")
         text = site.as_text(site.trim(read, workers_ai_limits(model_id)[1]))
-        prompt = render("research-pages", services=services, company=company_text(company), pages=text, site_owner=owner_task(company))
+        prompt = render("research-pages", services=services, company=company_text(company), pages=text, today=today(), site_owner=owner_task(company))
         replies: list[Row] = []
         with paying(replies, workers_ai_usage):
             dossier = workers_ai_text(await self.ask(env, model_id, workers_ai_body(model_id, prompt), replies))

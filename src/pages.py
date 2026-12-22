@@ -32,6 +32,8 @@ WANTED = ("about", "service", "solution", "product", "contact", "team", "company
 BOOKING = re.compile(r"\b(?:book(?:ing|ings|sy)?|appointments?|schedul(?:e|er|ing)|calendar|calendly|reservations?|reserve)\b", re.IGNORECASE)
 # The words of a link about what the company charges (specs/135-online-quotes/spec.md). "corporate" and "real-estate" have none.
 PRICING = re.compile(r"\b(?:pric(?:e|es|ing)|rates?|fees?|costs?|plans?|packages?|quotes?|quotations?|estimat(?:es?|or)|calculators?|menus?)\b", re.IGNORECASE)
+# The words of a link about a newsletter (specs/137-newsletter/spec.md). "news" alone and "sign up" (an account) are not among them.
+NEWSLETTER = re.compile(r"\b(?:e?-?newsletters?|e-?news|(?:e-?)?mail(?:ing)?[ -]lists?|subscribe)\b", re.IGNORECASE)
 EMAIL = re.compile(r"[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+")  # a judgment of form only, to tell an address from other text
 HIDDEN_EMAIL = "/cdn-cgi/l/email-protection"  # where Cloudflare's email protection points a link that had an address
 MAX_SHOWN = 200  # characters of an address that is written into a page's text
@@ -59,8 +61,8 @@ IMAGE_STARTS = (
 
 
 def _asked_about(text: str) -> bool:
-    """Whether a link's address or label is about booking or about prices, which research is asked to look for."""
-    return bool(BOOKING.search(text) or PRICING.search(text))
+    """Whether a link's address or label is about booking, prices, or a newsletter, which research is asked to look for."""
+    return bool(BOOKING.search(text) or PRICING.search(text) or NEWSLETTER.search(text))
 
 
 def _shown(href: str | None) -> str | None:
@@ -73,6 +75,15 @@ def _shown(href: str | None) -> str | None:
     if parts.scheme not in ("http", "https", "") or not parts.netloc:
         return None
     return f"{parts.scheme or 'https'}://{parts.netloc}{parts.path}"[:MAX_SHOWN]
+
+
+def _field(given: Mapping[str, str | None]) -> str | None:
+    """What a form's input shows a reader, when it is a box for an email address or a button: a sign-up is often no more
+    than these two, and neither is text of the page (specs/137-newsletter/spec.md, FR-007)."""
+    kind = (given.get("type") or "text").lower()
+    if kind == "email" or (kind == "text" and "email" in (given.get("name") or "").lower()):
+        return "(field for an email address)"
+    return " ".join((given.get("value") or "").split())[:MAX_SHOWN] if kind == "submit" else None
 
 
 def _decoded(encoded: str | None) -> str | None:
@@ -121,6 +132,9 @@ class _Page(HTMLParser):
             self._skip += 1
         elif tag == "a":
             self._href, self._label = dict(attrs).get("href"), []
+        elif tag == "input" and not self._skip:
+            if field := _field(dict(attrs)):
+                self.text.append(f" {field} ")
         elif tag == "iframe" and not self._skip:  # a scheduling tool, a map, a video: its own text is not on this page
             given = dict(attrs)
             if shown := _shown(given.get("src")) or _shown(given.get("data-src")):
@@ -214,7 +228,7 @@ def same_page(url: str) -> str:
 
 
 def pick_links(base: str, links: list[tuple[str, str]], limit: int) -> list[str]:
-    """Up to limit pages of the same site that look like about, services, contact, booking, or pricing pages.
+    """Up to limit pages of the same site that look like about, services, contact, booking, pricing, or newsletter pages.
     Pages nearer the top of the site come first."""
     found: dict[str, tuple[int, str]] = {}
     home = urldefrag(base).url.rstrip("/")

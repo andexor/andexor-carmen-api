@@ -305,6 +305,14 @@ class OutsideText(unittest.TestCase):
         ai.material_parts(made)
 
     @CARMEN
+    @given(words)
+    def test_a_button_adds_one_bounded_line_to_a_page(self, value: str) -> None:
+        # specs/137-newsletter/spec.md, FR-007.
+        text, _ = pages.read(f"<input type=\"submit\" value=\"{html.escape(value)}\">")
+        self.assertNotIn("\n", text)
+        self.assertLessEqual(len(text), pages.MAX_SHOWN)
+
+    @CARMEN
     @given(words, st.integers(min_value=0, max_value=255))
     def test_a_hidden_email_address_is_read_back_or_left_out(self, value: str, key: int) -> None:
         # specs/136-own-domain-email/spec.md, FR-007.
