@@ -19,16 +19,16 @@ from core import Cursor, app, db, failed, page, read_page
 from roles import READ, action
 from scoring import Row
 
-Finding = Literal["STRONG", "WEAK", "NOT_SURE", "NOT_RATED"]
+Finding = Literal["STRONG", "WEAK", "NOT_SURE", "NOT_RATED", "PERSON_ONLY"]
 
 # One row for each question that a model judged in a scoring run. An answer that code took from a fact (basis FACT)
 # is no model's finding, and an older run with no basis or reason says nothing.
 FINDINGS = (
     "(SELECT ai_run_id, criterion_id, basis AS finding, 1 AS counted, value AS said, probability, evidence,"
     " evidence_needed, rationale AS words, question AS asked FROM ai_run_answer WHERE basis IN ('STRONG', 'WEAK', 'NOT_RATED')"
-    " UNION ALL SELECT ai_run_id, criterion_id, CASE reason WHEN 'WEAK_EVIDENCE' THEN 'WEAK' ELSE 'NOT_SURE' END, 0,"
+    " UNION ALL SELECT ai_run_id, criterion_id, CASE reason WHEN 'WEAK_EVIDENCE' THEN 'WEAK' ELSE reason END, 0,"
     " leaning, leaning_probability, evidence, evidence_needed, note, question FROM ai_run_unknown"
-    " WHERE reason IN ('WEAK_EVIDENCE', 'NOT_SURE'))"
+    " WHERE reason IN ('WEAK_EVIDENCE', 'NOT_SURE', 'PERSON_ONLY'))"
 )
 FINDINGS_FROM = f" FROM {FINDINGS} f JOIN ai_run r ON r.id = f.ai_run_id JOIN ai_model m ON m.id = r.ai_model_id JOIN rubric_criterion c ON c.id = f.criterion_id"
 FINDING_COLUMNS = "r.ai_model_id, m.label AS model_label, m.provider, c.id AS criterion_id, c.section, c.prompt AS question, f.finding, f.counted"

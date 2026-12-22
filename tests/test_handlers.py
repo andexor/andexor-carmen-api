@@ -1262,6 +1262,40 @@ class Handlers(Harness):
                 self.assertTrue(asyncio.run(runs.process_run(env, run)))
             self.assertEqual(self.said(run), said)
 
+    def test_a_scoring_model_cannot_answer_no_where_only_a_person_may(self):
+        """specs/131-research-yes-only/spec.md, FR-006: the NO is noted and in no score. A YES, and a NO to another question, are kept."""
+        checkout = "00000000-0000-4000-8000-000000000220"
+        other: list[str] = []
+        said = {"value": "NO"}
+
+        class Says:
+            async def score(self, env: Any, model: Any, criteria: Any, material: str) -> Any:
+                other[:] = [row["id"] for row in criteria if row["answer_type"] == "YES_NO" and not row["enrichment_key"]][:1]
+                answers = [{"criterion_id": checkout, "value": said["value"], "probability": 0.9, "rationale": "No checkout was seen."}]
+                marks = {checkout: {"basis": "STRONG", "evidence": 0.8, "evidence_needed": 0.7}}
+                return {"answers": [*answers, *({"criterion_id": own, "value": "NO"} for own in other)], "marks": marks}
+
+        for run, value in (("r1", "NO"), ("r2", "YES")):
+            said["value"] = value
+            env = self.queued(run, "SCORING", "CLAUDE")
+            with unittest.mock.patch.dict(api.ai.ADAPTERS, {"CLAUDE": Says()}):
+                self.assertTrue(asyncio.run(runs.process_run(env, run)))
+            kept = dict(self.database.link.execute("SELECT criterion_id, value FROM ai_run_answer WHERE ai_run_id = ?", (run,)).fetchall())
+            self.assertEqual(kept, {other[0]: "NO"} | ({checkout: "YES"} if value == "YES" else {}))
+        self.assertIn("(0 weak evidence, 0 not sure, 1 NO that only a person may record)", " ".join(self.entries()))
+        left = self.database.link.execute("SELECT ai_run_id, criterion_id, reason, leaning, leaning_probability, evidence, evidence_needed, note, question FROM ai_run_unknown").fetchall()
+        self.assertEqual([tuple(row)[:7] for row in left], [("r1", checkout, "PERSON_ONLY", "NO", 0.9, 0.8, 0.7)])
+        self.assertIn("The model said: No checkout was seen.", left[0][7])
+        self.assertIn("Can customers buy or pay online?", left[0][8])
+
+    def test_a_person_s_no_to_a_yes_only_question_is_used_in_scoring(self):
+        """specs/131-research-yes-only/spec.md, FR-003 and FR-006: code answers from the person's fact, and no model is asked."""
+        checkout = "00000000-0000-4000-8000-000000000220"
+        self.put("INSERT INTO enrichment_fact (id, property_id, key, value, source) VALUES ('f1', 'p-c1', 'online_checkout', 'NO', 'MANUAL')")
+        env = self.queued("r1", "SCORING", "STUB")
+        self.assertTrue(asyncio.run(runs.process_run(env, "r1")))
+        self.assertEqual(self.get("SELECT value FROM ai_run_answer WHERE ai_run_id = 'r1' AND criterion_id = ?", checkout), ["NO"])
+
     def test_a_question_left_unknown_is_shown_with_its_note_and_is_no_answer(self):
         asked: list[str] = []
 
@@ -1281,7 +1315,7 @@ class Handlers(Harness):
         left = next(row for row in shown["answers"] if row["value"] is None)
         self.assertEqual(left["rationale"], "weak No research report was scored, only the company's own facts.")
         self.assertEqual([left[column] for column in runs.DETAIL_COLUMNS], [None, None, None, None, "WEAK_EVIDENCE", "NO", 0.9, 0.1, 0.7, "As asked?"])
-        self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [0, 0, 0, 1, 1, 0])
+        self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [0, 0, 0, 1, 1, 0, 0])
         status, compared = self.call(runs.compare_runs, company_id="c1", run_ids="r1")
         own = {row["criterion_id"]: row["runs"]["r1"] for row in compared["items"]}
         self.assertEqual((status, own[asked[1]]["value"], own[asked[1]]["rationale"]), (200, None, left["rationale"]))
@@ -1305,9 +1339,9 @@ class Handlers(Harness):
         self.assertEqual(self.get("SELECT COUNT(*) FROM ai_run_answer WHERE ai_run_id = 'r1' AND question IS NULL"), [0])
         self.assertIn("3 answers (1 on strong evidence, 1 on weak evidence, 1 from facts);", self.entries()[-1])
         shown = self.call(runs.get_run, run_id="r1")[1]
-        self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
+        self.assertEqual([shown[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0, 0])
         stats = self.call(api.model_stats)[1]["items"][0]
-        self.assertEqual([stats[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0])
+        self.assertEqual([stats[name] for name, _, _, _ in runs.RUN_COUNTS], [1, 1, 1, 0, 0, 0, 0])
 
     def test_code_takes_a_judged_answer_from_its_fact_and_asks_no_model_for_it(self):
         asked: list[str] = []
