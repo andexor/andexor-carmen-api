@@ -37,7 +37,8 @@ read -r -a PARENTS <<< "$(git show -s --format=%P "${COMMIT}")"
 BRANCH=${PARENTS[1]}
 git merge-base --is-ancestor "${PARENTS[0]}" "${BRANCH}" || answer false "main had changes that the branch did not hold: test in full."
 [[ "$(git rev-parse "${COMMIT}^{tree}")" == "$(git rev-parse "${BRANCH}^{tree}")" ]] || answer false "The merge changed files: test in full."
-[[ "$(./tools/changed.sh "${PARENTS[0]}" "${COMMIT}")" == "code" ]] || answer false "The check of a pull request with text alone ran no smoke test: test in full."
+KIND=$(./tools/changed.sh "${PARENTS[0]}" "${COMMIT}")
+[[ "${KIND}" == "short" || "${KIND}" == "full" ]] || answer false "The check of a pull request with text alone ran no smoke test."
 
 REPO="repos/${GITHUB_REPOSITORY:?}"
 BASES=$(gh api "${REPO}/commits/${BRANCH}/pulls?per_page=100" --jq '[.[].base.ref] | unique | join(" ")') \

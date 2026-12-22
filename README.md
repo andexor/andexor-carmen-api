@@ -91,10 +91,10 @@ Nothing is served from `workers.dev`.
 | `preview-create.sh` | Disabled: it does nothing and is kept for reference. It made the preview database, buckets, and queue |
 | `tools/node.sh` | Installs `wrangler`, `cf`, and `pyright` at the exact versions of `package-lock.json`. The test, deploy, and local run scripts run it |
 | `tools/plan.sh` | Says what the pipeline does for a commit: which tests run, and whether production is deployed. It asks the next two |
-| `tools/changed.sh` | Says whether the difference between two commits is text alone, by the list of text files it holds |
+| `tools/changed.sh` | Says how much testing the difference between two commits needs: none on the preview (`text`), the short smoke test, or the full one, by the lists it holds |
 | `tools/tested.sh` | Says whether a commit of `main` holds exactly the files that its pull request's check passed on. The pipeline then deploys production without testing them again |
 | `tools/vendor.sh` | Makes the deploy's lock file from `uv.lock`, vendors the packages, and fails when a deployed version is not the tested one. Every deploy runs it |
-| `deploy-prev.sh` | Runs `test-unit.sh` (not with `--tested`, which the pipeline gives), migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access |
+| `deploy-prev.sh` | Runs `test-unit.sh` (not with `--tested`, which the pipeline gives), migrates the preview database, deploys the preview Worker, and smoke tests it through Cloudflare Access; `--short` runs the short smoke test |
 | `test-digest.sh` | Runs the scheduler on the preview now and sends today's digest at once, without waiting for its hour. The preview sends email by itself, as production does. Not part of the pipeline |
 | `test-ai.sh` | Tries a real AI model on the preview, on demand: list, enable, or disable models, or run one (Claude, Workers AI, or a scoring-only model such as Jev with `--research`); `score` scores a stored research run again with a model, to compare versions on one dossier. `run` and `score` cost money. Not part of the pipeline |
 | `preview-delete.sh` | Disabled: it does nothing and is kept for reference. It removed the preview Worker and its data |
@@ -118,4 +118,4 @@ python3 tools/check_schemas.py          # runs every migration on SQLite and tri
 
 Both need SQLite 3.47 or later. When the SQLite in your `python3` is older, they re-run themselves on a Python that `uv` manages, so install `uv`.
 
-The pipeline applies the migrations: a pull request migrates the preview database before its smoke test, and a push to `main` migrates production before it deploys. When the files of `main` are exactly the ones the pull request's check passed on, `main` does not test them again (`specs/130-faster-ci/spec.md`). When only text changed (`tools/changed.sh`), the unit tests alone run, and production is not deployed when it already runs that code (`specs/142-skip-smoke-for-text/spec.md`). `python3 tools/migrate.py prev --dry-run` (or `prod`) shows what is pending.
+The pipeline applies the migrations: a pull request migrates the preview database before its smoke test, and a push to `main` migrates production before it deploys. When the files of `main` are exactly the ones the pull request's check passed on, `main` does not test them again (`specs/130-faster-ci/spec.md`). When only text changed (`tools/changed.sh`), the unit tests alone run, and production is not deployed when it already runs that code (`specs/142-skip-smoke-for-text/spec.md`). When only `src/` and `tests/` changed, the smoke test is the short one; the full one runs for every other change and every night (`specs/143-short-smoke-test/spec.md`). `python3 tools/migrate.py prev --dry-run` (or `prod`) shows what is pending.

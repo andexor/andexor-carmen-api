@@ -3,11 +3,14 @@
 # Author: Ed Jenkins <ed@andexor.net>
 
 # Pull request: the unit tests, then migrate the preview database, deploy the preview Worker, and smoke
-# test it. When only text changed, the unit tests alone.
+# test it: the short smoke test when only the app itself changed, and otherwise the full one. When only text
+# changed, the unit tests alone.
 # Push to main: the same, then migrate the production database and deploy to production. When the pull
 # request's check passed on exactly the files that main now has, they are not tested again. When production
 # already runs this code, because only text changed, it is not deployed again.
-# tools/plan.sh decides (specs/130-faster-ci/spec.md, specs/142-skip-smoke-for-text/spec.md).
+# tools/plan.sh decides (specs/130-faster-ci/spec.md, specs/142-skip-smoke-for-text/spec.md,
+# specs/143-short-smoke-test/spec.md).
+# Every night, and by hand (workflow_dispatch): the full smoke test, and nothing is deployed to production.
 # Both hostnames are behind Cloudflare Access. The smoke test signs in to the preview with a service
 # token. That token is refused on production by design, so production has no HTTP check here.
 
@@ -17,6 +20,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "23 8 * * *" # 08:23 UTC, not at the full hour, when the preview's own scheduler runs
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -86,13 +92,28 @@ jobs:
         run: |
           ./tools/node.sh # cf, wrangler, and pyright at the versions of package-lock.json
           uv sync --locked
+      # An open pull request with a migration puts the preview database ahead of main. The night's run then has no
+      # database to test main on, so it tests nothing and says so: its check has run the full smoke test.
+      - name: Look for a migration of an open pull request
+        id: ahead
+        if: github.event_name == 'schedule'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python3 tools/migrate.py prev --ahead >> "$GITHUB_OUTPUT"
+      - name: Say that nothing was tested
+        if: steps.ahead.outputs.ahead == 'true'
+        run: echo "::notice::Not tested tonight. The preview database holds a migration that is not on main."
       - name: Migrate, deploy the preview, and smoke test
+        if: steps.ahead.outputs.ahead != 'true'
         env:
           ACCESS_CLIENT_ID: ${{ secrets.ACCESS_CLIENT_ID }}
           ACCESS_CLIENT_SECRET: ${{ secrets.ACCESS_CLIENT_SECRET }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: ./deploy-prev.sh --tested
+          TEST: ${{ needs.plan.outputs.test }}
+        run: |
+          if [[ "$TEST" == "short" ]]; then ./deploy-prev.sh --tested --short; else ./deploy-prev.sh --tested; fi
 
   # The check that the default branch requires. GitHub counts a skipped job as passed, so this one always runs
   # and says itself whether what the plan asked for has passed.
@@ -111,6 +132,29 @@ jobs:
             "none skipped skipped" | "units success skipped" | *" success success") ;;
             *) echo "Not everything has passed."; exit 1 ;;
           esac
+
+  # Nobody waits for the night's run, so its failure becomes an issue: one, however many nights it lasts.
+  report:
+    name: Report a failed night
+    needs: check
+    if: ${{ always() && github.event_name == 'schedule' && needs.check.result != 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: The nightly full smoke test fails
+          TEXT: "The run of ${{ github.sha }} failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          open=$(gh api "$issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [[ -n "$open" ]]; then
+            gh api "$issues/$open/comments" -f body="$TEXT" --jq .html_url
+          else
+            gh api "$issues" -f title="$TITLE" -f body="$TEXT" -f 'assignees[]=ejenkins' --jq .html_url
+          fi
 
   production:
     name: Deploy to production

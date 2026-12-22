@@ -5,17 +5,20 @@
 # Author: Ed Jenkins <ed@andexor.net>
 
 # What does the pipeline do for this commit? Prints two lines for its outputs, and the reasons to stderr
-# (specs/142-skip-smoke-for-text/spec.md):
+# (specs/142-skip-smoke-for-text/spec.md, specs/143-short-smoke-test/spec.md):
 #
-#   test=all     the unit tests, then the preview and its smoke test
+#   test=full    the unit tests, then the preview and its full smoke test
+#   test=short   the unit tests, then the preview and the short smoke test: only the app itself changed
 #   test=units   the unit tests alone: only text changed
 #   test=none    nothing: the pull request's check passed on the same files
 #   deploy=true  production is migrated and deployed when the tests passed (a push to main alone)
 #   deploy=false production already runs this code
 #
-# Whatever is not known, also a lookup that fails, is test=all and deploy=true.
+# Whatever is not known, also a lookup that fails, is test=full and deploy=true.
 #
-# Usage: ./tools/plan.sh pull_request|push <commit>
+# A run by the clock or by hand is always test=full and deploys nothing to production.
+#
+# Usage: ./tools/plan.sh pull_request|push|schedule|workflow_dispatch <commit>
 #
 # Requires: git with the history of main, gh with GH_TOKEN, and GITHUB_REPOSITORY.
 
@@ -41,20 +44,28 @@ production_runs() {
 }
 
 cd "$(dirname "$0")/.."
+[[ "${EVENT}" == "schedule" || "${EVENT}" == "workflow_dispatch" ]] && answer full false
 if [[ "${EVENT}" == "pull_request" ]]; then
     # Compared with main, also when the pull request is for another branch, which may become one for main.
-    [[ "$(./tools/changed.sh origin/main "${COMMIT}")" == "text" ]] && answer units false
-    answer all false
+    case "$(./tools/changed.sh origin/main "${COMMIT}")" in
+        text) answer units false ;;
+        short) answer short false ;;
+        *) answer full false ;;
+    esac
 fi
 
 # Compared with what production runs, not with main before the merge: that may have failed to deploy.
+TEST=full
 if LIVE=$(production_runs) && git merge-base --is-ancestor "${LIVE}" "${COMMIT}"; then
-    if [[ "$(./tools/changed.sh "${LIVE}" "${COMMIT}")" == "text" ]]; then
-        echo "Production runs this code already: not deployed again." >&2
-        answer units false
-    fi
+    case "$(./tools/changed.sh "${LIVE}" "${COMMIT}")" in
+        text)
+            echo "Production runs this code already: not deployed again." >&2
+            answer units false
+            ;;
+        short) TEST=short ;;
+    esac
 else
     echo "What production runs is not known." >&2
 fi
 [[ "$(./tools/tested.sh "${COMMIT}")" == "tested=true" ]] && answer none true
-answer all true
+answer "${TEST}" true

@@ -8,8 +8,10 @@
 # the preview Worker, and smoke tests it through Cloudflare Access. Stops at the first failure.
 # Never touches production.
 #
-# Usage: ./deploy-prev.sh [--tested]
+# Usage: ./deploy-prev.sh [--short] [--tested]
 #
+#   --short   The short smoke test: one pass through each part that only the deployed Worker has, in place of
+#             the full one (specs/143-short-smoke-test/spec.md).
 #   --tested  The unit tests passed on these files a moment ago, so they are not run again. The pipeline
 #             gives it: there they are a job of their own (specs/142-skip-smoke-for-text/spec.md).
 #
@@ -24,9 +26,11 @@ unset VIRTUAL_ENV
 cd "$(dirname "$0")"
 
 TESTED=""
+SHORT=""
 for option in "$@"; do
     case "${option}" in
         --tested) TESTED=yes ;;
+        --short) SHORT=yes ;;
         *) echo "error: unknown option ${option}" >&2; exit 1 ;;
     esac
 done
@@ -136,7 +140,120 @@ record() {
         '{method: $method, url: $url, status: ($status | tonumber), request: $data, response: $body}' >> "${CALLS}"
 }
 
+# What more than one step needs.
+JSON=(-H "Content-Type: application/json")
+# Every record a run makes stays on the preview (specs/030-keep-preview-data/spec.md), so each run has a tag of its
+# own in its names and websites, and the data of earlier runs is never in its way.
+RUN="${RANDOM}${RANDOM}"
+# A wait for queued work makes this many checks, 2 seconds apart: 600 seconds. The platform has
+# delivered a message 158 seconds late (specs/099-smoke-queue-wait/spec.md). A check that finds the
+# work done ends the wait at once, so a long limit costs a passing run nothing.
+QUEUE_CHECKS=300
+# The rescoring runs on the queue (specs/051-rescore-on-queue/spec.md): an answer shows the request,
+# and the queue clears it soon after. A recompute is queued too (specs/052-recompute-on-queue/spec.md).
+rescored() {
+    for attempt in $(seq "${QUEUE_CHECKS}"); do
+        expect 200 '"key":"rescore.requested"' "${BASE}/settings" > /dev/null
+        [[ "$(jq -r '.items[] | select(.key == "rescore.requested") | .value' "${BODY}")" == "" ]] && break
+        sleep 2
+    done
+    expect 200 '"key":"rescore.requested","value":""' "${BASE}/settings" > /dev/null
+    echo "ok: the queue rescored after ${attempt} checks"
+}
+# document <company id> [more of the query]: a file goes to R2 and comes back as it was.
+document() {
+    printf 'smoke document\n' > "${FILE}"
+    expect 201 '"size_bytes":15' -X POST -H "Content-Type: text/plain" --data-binary "@${FILE}" \
+        "${BASE}/companies/$1/documents?file_name=smoke.txt${2:-}"
+    DOCUMENT=$(jq -r '.id' "${BODY}")
+    if [[ "$(jq -r '.sha256' "${BODY}")" != "$(sha256sum < "${FILE}" | cut -d' ' -f1)" ]]; then
+        echo "FAILED: the stored checksum is not the file's checksum"
+        exit 1
+    fi
+    expect 200 'smoke document' "${BASE}/documents/${DOCUMENT}/content"
+    if ! grep -qi '^content-disposition: attachment; filename="smoke.txt"' "${HEAD}" || ! grep -qi '^content-type: text/plain' "${HEAD}"; then
+        echo "FAILED: the download does not carry the file's name and type"
+        exit 1
+    fi
+}
+# stub_on: enable the stub model, whose id is then in STUB. It is switched off again, as it is in production.
+stub_on() {
+    expect 200 '"provider":"STUB"' "${BASE}/ai/models?can_research=true"
+    STUB=$(jq -r '[.items[] | select(.provider == "STUB")][0].id' "${BODY}")
+    expect 200 '"active":1' -X PATCH "${JSON[@]}" -d '{"active":true}' "${BASE}/ai/models/${STUB}"
+}
+stub_off() {
+    expect 200 '"active":0' -X PATCH "${JSON[@]}" -d '{"active":false}' "${BASE}/ai/models/${STUB}"
+}
+
 echo "Smoke test..."
+# The short smoke test (specs/143-short-smoke-test/spec.md): one pass through each part that only the deployed Worker
+# has. The full one starts with it, so it is never the first to run a change of its own steps. What a handler answers
+# is the job of the unit tests, and of the full smoke test below.
+# Cloudflare Access, the caller, and the specification.
+expect 200 '"role":"ADMIN"' "${BASE}/me"
+ROOT_URL="${BASE%/v1}"
+expect 200 '"openapi":"3.1' "${ROOT_URL}/openapi.json"
+cp "${BODY}" "${SPEC}"
+# With no credentials, Cloudflare Access answers before the Worker does, and never with the document.
+for path in openapi.json docs; do
+    if ! bare=$(curl -sS -o "${BODY}" --write-out '%{http_code}' "${ROOT_URL}/${path}"); then
+        echo "FAILED: ${ROOT_URL}/${path} could not be reached"
+        exit 1
+    fi
+    if [[ "${bare}" == "200" ]] || grep -q '"openapi"\|swagger-ui' "${BODY}"; then
+        echo "FAILED: ${ROOT_URL}/${path} answered ${bare} to a request with no credentials"
+        exit 1
+    fi
+    echo "ok: ${bare} ${ROOT_URL}/${path} with no credentials"
+done
+expect 403 '"error":"FORBIDDEN"' -X POST -H "Origin: https://evil.example" "${BASE}/rubric/recompute"
+# D1: a batch, its triggers, a unique index, a foreign key, and a search.
+expect 201 "\"domain\":\"short-${RUN}.invalid\"" -X POST "${JSON[@]}" \
+    -d "{\"pipeline_test\":true,\"name\":\"Short ${RUN}\",\"website\":\"https://short-${RUN}.invalid\"}" "${BASE}/companies"
+ID=$(jq -r '.id' "${BODY}")
+expect 409 "\"company_id\":\"${ID}\"" -X POST "${JSON[@]}" -d "{\"pipeline_test\":true,\"website\":\"short-${RUN}.invalid\"}" "${BASE}/companies"
+expect 400 '"error":"BAD_REQUEST"' -X PATCH "${JSON[@]}" -d '{"owner_id":"no-such-user"}' "${BASE}/companies/${ID}"
+expect 200 '"city":"Atlanta"' -X PATCH "${JSON[@]}" -d '{"city":"Atlanta"}' "${BASE}/companies/${ID}"
+expect 200 '"total":1' "${BASE}/companies?q=short-${RUN}.invalid"
+# R2.
+document "${ID}"
+# The queue, twice: a research run with its scoring run, and a rescoring of every company.
+stub_on
+# Carmen researches and scores a new company by itself.
+expect 201 '"pipeline_test":1' -X POST "${JSON[@]}" \
+    -d "{\"pipeline_test\":true,\"pipeline_auto_run\":true,\"name\":\"First score ${RUN}\",\"website\":\"https://www.first-${RUN}.example\"}" "${BASE}/companies"
+FIRST=$(jq -r '.id' "${BODY}")
+for attempt in $(seq "${QUEUE_CHECKS}"); do
+    expect 200 '"items"' "${BASE}/companies/${FIRST}/runs" > /dev/null
+    [[ "$(jq -r '[.items[] | select(.kind == "SCORING" and (.applied_at != null or .status == "FAILED"))] | length' "${BODY}")" == "1" ]] && break
+    sleep 2
+done
+if [[ "$(jq -c '[.total, ([.items[] | select(.kind == "RESEARCH") | [.status, .run_trigger, .provider, .requested_by, .property_id != null]]), ([.items[] | select(.kind == "SCORING") | [.status, .run_trigger, .auto_apply, .applied_at != null]])]' "${BODY}")" != '[2,[["SUCCEEDED","FIRST_SCORE","STUB",null,true]],[["SUCCEEDED","FIRST_SCORE",1,true]]]' ]]; then
+    echo "FAILED: the first score of company ${FIRST} should be one stub research run and its scoring run, applied: $(cat "${BODY}")"
+    exit 1
+fi
+expect 200 '"scored_at":"2' "${BASE}/companies/${FIRST}"
+expect 200 "by itself, because the property first-${RUN}.example has no score" "${BASE}/companies/${FIRST}/activities?kind=SYSTEM"
+echo "ok: a property with no score was researched and scored by itself, with the stub, after ${attempt} checks"
+stub_off
+expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
+rescored
+expect 200 '"top_leads":' "${BASE}/today"
+# The date is in the configured time zone, which proves the tzdata package works inside the Worker.
+ZONE=$(jq -r '.time_zone' "${BODY}")
+if [[ "${ZONE}" == "UTC" || "$(jq -r '.date' "${BODY}")" != "$(TZ=${ZONE} date +%F)" ]]; then
+    echo "FAILED: /today date $(jq -r '.date' "${BODY}") is not today in ${ZONE}"
+    exit 1
+fi
+echo "ok: today is $(jq -r '.date' "${BODY}") in ${ZONE}"
+expect 200 '"failed":\[\]' -X POST "${BASE}/scheduler/run?pipeline=true"
+if [[ -n "${SHORT}" ]]; then
+    uv run python tools/contract_check.py "${SPEC}" "${CALLS}" --some
+    exit 0
+fi
+
+echo "Full smoke test..."
 # The service token is a machine caller: ADMIN on the preview, and it has no app_user row.
 expect 200 '"role":"ADMIN"' "${BASE}/me"
 expect 200 '"machine":true' "${BASE}/me"
@@ -152,9 +269,7 @@ expect 200 '"items":\[' "${BASE}/users"
 
 # The contract (specs/031-openapi/spec.md): the generated OpenAPI specification and the Swagger UI,
 # behind Cloudflare Access like every other path.
-ROOT_URL="${BASE%/v1}"
 expect 200 '"openapi":"3.1' "${ROOT_URL}/openapi.json"
-cp "${BODY}" "${SPEC}"
 if [[ "$(jq -r '[.info.title, .info.version, (.paths | has("/api/v1/companies")), (.paths | has("/api/openapi.json"))] | @csv' "${BODY}")" != "\"$(jq -r '.name' wrangler.jsonc)\",\"$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)\",true,false" ]]; then
     echo "FAILED: the specification should carry the app's name and version and list the app's routes: $(jq -c '.info' "${BODY}")"
     exit 1
@@ -163,25 +278,11 @@ echo "ok: the specification carries the app's name and version and lists the rou
 expect 200 '"ok":true' "${BASE}/health"
 expect 200 'swagger-ui' "${ROOT_URL}/docs"
 expect 404 '"error":"NOT_FOUND"' "${ROOT_URL}/redoc"
-# With no credentials, Cloudflare Access answers before the Worker does, and never with the document.
-for path in openapi.json docs; do
-    if ! bare=$(curl -sS -o "${BODY}" --write-out '%{http_code}' "${ROOT_URL}/${path}"); then
-        echo "FAILED: ${ROOT_URL}/${path} could not be reached"
-        exit 1
-    fi
-    if [[ "${bare}" == "200" ]] || grep -q '"openapi"\|swagger-ui' "${BODY}"; then
-        echo "FAILED: ${ROOT_URL}/${path} answered ${bare} to a request with no credentials"
-        exit 1
-    fi
-    echo "ok: ${bare} ${ROOT_URL}/${path} with no credentials"
-done
 
 # No delete endpoint is called, here or anywhere below (specs/030-keep-preview-data/spec.md):
 # every record a run makes stays on the preview, to be looked at. So each run has a tag of its own in its names and
 # websites, and the data of earlier runs is never in its way.
-RUN="${RANDOM}${RANDOM}"
 # Companies and contacts (specs/002-companies-and-contacts/spec.md).
-JSON=(-H "Content-Type: application/json")
 expect 200 '"domain":"PROPERTY_STAGE"' "${BASE}/srt"
 expect 200 '"items":\[\]' "${BASE}/companies?q=smoke-${RUN}.invalid"
 # Longer than a LIKE pattern may be on D1 (specs/071-audit-quality-fixes/spec.md).
@@ -465,21 +566,6 @@ if [[ "$(jq -r '.score_token' "${BODY}")" == "${MARK}" ]]; then
     echo "FAILED: a write of scores should give the company a new mark"
     exit 1
 fi
-# A wait for queued work makes this many checks, 2 seconds apart: 600 seconds. The platform has
-# delivered a message 158 seconds late (specs/099-smoke-queue-wait/spec.md). A check that finds the
-# work done ends the wait at once, so a long limit costs a passing run nothing.
-QUEUE_CHECKS=300
-# The rescoring runs on the queue (specs/051-rescore-on-queue/spec.md): an answer shows the request,
-# and the queue clears it soon after. A recompute is queued too (specs/052-recompute-on-queue/spec.md).
-rescored() {
-    for attempt in $(seq "${QUEUE_CHECKS}"); do
-        expect 200 '"key":"rescore.requested"' "${BASE}/settings" > /dev/null
-        [[ "$(jq -r '.items[] | select(.key == "rescore.requested") | .value' "${BODY}")" == "" ]] && break
-        sleep 2
-    done
-    expect 200 '"key":"rescore.requested","value":""' "${BASE}/settings" > /dev/null
-    echo "ok: the queue rescored after ${attempt} checks"
-}
 # A write from another site's page is refused, and one from Carmen's own host is taken
 # (specs/071-audit-quality-fixes/spec.md).
 expect 403 '"error":"FORBIDDEN"' -X POST -H "Origin: https://evil.example" "${BASE}/rubric/recompute"
@@ -494,9 +580,6 @@ echo "ok: two saves at the same moment left scores that follow from both answers
 expect 200 '"fit_score":[0-9]' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${SECOND}\",\"value\":null}]}" "${BASE}/companies/${ID}/answers"
 expect 400 '"error":"BAD_REQUEST"' -X PUT "${JSON[@]}" -d "$(answer '"PERHAPS"')" "${BASE}/companies/${ID}/answers"
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d '{"prompt":"Smoke","config_json":"{not json"}' "${BASE}/rubric"
-# Run while this run's own company still has an answer: the check needs no data that an earlier run left.
-expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
-rescored
 expect 200 '"fit_score":null' -X PUT "${JSON[@]}" -d "$(answer null)" "${BASE}/companies/${ID}/answers"
 # The question that names a service goes back to automation, so the runs below find it as they would without this test.
 expect 200 '"lead_service":null' -X PUT "${JSON[@]}" -d "{\"answers\":[{\"criterion_id\":\"${SERVICE_QUESTION}\",\"automatic\":true}]}" "${BASE}/companies/${ID}/answers"
@@ -600,19 +683,7 @@ expect 200 '"status":"ACTIVE"' -X PATCH "${JSON[@]}" \
 # Only an agreement that renews on approval can have its renewal approved.
 expect 409 '"error":"CONFLICT"' -X POST "${JSON[@]}" -d '{"end_date":"2030-01-01"}' "${BASE}/agreements/${AGREEMENT}/renewal"
 expect 200 '"title":"Smoke MSA"' "${BASE}/agreements?company_id=${ID}&status=ACTIVE"
-printf 'smoke document\n' > "${FILE}"
-expect 201 '"size_bytes":15' -X POST -H "Content-Type: text/plain" --data-binary "@${FILE}" \
-    "${BASE}/companies/${ID}/documents?file_name=smoke.txt&agreement_id=${AGREEMENT}"
-DOCUMENT=$(jq -r '.id' "${BODY}")
-if [[ "$(jq -r '.sha256' "${BODY}")" != "$(sha256sum < "${FILE}" | cut -d' ' -f1)" ]]; then
-    echo "FAILED: the stored checksum is not the file's checksum"
-    exit 1
-fi
-expect 200 'smoke document' "${BASE}/documents/${DOCUMENT}/content"
-if ! grep -qi '^content-disposition: attachment; filename="smoke.txt"' "${HEAD}" || ! grep -qi '^content-type: text/plain' "${HEAD}"; then
-    echo "FAILED: the download does not carry the file's name and type"
-    exit 1
-fi
+document "${ID}" "&agreement_id=${AGREEMENT}"
 expect 200 '"file_name":"smoke.txt"' "${BASE}/agreements/${AGREEMENT}"
 expect 200 '"file_name":"smoke.txt"' "${BASE}/documents/${DOCUMENT}"
 expect 200 '"file_name":"smoke.txt"' "${BASE}/companies/${ID}/documents"
@@ -622,9 +693,7 @@ expect 200 '"stage":"FORMER"' "${BASE}/companies/${ID}"
 
 # AI runs (specs/009-ai-runs/spec.md). The stub model is enabled on the preview only; it returns
 # fixed results, so no outside service is called.
-expect 200 '"provider":"STUB"' "${BASE}/ai/models?can_research=true"
-STUB=$(jq -r '[.items[] | select(.provider == "STUB")][0].id' "${BODY}")
-expect 200 '"active":1' -X PATCH "${JSON[@]}" -d '{"active":true}' "${BASE}/ai/models/${STUB}"
+stub_on
 expect 202 '"run_ids"' -X POST "${JSON[@]}" \
     -d "{\"research_model_id\":\"${STUB}\",\"scoring_model_ids\":[\"${STUB}\"]}" "${BASE}/companies/${ID}/runs/research-and-score"
 RESEARCH=$(jq -r '.run_ids[0]' "${BODY}")
@@ -664,21 +733,6 @@ echo "ok: the result was applied with no call to apply it"
 # also asks for its automatic run, which the stub then makes, free and not held by the screening rules: the research,
 # the scoring run that waits for it, and the result applied. The company's website is its primary property.
 expect 400 '"error":"BAD_REQUEST"' -X POST "${JSON[@]}" -d "{\"pipeline_test\":\"yes\",\"name\":\"First score ${RUN}\"}" "${BASE}/companies"
-expect 201 '"pipeline_test":1' -X POST "${JSON[@]}" \
-    -d "{\"pipeline_test\":true,\"pipeline_auto_run\":true,\"name\":\"First score ${RUN}\",\"website\":\"https://www.first-${RUN}.example\"}" "${BASE}/companies"
-FIRST=$(jq -r '.id' "${BODY}")
-for attempt in $(seq "${QUEUE_CHECKS}"); do
-    expect 200 '"items"' "${BASE}/companies/${FIRST}/runs" > /dev/null
-    [[ "$(jq -r '[.items[] | select(.kind == "SCORING" and (.applied_at != null or .status == "FAILED"))] | length' "${BODY}")" == "1" ]] && break
-    sleep 2
-done
-if [[ "$(jq -c '[.total, ([.items[] | select(.kind == "RESEARCH") | [.status, .run_trigger, .provider, .requested_by, .property_id != null]]), ([.items[] | select(.kind == "SCORING") | [.status, .run_trigger, .auto_apply, .applied_at != null]])]' "${BODY}")" != '[2,[["SUCCEEDED","FIRST_SCORE","STUB",null,true]],[["SUCCEEDED","FIRST_SCORE",1,true]]]' ]]; then
-    echo "FAILED: the first score of company ${FIRST} should be one stub research run and its scoring run, applied: $(cat "${BODY}")"
-    exit 1
-fi
-expect 200 '"scored_at":"2' "${BASE}/companies/${FIRST}"
-expect 200 "by itself, because the property first-${RUN}.example has no score" "${BASE}/companies/${FIRST}/activities?kind=SYSTEM"
-echo "ok: a property with no score was researched and scored by itself, with the stub, after ${attempt} checks"
 # The sites research found (specs/126-properties/spec.md, decisions 14 to 24). For a domain that starts with "found-" the
 # stub reports three: shop.<domain>, a name under the company's confirmed property, which is added CONFIRMED; a page on
 # Facebook, added UNCONFIRMED; and sister-<domain>, which another company holds, so it is a conflict naming both.
@@ -803,7 +857,7 @@ expect 200 '"status":"SUCCEEDED"' "${BASE}/runs/${MEASURED}"
 expect 200 'Measured, not judged: the fact pagespeed_mobile is 95, and 90 or more is YES.' "${BASE}/runs/${MEASURED}"
 # The stub is switched off again, as it is in production: the preview's settings must not drift away
 # from production's because a test ran.
-expect 200 '"active":0' -X PATCH "${JSON[@]}" -d '{"active":false}' "${BASE}/ai/models/${STUB}"
+stub_off
 
 # The Today view (specs/006-today/spec.md). The overdue task is marked done at the end, so the
 # tasks of earlier runs do not fill the list.
@@ -820,13 +874,6 @@ jq -e '.total >= 1 and (.items | length) == 1' "${BODY}" > /dev/null || { echo "
 expect 200 '"totals":' "${BASE}/today?limit=1&cursor=1"
 expect 200 '"top_leads":' "${BASE}/today"
 jq -e 'all(.top_leads[]; has("need_service"))' "${BODY}" > /dev/null || { echo "FAILED: a top lead of /today has no need_service"; exit 1; }
-# The date is in the configured time zone, which proves the tzdata package works inside the Worker.
-ZONE=$(jq -r '.time_zone' "${BODY}")
-if [[ "${ZONE}" == "UTC" || "$(jq -r '.date' "${BODY}")" != "$(TZ=${ZONE} date +%F)" ]]; then
-    echo "FAILED: /today date $(jq -r '.date' "${BODY}") is not today in ${ZONE}"
-    exit 1
-fi
-echo "ok: today is $(jq -r '.date' "${BODY}") in ${ZONE}"
 expect 200 '"status":"DONE"' -X PATCH "${JSON[@]}" -d '{"status":"DONE"}' "${BASE}/tasks/${OVERDUE}"
 
 # Cross-Origin Resource Sharing (specs/017-cors/spec.md): only an origin in ALLOWED_ORIGINS is echoed.
