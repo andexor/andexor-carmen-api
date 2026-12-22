@@ -311,7 +311,7 @@ class ClaudeRequests(unittest.TestCase):
             ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
             ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
         ):
-            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for one", "never conclude that customers cannot get a price online"):
+            for wanted in ("how a customer learns what the company charges", "from $99", "gives a price at once", "staff send later", "call, email, or visit for a price", "call today for a free estimate", "publishes no price and tells customers to call for an estimate", "never conclude that customers cannot get a price online"):
                 self.assertIn(wanted, prompt)
 
     def test_both_research_prompts_ask_which_email_addresses_are_shown(self):
@@ -603,6 +603,12 @@ class Pages(unittest.TestCase):
         # specs/133-online-booking/spec.md, FR-006.
         links = [("/book", "Start"), ("/x", "Schedule a visit"), ("/facebook", "Facebook"), ("/legal", "All rights reserved"), ("https://calendly.com/a", "Book")]
         self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/book", "https://acme.com/x"])
+
+    def test_the_facts_prompt_takes_a_reported_instruction_as_evidence(self):
+        # specs/135-online-quotes/spec.md, FR-012.
+        prompt = ai.render("facts", dossier="d", keys="k")
+        self.assertIn("that is never a NO", prompt)
+        self.assertIn("An instruction that the dossier reports is something that was found", prompt)
 
     def test_a_pricing_page_of_the_same_site_is_read(self):
         # specs/135-online-quotes/spec.md, FR-006.
