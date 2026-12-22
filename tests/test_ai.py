@@ -344,6 +344,15 @@ class ClaudeRequests(unittest.TestCase):
                 self.assertIn(wanted, prompt)
         self.assertIn("a key whose own description says that none found is a NO, and only when the dossier says that it was looked for and none was found", ai.render("facts", dossier="d", keys="k"))
 
+    def test_both_research_prompts_ask_for_announcements(self):
+        # specs/139-recent-announcements/spec.md, FR-005.
+        for prompt in (
+            ai.render("research", services="s", company="c", max_searches="5", today="2026-12-22", site_owner=""),
+            ai.render("research-pages", services="s", company="c", pages="p", today="2026-12-22", site_owner=""),
+        ):
+            for wanted in ("whether the company has announced news about itself in the last 12 months", "are not announcements", "a news or press page of its own", "it could not be told when the newest item is from", "never conclude that the company announces no news", "it also counts for the question about a blog"):
+                self.assertIn(wanted, prompt)
+
     def test_braces_in_text_from_outside_do_not_fail_a_prompt(self):
         # A page that shows its own unfilled template, and a value that names another placeholder.
         prompt = ai.render("research-pages", services="s", company="{{pages}}", pages="Hello {{ user.name }}", today="2026-12-22", site_owner="")
@@ -678,6 +687,12 @@ class Pages(unittest.TestCase):
         # specs/138-regular-blog/spec.md, FR-007.
         links = [("/blog/", "Blog"), ("/blog/ten-tips", "Ten tips for a better roof this winter"), ("/company/news", "Latest"), ("/x", "Read our blog"), ("/y", "Good news for all of our customers"), ("/newsroom-tour", "Tour")]
         self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/blog/", "https://acme.com/x", "https://acme.com/company/news"])
+
+    def test_a_press_page_is_read_and_a_press_release_service_is_shown(self):
+        # specs/139-recent-announcements/spec.md, FR-006.
+        links = [("/press-releases/", "All"), ("/press-releases/acme-opens-in-austin", "Acme opens a new office in Austin"), ("/a/media-center", "More"), ("/x", "In the News"), ("/y", "Built with WordPress"), ("/z", "Social media")]
+        self.assertEqual(pages.pick_links("https://acme.com/", links, 8), ["https://acme.com/press-releases/", "https://acme.com/x", "https://acme.com/a/media-center"])
+        self.assertEqual(pages.read("<a href='https://www.prnewswire.com/news/acme/'>Releases</a>")[0], "Releases (link to https://www.prnewswire.com/news/acme/)")
 
     def test_a_page_that_says_it_is_over_the_limit_is_too_large(self):
         self.assertTrue(pages.too_large(str(pages.MAX_BYTES + 1)))
