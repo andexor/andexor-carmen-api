@@ -134,6 +134,23 @@ class CleanFacts(unittest.TestCase):
             with unittest.mock.patch.object(ai, "today", return_value="2026-12-22"):
                 self.assertEqual(len(ai.clean_facts([{"key": key, "value": "yes"}], {key: "YES_NO"}, report)), int(kept), report)
 
+    def test_a_yes_about_the_phone_needs_a_word_that_calls_are_answered_at_any_hour(self):
+        """specs/140-published-evidence/spec.md, FR-014: www.katzsdelicatessen.com on 2026-12-22, "24 hrs on weekends"."""
+        for report, kept in (
+            ("Two numbers, with opening hours (Mon\u2011Thu 8 am\u201111 pm; 24\u2011hr weekends).\nContact points: a 24\u2011hour phone line.", False),
+            ("The phone line operates 24 hr on weekends.", False),
+            ("The store is open 24 hours.", False),
+            ("Call us and we reply within 24 hours.", False),
+            ("After-hours callers leave a voicemail.", False),
+            ("No mention of an answering service for calls.", False),
+            ("The footer says \u201cAvailable 24 Hours 7 Days a Week\u201d with 404.555.0100.", True),
+            ("The Marietta page lists (470) 555-0100 as \u201cOpen 24 hours\u201d.", True),
+            ("Office hours are 8 am to 5 pm.\nThe contact page says \u201cCall Us 24/7\u201d for emergencies.", True),
+            ("Open 24 hrs on weekends.\nAn answering service takes calls at night.", True),
+        ):
+            facts = ai.clean_facts([{"key": "phone_answered_any_hour", "value": "YES"}], {"phone_answered_any_hour": "YES_NO"}, report)
+            self.assertEqual(len(facts), int(kept), report)
+
     def test_an_old_post_shows_no_no_beside_a_newer_item(self):
         # specs/140-published-evidence/spec.md, FR-004: www.katzsdelicatessen.com, whose own post of 2022 stands among newer stories.
         since, own = "2025-12-22", "Its own newest post, a new menu, is from January 12, 2022"
