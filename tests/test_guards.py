@@ -479,6 +479,20 @@ class ResearchedQuestions(unittest.TestCase):
         known = {row[0] for row in database.execute("SELECT enrichment_key FROM rubric_criterion WHERE answer_type = 'YES_NO'")}
         self.assertLessEqual(set(evidence.KINDS), known)
 
+    def test_a_link_answers_neither_the_social_media_nor_the_google_maps_question(self) -> None:
+        """specs/140-published-evidence/spec.md, FR-015: code checks a YES by the key of the question."""
+        database = gen_models.database(gen_models.migrations(), triggers=True)
+        self.addCleanup(database.close)
+        for question, key in (("230", "social_media_active"), ("221", "google_business_profile")):
+            prompt, words, named = database.execute(
+                "SELECT prompt, help, enrichment_key FROM rubric_criterion WHERE id = ?", (f"00000000-0000-4000-8000-000000000{question}",)
+            ).fetchone()
+            described, active = database.execute("SELECT description, active FROM enrichment_key WHERE key = ?", (key,)).fetchone()
+            self.assertEqual((named, active), (key, 1))
+            self.assertTrue(described.startswith(f"Answers: {prompt}") and described.endswith("Nothing found is no fact"))
+            self.assertIn("That none was found is not a NO", words)
+            self.assertIsNotNone(ai.yes_lacks(key, "YES", "A link to Facebook, and one to Google Maps."))
+
     def test_the_booking_question_is_answered_from_its_fact_and_is_company_wide(self) -> None:
         """specs/133-online-booking/spec.md, FR-001 and FR-002."""
         database = gen_models.database(gen_models.migrations(), triggers=True)
@@ -589,7 +603,7 @@ class ResearchedQuestions(unittest.TestCase):
             " WHERE c.active = 1 AND c.answer_type = 'YES_NO' AND k.value_type = 'YES_NO' AND c.section = 'NEED' AND c.help IS NOT NULL ORDER BY c.id"
         )
         found = database.execute(sql).fetchall()
-        self.assertEqual(len(found), 9)
+        self.assertEqual(len(found), 11)
         for prompt, help_text, description in found:
             self.assertRegex(description, r"(?i)nothing found is no fact|no statement found is no fact", prompt)
             self.assertIn("NO when", help_text, prompt)

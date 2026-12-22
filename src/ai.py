@@ -28,7 +28,7 @@ from typing import Any, Protocol, cast
 
 import pages as site
 import screens
-from evidence import NEGATIVE, is_any_hour, is_recent, news_is_old, of_its_kind, plain, shows_no, stated
+from evidence import NEGATIVE, POSTS, SOCIAL, is_any_hour, is_claimed, is_recent, news_is_old, of_its_kind, plain, shows_no, stated
 from records import BadBody, add_months, fact_key, fact_value, fill, whole_setting
 from scoring import Row, points
 
@@ -1081,7 +1081,7 @@ def no_is_shown(key: object, quote: object, said: object, read: list[str]) -> bo
 
 # The keys whose YES needs a post of the last months, and how many. A model that gets the arithmetic wrong calls a post of
 # 13 months ago recent (specs/140-published-evidence/spec.md, FR-013).
-RECENT_YES = {"regular_blog": 6, "recent_announcements": 12}
+RECENT_YES = {"regular_blog": 6, "recent_announcements": 12, "social_media_active": 3}
 
 
 def yes_lacks(key: object, value: str, source: object) -> str | None:
@@ -1091,10 +1091,13 @@ def yes_lacks(key: object, value: str, source: object) -> str | None:
         return None
     if key in RECENT_YES:
         given = (add_months(today(), -12), add_months(today(), -6))
-        if not is_recent(source, add_months(today(), -RECENT_YES[key]), today(), given):
-            return f"no post or news item dated in the last {RECENT_YES[key]} months"
+        social = key == "social_media_active"
+        if not is_recent(source, add_months(today(), -RECENT_YES[key]), today(), given, SOCIAL if social else POSTS):
+            return f"no {'social media post' if social else 'post or news item'} dated in the last {RECENT_YES[key]} months"
     if key == "phone_answered_any_hour" and not is_any_hour(source):
         return "no statement that calls are answered at any hour, on every day"
+    if key == "google_business_profile" and not is_claimed(source):
+        return "no statement that the listing on Google Maps is claimed"
     return None
 
 
