@@ -18,7 +18,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
 
 import ai  # noqa: E402
 import evidence  # noqa: E402
-import listings  # noqa: E402
 import pages  # noqa: E402
 import scoring  # noqa: E402
 
@@ -707,54 +706,15 @@ class ClaudeAdapter(unittest.TestCase):
             self.assertEqual(asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))["dossier"], "Dossier.")
         self.assertIn("max_uses_exceeded", logs.output[0])
 
-    def test_carmen_opens_the_listing_that_the_search_found(self):
-        """specs/144-google-listing/spec.md, FR-008 to FR-010: the report and the page of splatterdash.com, 2026-12-22."""
-        url, other = f"{listings.ADDRESS}splatterdash-studios/08065463252283693602/1538/_", f"{listings.ADDRESS}dmovers/04554263538287430017/4059/_"
-        sentence = f"<div>{listings.STATEMENT} Verified owners can edit business information.</div></div><span>Verified</span>"
-        html = '<html><body><script>var tel = "(331) 254-8011";</script><div><div>%s<h1>Splatterdash - PTC</h1><span aria-hidden="true">Call <span dir="ltr">(678) 373-8030</span></span></body></html>'
-        report = f"**Phone**\nSite pages give 678-373-8030.\n\n**Google listing**\nThe page is {url}. I cannot say whether it is claimed."
-        theirs = f"**Phone**\nI found none.\n\n**Google listing**\n{url} shows 678-373-8030, so it is another business."
-        keys = [*KEYS, {"key": listings.KEY, "label": "Claimed", "value_type": "YES_NO", "description": "d"}]
-        model = [{"key": "has_website", "value": "YES"}, {"key": listings.KEY, "value": "NO", "quote": "x"}]
-        for found, page, phone, text, claimed in (
-            ([other, "https://splatterdash.com", url], html % sentence, None, report, True),
-            ([url], html % sentence, "+1 678 373 8030", theirs, True),  # the number of the record
-            ([url], html % sentence, None, theirs, False),  # a number that only the part about Google gives
-            ([url], html % "", None, report, False),  # the page does not say it
-            ([url], None, None, report, False),  # it cannot be opened
-            (["https://business.google.com.evil.example/v/x", "https://www.google.com/maps"], html % sentence, None, report, False),
-        ):
-            opened: list[str] = []
-
-            async def fetch(address: str, page: str | None = page, opened: list[str] = opened) -> tuple[str, str] | str:
-                opened.append(address)
-                return "refused" if page is None else (address, page)
-
-            blocks: list[Row] = [{"type": "web_search_tool_result", "content": [{"url": address} for address in found]}, {"type": "text", "text": text}]
-            fake = FakeClaude((200, reply(content=blocks)), (200, reply(json.dumps({"facts": model}))))
-            with self.assertLogs("carmen", level="INFO"):
-                result = asyncio.run(ai.Claude(fake, fetch).run_research(None, "m", {**COMPANY, "phone": phone}, "s", keys, 5))
-                kept = {fact["key"]: fact for fact in ai.clean_facts(result["facts"], {row["key"]: "YES_NO" for row in keys}, result["dossier"])}
-            self.assertEqual(kept.get(listings.KEY, {}).get("source_url"), url if claimed else None, text)
-            self.assertIn("has_website", kept)
-            self.assertEqual(listings.STATEMENT in result["dossier"], claimed)
-            self.assertTrue(all(address.startswith(listings.ADDRESS) for address in opened))
-            if claimed:
-                self.assertEqual(opened, [url])  # the one that the report names is opened first
-
-    def test_a_listing_is_not_looked_for_when_its_key_is_not_in_use(self):
-        async def fetch(url: str) -> tuple[str, str] | str:
-            raise AssertionError(url)
-
-        blocks: list[Row] = [{"type": "web_search_tool_result", "content": [{"url": f"{listings.ADDRESS}a/1/2/_"}]}, {"type": "text", "text": "678-373-8030"}]
+    def test_research_with_web_search_opens_no_page_itself(self):
+        """specs/144-google-listing/spec.md, decision 4: Carmen opens no page of Google, also when the search found a listing."""
+        found = "https://business.google.com/v/splatterdash-studios/08065463252283693602/1538/_"
+        blocks: list[Row] = [{"type": "web_search_tool_result", "content": [{"url": found}]}, {"type": "text", "text": f"678-373-8030, {found}"}]
         fake = FakeClaude((200, reply(content=blocks)), (200, reply('{"facts": []}')))
-        self.assertEqual(asyncio.run(ai.Claude(fake, fetch).run_research(None, "m", COMPANY, "s", KEYS, 5))["facts"], [])
-
-    def test_a_phone_number_is_read_in_every_usual_form(self):
-        for text in ("(678) 373-8030", "678-373-8030", "+1-678-373-8030", "678.373.8030", "6783738030", "+16783738030", "1 678 373 8030"):
-            self.assertEqual(listings.phones(f"Call {text}."), {"678-373-8030"}, text)
-        for text in ("08065463252283693602", "2026-12-22", "", None, "+44 20 7946 0958"):
-            self.assertEqual(listings.phones(text), set(), text)
+        with unittest.mock.patch.object(ai.site, "fetch_page", side_effect=AssertionError("a page was opened")) as opened:
+            result = asyncio.run(ai.Claude(fake).run_research(None, "m", COMPANY, "s", KEYS, 5))
+        opened.assert_not_called()
+        self.assertEqual(result["facts"], [])
 
     def test_an_empty_dossier_and_an_api_error_fail_the_run(self):
         with self.assertRaisesRegex(ai.RunError, "no dossier"):
