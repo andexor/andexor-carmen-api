@@ -125,7 +125,7 @@ class ModelCatalog(unittest.TestCase):
 
     def test_a_job_may_try_every_model_and_scoring_prefers_the_models_that_only_score(self):
         database = Database()
-        sonnet, gpt, glm = "claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3"
+        sonnet, gpt, glm = "claude-sonnet-5-6", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3"
         llama, haiku, deepseek = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
         for capability, expected in (
             ("can_research", [sonnet, gpt, glm, llama, haiku, deepseek]),
@@ -143,7 +143,7 @@ class ModelCatalog(unittest.TestCase):
         rows = self.rows(Database(), "SELECT * FROM ai_model ORDER BY sort_order")
         self.assertEqual(
             [row["model_id"] for row in rows],
-            ["claude-sonnet-5-5", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.16.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
+            ["claude-sonnet-5-6", "@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-5.3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "jev-1.16.0", "claude-haiku-5-5", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "stub"],
         )
         for row in rows:
             self.assertIsNone(api.ai.model_problem(row), row["model_id"])

@@ -37,12 +37,12 @@ Reasoning counts as output tokens, so the real cost per run can differ a lot fro
 
 ## Claude models, called directly
 
-Use Carmen's existing Claude adapter and key, not the Cloudflare listing. That keeps web search working and adds no second bill. Claude Sonnet 5.5 is already in Carmen.
+Use Carmen's existing Claude adapter and key, not the Cloudflare listing. That keeps web search working and adds no second bill. Claude Sonnet 5.6 is already in Carmen.
 
 | Model | Price | Context | Assessment |
 | --- | --- | --- | --- |
 | `claude-haiku-5-5` | $0.10 / $0.50 | 1,000,000 | Strong candidate for research and scoring. It supports web search with dynamic filtering. Above 100,000 prompt tokens the price is $0.50 / $2.50. Search still costs $10 per 1,000 searches, so research savings are smaller than the token price suggests. |
-| `claude-opus-5-5` | $4.00 / $20.00 | 1,000,000 | Optional, as a quality reference for comparisons. Twice the token price of Sonnet 5.5. |
+| `claude-opus-5-5` | $4.00 / $20.00 | 1,000,000 | Optional, as a quality reference for comparisons. Twice the token price of Sonnet 5.6. |
 
 ## Suggested order
 
