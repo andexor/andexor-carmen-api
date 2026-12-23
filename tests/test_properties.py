@@ -27,7 +27,6 @@ import ai  # noqa: E402
 import evidence  # noqa: E402
 import core  # noqa: E402
 import imports  # noqa: E402
-import listings  # noqa: E402
 import notify  # noqa: E402
 import pages  # noqa: E402
 import records  # noqa: E402
@@ -429,16 +428,7 @@ class ModelReplies(unittest.TestCase):
                 pass
         ai.claude_usage([reply])
         ai.claude_searches([reply])
-        ai.claude_found([reply])
         ai.workers_ai_usage([reply])
-
-    @CARMEN
-    @given(st.text(), st.text(), st.lists(st.text() | st.integers() | st.just(f"{listings.ADDRESS}a/1/2/_")))
-    def test_only_a_listing_page_is_opened_and_only_a_stated_number_matches(self, page: str, report: str, found: list[Any]) -> None:
-        self.assertTrue(all(url.startswith(listings.ADDRESS) for url in listings.addresses(found, report)))
-        own = listings.own_phones(None, report)
-        self.assertTrue(own <= listings.phones(report))
-        self.assertTrue(listings.matching(page, own) in {None, *(listings.phones(page) & own)})
 
     @CARMEN
     @given(objects, st.sampled_from(["YES_NO", "RATING", "CHOICE", "NUMBER"]))

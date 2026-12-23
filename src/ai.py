@@ -26,7 +26,6 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
-import listings
 import pages as site
 import screens
 from evidence import NEGATIVE, POSTS, SOCIAL, is_any_hour, is_claimed, is_recent, news_is_old, of_its_kind, plain, shows_no, stated
@@ -414,18 +413,6 @@ def claude_searches(replies: list[Row]) -> tuple[int, list[str]]:
     return worked, errors
 
 
-def claude_found(replies: list[Row]) -> list[object]:
-    """The addresses of the pages that Claude's web searches found, in their order."""
-    urls: list[object] = []
-    for reply in replies:
-        content: Any = reply.get("content")
-        for item in cast(list[Any], content) if isinstance(content, list) else []:
-            block: Row = cast(Row, item) if isinstance(item, dict) else {}
-            found: Any = block.get("content") if block.get("type") == "web_search_tool_result" else None
-            urls += [cast(Row, page).get("url") for page in cast(list[Any], found) if isinstance(page, dict)] if isinstance(found, list) else []
-    return urls
-
-
 def claude_usage(replies: list[Row]) -> Row:
     """Tokens and searches over every request of one run. Cached input tokens are input tokens too."""
     tokens_in = tokens_out = searches = 0
@@ -513,9 +500,8 @@ async def claude_post(env: Any, body: Row) -> tuple[int, Row]:
 
 
 class Claude:
-    def __init__(self, post: Poster = claude_post, fetch: Fetcher = site.fetch_page) -> None:
+    def __init__(self, post: Poster = claude_post) -> None:
         self.post = post
-        self.fetch = fetch
 
     async def ask(self, env: Any, body: Row, paid: list[Row]) -> list[Row]:
         """Send a request, and send it again while the API pauses a long search turn. Every reply is
@@ -563,11 +549,6 @@ class Claude:
             if not dossier:
                 raise RunError("Claude returned no dossier")
             facts = await self.find_facts(env, model_id, dossier, keys, paid)
-            if any(row["key"] == listings.KEY for row in keys):
-                listing = await listings.claimed_listing(claude_found(replies), company.get("phone"), dossier, self.fetch)
-                if listing:
-                    facts = listings.with_fact(facts, *listing)
-                    dossier = f"{dossier}\n\n{listings.said(*listing)}"
             return {"dossier": dossier, "facts": facts, **claude_usage(paid)}
 
     async def research(self, env: Any, model: Row, company: Row) -> Row:
