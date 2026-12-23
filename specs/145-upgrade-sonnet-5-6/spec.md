@@ -8,7 +8,7 @@ Author: Ed Jenkins
 
 **Created**: 2026-12-22
 
-**Status**: Both parts built. The real runs (SC-002) follow.
+**Status**: Both parts built; compared on the preview (2026-12-23).
 
 **Input**: Ed, 2026-12-22: use `claude-sonnet-5-6` and retire `claude-sonnet-5-5`, as soon as the running tests are done, so that all of those tests use one model. This spec replaces the model named in `specs/main/011-answer-q8/spec.md`.
 
@@ -55,6 +55,23 @@ What Sonnet 5.5 used for them, research and scoring together. Only the last run 
 | gtplumber.com, 20:09 UTC | 8 | 210,405 | 6,282 | 49 | $0.56 |
 | d-mover.com, 20:08 UTC | 9 | 269,044 | 6,025 | 51 | $0.69 |
 | splatterdash.com, 22:04 UTC | 12 | 481,235 | 10,302 | 78 | $1.19 |
+
+## Real runs on the preview
+
+2026-12-23, Ed, `./test-ai.sh run`: three runs with Sonnet 5.6, none failed. Each number is Sonnet 5.5 / Sonnet 5.6, research and scoring together.
+
+| Site | Searches | Tokens in | Tokens out | Seconds | Cost |
+|------|----------|-----------|------------|---------|------|
+| gtplumber.com | 8 / 16 | 210,405 / 450,374 | 6,282 / 10,208 | 48 / 73 | $0.56 / $1.16 |
+| d-mover.com | 9 / 16 | 269,044 / 403,203 | 6,025 / 8,691 | 51 / 64 | $0.69 / $1.05 |
+| splatterdash.com | 12 / 16 | 481,235 / 618,156 | 10,302 / 11,957 | 78 / 86 | $1.19 / $1.52 |
+| Together | 29 / 48 | | | | $2.44 / $3.73 |
+
+- **Answers**: apart from the measured uptime, 5.5 answered 28 questions and 5.6 answered 36. Of the 28, 27 are the same. The other one, whether gtplumber.com takes appointments online, went from NO to unknown: 5.6 gave no evidence with its NO. No answer turned around.
+- **Recommendations** are the same on all three: `REACH_OUT`, `SKIP`, and `MAYBE`.
+- **A NO of 5.6 with weak evidence**: splatterdash.com has no form on its own site, shown by "Contact us online or call us at 678-373-8030". The quote does not show that. 5.5 left the question unknown.
+- **Searches**: 5.6 used all 16 that `ai.research.max_searches` allows in each run. More searches put more text into the prompt, which is most of the higher cost. Only splatterdash.com was researched by both with the same prompts; its cost rose from $1.19 to $1.52.
+- **Room for the answer**: at most 11,957 tokens in all requests of a run together, so no request came near its limit of 16,000.
 
 ## Endpoints
 
