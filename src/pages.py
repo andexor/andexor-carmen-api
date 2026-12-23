@@ -4,20 +4,23 @@
 
 """Reading a company's own website, for a model that cannot search the web.
 
-Everything here is pure except fetch_page. See specs/011-ai-adapter-workers-ai/spec.md.
+Everything here is pure except what fetches (fetch_page, Browser). See specs/011-ai-adapter-workers-ai/spec.md
+and, for the real browser, specs/146-real-browser/spec.md.
 A page is evidence about a company. Its text is passed to a model as data, never as instructions.
 """
 
+import asyncio
+import html as markup
 import importlib
 import json
 import logging
 import re
 import time
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urldefrag, urljoin, unquote, urlsplit
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import screening
 from records import OWN_DOMAIN, OWN_SUBDOMAIN, PLATFORM_PAGE, PLATFORM_SITE, has_scheme, site_of
@@ -49,12 +52,31 @@ SKIPPED = ("script", "style", "noscript", "svg", "template")
 CHROME = ("header", "nav", "footer")  # what a site shows on every page; a link in it is site-wide (specs/129-related-links/spec.md)
 BLOCKS = ("p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "title", "td", "th")
 
+# A cookie notice: an element with such an id, class, or label, whose text speaks of cookies and of a choice about them.
+# One that holds a part of the page itself (PAGE_PARTS) is no notice, whatever its class says.
+NOTICE = re.compile(r"cookie|consent|onetrust|gdpr|ccpa|\bcky-|\bcc-window|iubenda|osano|termly|usercentrics|didomi|qc-cmp", re.IGNORECASE)
+NOTICE_TEXT = re.compile(r"\bcookies?\b", re.IGNORECASE)
+NOTICE_CHOICE = re.compile(r"\b(?:accept|allow|agree|reject|decline|deny|consent|got it|preferences|privacy|opt[ -]?out)\b", re.IGNORECASE)
+NOTICE_TAGS = ("div", "section", "aside", "dialog", "form")
+PAGE_PARTS = ("main", "header", "nav", "footer", "h1", "article")
+
 BREAK = "\x1e"  # marks the end of a block; a line break in the HTML source is only a space
 MAX_HTML = 1_000_000  # characters of one page that are parsed
 MAX_BYTES = 5_000_000  # a page that says it is longer is not read: its whole body would be held in memory
 FETCH_MS = 10_000
 FETCH_HEADERS = {"user-agent": "Mozilla/5.0 (compatible; research-fetcher/1.0)", "accept": "text/html"}
 FETCHES_AT_ONCE = 6  # Cloudflare Workers: simultaneous open connections
+# The real browser (specs/146-real-browser/spec.md): Cloudflare Browser Run, which opens a page as a phone does.
+BROWSER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Mobile Safari/537.36 (compatible; research-fetcher/1.0)"
+PHONE = {"width": 390, "height": 844, "isMobile": True, "hasTouch": True}
+VISIT_MS = 15_000  # a page that is still loading after this is read as it is then
+VISIT_SECONDS = 25  # one visit, from the call to the HTML
+BROWSER_SECONDS = 75  # all visits of one run together, so that the models keep most of the run's time
+LITTLE_TEXT = 100  # words: a home page with fewer, before its scripts run, is taken as built by them
+# Written on the page when it has loaded: how wide it is laid out, in CSS pixels, and where the browser ended up, also
+# after a redirect that a script made. A site that allows no inline script stays without it.
+MARK = "document.documentElement.setAttribute('data-carmen-seen', innerWidth + ' ' + location.href)"
+MARKED = re.compile(r'\sdata-carmen-seen="(\d{1,6}) ([^"]{1,2000})"')
 MAX_ICONS = 3  # addresses tried for one site's icon
 # What an image starts with. The type of an icon is read from its own bytes, never from what a site says.
 # shortcut: an SVG icon is not taken, because an SVG can hold a script; add it only with a sanitizer.
@@ -163,8 +185,15 @@ class _Page(HTMLParser):
         self._headlines: list[tuple[int, int, str, str, str | None, str]] = []  # each: where its text starts and ends, its words, its address, the other site, the address as shown
         self._day: tuple[str, int] | None = None  # the date of the open time element, and where its text starts
         self._hidden: str | None = None  # the address that the next "[email protected]" stands for
+        self._notice: tuple[str, int, int] | None = None  # what may be a cookie notice: its tag, how many of that tag are open in it, and where its text starts
+        self._notices: list[tuple[int, int]] = []  # where the text of each cookie notice starts and ends
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._notice:
+            name, depth, start = self._notice
+            self._notice = None if tag in PAGE_PARTS else (name, depth + (tag == name), start)
+        elif tag in NOTICE_TAGS and NOTICE.search(" ".join(value or "" for key, value in attrs if key in ("id", "class", "aria-label"))):
+            self._notice = (tag, 1, len(self.text))
         if tag in CHROME:
             self._frame += 1
         if "data-cfemail" in dict(attrs):
@@ -214,6 +243,18 @@ class _Page(HTMLParser):
             self._day = None
         elif tag in BLOCKS:
             self.text.append(BREAK)
+        if self._notice and tag == self._notice[0]:
+            name, depth, start = self._notice
+            self._notice = (name, depth - 1, start) if depth > 1 else None
+            text = "" if self._notice else " ".join(self.text[start:])
+            if NOTICE_TEXT.search(text) and NOTICE_CHOICE.search(text):
+                self._notices.append((start, len(self.text)))
+
+    def drop_notices(self) -> None:
+        """Leave out the text of the cookie notices: it says nothing about the company, and in a browser it can be longer
+        than the page. One that is never closed stays."""
+        for start, end in self._notices:
+            self.text[start:end] = [BREAK] * (end - start)
 
     def mark_headlines(self) -> None:
         """Say after each headline that leads to another site which site that is. A page may also list the same headline
@@ -262,6 +303,7 @@ def read_page(html: str, url: str = "") -> tuple[str, list[tuple[str, str]], set
     except Exception as e:  # damaged HTML: keep what was read
         logger.warning(json.dumps({"event": "carmen_page_damaged", "why": f"{type(e).__name__}: {e}"[:200]}))
     page.mark_headlines()
+    page.drop_notices()
     lines = (" ".join(line.split()) for line in "".join(page.text).split(BREAK))
     return "\n".join(line for line in lines if line), page.links, page.chrome
 
@@ -391,6 +433,106 @@ async def fetch_page(url: str) -> tuple[str, str] | str:
         name = type(e).__name__
         shown = f"no answer in {FETCH_MS // 1000} seconds" if "Timeout" in name or "Abort" in name else f"could not be fetched ({name})"
         return _skipped(url, shown, f"{name}: {str(e)[:200]}")
+
+
+Got = tuple[str, str] | str  # (the address after redirects, the HTML), or a short reason why the page cannot be read
+
+
+def reading_of(url: str, reply: Any) -> tuple[Got, int | None]:
+    """What a browser's reply says: the page or the reason, as fetch_page gives them, and how wide the page is laid out,
+    or None when that is not known. Pure."""
+    found: dict[str, Any] = cast(dict[str, Any], reply) if isinstance(reply, dict) else {}
+    given: Any = found.get("meta")
+    meta: dict[str, Any] = cast(dict[str, Any], given) if isinstance(given, dict) else {}
+    source: Any = found.get("result")
+    if found.get("success") is not True or not isinstance(source, str):
+        return _skipped(url, "the browser gave no page", json.dumps(found.get("errors"))[:300]), None
+    status: Any = meta.get("status")
+    if status != 200:
+        return _skipped(url, f"the site answered {status if isinstance(status, int) else 'nothing'} to the browser"), None
+    # Only the tag of the html element, at the start: the text of a page may hold anything.
+    mark = MARKED.search(source[: source.find(">", source.lower().find("<html")) + 1])
+    end = markup.unescape(mark[2]) if mark else meta.get("finalUrl")
+    return (end if isinstance(end, str) and end else url, source[:MAX_HTML]), int(mark[1]) if mark else None
+
+
+@dataclass
+class Browser:
+    """Opens pages in a real browser at a phone's width, so that a page is read after its scripts ran. One for each run:
+    it stops when the run has used BROWSER_SECONDS. notes says which pages it could not read, for the run's timeline."""
+
+    binding: Any
+    left: float = BROWSER_SECONDS
+    notes: list[str] = field(default_factory=lambda: list[str]())
+
+    async def visit(self, url: str) -> Got:
+        """The page as fetch_page gives it, or a short reason. Never raises."""
+        if self.left <= 0:
+            return _skipped(url, "the browser's time for this run was used up")
+        clock = time.monotonic()
+        width: int | None = None
+        try:
+            got, width = reading_of(url, await asyncio.wait_for(self.ask(url), min(VISIT_SECONDS, self.left)))
+        except TimeoutError:
+            got = _skipped(url, "the browser did not answer in time")
+        except Exception as e:
+            got = _skipped(url, "the browser could not open it", f"{type(e).__name__}: {str(e)[:300]}")
+        spent = time.monotonic() - clock
+        self.left -= spent
+        end = None if isinstance(got, str) else got[0][:300]
+        logger.info(json.dumps({"event": "carmen_browser_visit", "url": url[:300], "end": end, "ms": int(spent * 1000), "width": width}))
+        return got
+
+    async def ask(self, url: str) -> Any:
+        options = {
+            "url": url,
+            "userAgent": BROWSER_AGENT,
+            "viewport": PHONE,
+            "gotoOptions": {"waitUntil": "networkidle2", "timeout": VISIT_MS},
+            "bestAttempt": True,
+            "rejectResourceTypes": ["image", "media", "font"],
+            "addScriptTag": [{"content": MARK}],
+        }
+        return await quick_action(self.binding, options)
+
+
+async def quick_action(binding: Any, options: Mapping[str, Any]) -> Any:
+    """Ask Cloudflare Browser Run for the HTML of a page after its scripts ran, and return its reply. The Python layer of
+    the Workers runtime does not convert the arguments for this binding, so the options are made a JavaScript object."""
+    from pyodide.ffi import to_js
+
+    response: Any = await binding.quickAction("content", to_js(options, dict_converter=js_module().Object.fromEntries))
+    return json.loads(str(await response.text()))
+
+
+def browser(env: Any) -> Browser | None:
+    """The browser of one run, or None with no binding, as in a unit test of an adapter alone."""
+    binding: Any = getattr(env, "BROWSER", None)
+    return None if binding is None else Browser(binding)
+
+
+def words(got: Got) -> int:
+    """How many words of visible text a page has. None when it could not be read."""
+    return 0 if isinstance(got, str) else len(read(got[1], got[0])[0].split())
+
+
+def better(plain: Got, seen: Got) -> tuple[Got, str]:
+    """Which reading of a home page is used, the one without its scripts or the browser's, and why it is not the
+    browser's. The browser's is, unless there is none, it has less than half the text (a check for robots, a page for
+    phones that says less), or it ended on another host than the plain one, which has text enough: a separate site for
+    phones is not the site whose other pages are read."""
+    if isinstance(seen, str):
+        return plain, seen
+    if site_url(seen[0]) is None:
+        return plain, _skipped(seen[0], "the browser was led to an address that is not allowed")
+    if isinstance(plain, str):
+        return seen, ""
+    before = words(plain)
+    if before >= LITTLE_TEXT and _host(seen[0]) != _host(plain[0]):
+        return plain, _skipped(plain[0], f"the browser was led to {_host(seen[0])[:MAX_SHOWN]}")
+    if words(seen) < before / 2:
+        return plain, _skipped(plain[0], "the browser was shown less text")
+    return seen, ""
 
 
 def is_up(status: int | None) -> bool:
@@ -560,20 +702,44 @@ async def read_site(website: object, max_pages: int, fetch: Any = fetch_page) ->
     return pages, skipped
 
 
+def _scripted(fetch: Any, view: Browser) -> Any:
+    """A fetch that opens each page in the browser, and reads it without its scripts when the browser cannot."""
+
+    async def read_it(url: str) -> Got:
+        got = await view.visit(url)
+        if isinstance(got, str):
+            view.notes.append(got)
+            return await fetch(url)
+        return got
+
+    return read_it
+
+
 async def read_company_site(
-    website: object, max_pages: int, fetch: Any = fetch_page, judge: Judge | None = None
+    website: object, max_pages: int, fetch: Any = fetch_page, judge: Judge | None = None, view: Browser | None = None
 ) -> tuple[list[tuple[str, str]], list[str], list[Related]]:
     """The home page and the pages it links to that are worth reading, as (address, text), and a line for each page
     that was left out, saying why. A page that cannot be read never fails the site: the caller decides what to do with
     none. With judge, the sites of other hosts that the pages link to and that are the company's (related_links), and
     the pages of those to fetch, read within max_pages: a third of the pages after the home page is kept for them
-    (specs/129-related-links/spec.md)."""
+    (specs/129-related-links/spec.md). With view, the home page is also opened in a real browser, and so are the other
+    pages when the home page has little text before its scripts run (specs/146-real-browser/spec.md)."""
     start = site_url(website)
     if start is None:
         return [], ["the company has no website address that can be fetched"], []
-    home = await fetch(start)
+    home: Got
+    if view is None:
+        home = await fetch(start)
+    else:
+        fetching: Awaitable[Got] = fetch(start)
+        plain, seen_there = await asyncio.gather(fetching, view.visit(start))
+        home, why = better(plain, seen_there)
+        if why:
+            view.notes.append(why)
+        if words(plain) < LITTLE_TEXT:
+            fetch = _scripted(fetch, view)
     if isinstance(home, str):
-        return [], [home], []
+        return [], [home, *(view.notes if view else [])], []
     if site_url(home[0]) is None:
         # A redirect led to something that is not a public web address. Nothing of it is used.
         return [], [_skipped(start, "redirected to an address that is not allowed")], []

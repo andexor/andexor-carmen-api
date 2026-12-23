@@ -350,6 +350,28 @@ class OutsideText(unittest.TestCase):
             self.assertIn(urlsplit(address).scheme, ("http", "https"))
 
     @CARMEN
+    @given(anything, anything, words, words)
+    @example({"status": 200, "finalUrl": "http://["}, "<html", "390", "http://[")
+    def test_a_reply_of_the_browser_is_a_page_or_a_reason(self, meta: Any, result: Any, width: str, end: str) -> None:
+        # specs/146-real-browser/spec.md, FR-002: whatever the browser says, one reading is chosen and nothing raises.
+        plain: pages.Got = ("https://acme.com/", "<p>We fix pipes</p>")
+        marked = f"<html data-carmen-seen=\"{width} {end}\"><p>Hello there, friend</p>"
+        replies: list[Any] = [meta, {"success": True, "meta": meta, "result": result}, {"success": True, "meta": {"status": 200, "finalUrl": end}, "result": marked}]
+        for reply in replies:
+            seen, wide = pages.reading_of("https://acme.com", reply)
+            self.assertTrue(isinstance(seen, str) or wide is None or wide >= 0)
+            used, why = pages.better(plain, seen)
+            self.assertEqual(used == plain and seen != plain, bool(why))
+            self.assertTrue(pages.site_url(used[0]))
+
+    @CARMEN
+    @given(words, words)
+    def test_a_cookie_notice_takes_no_other_text_with_it(self, name: str, said: str) -> None:
+        # specs/146-real-browser/spec.md, FR-007.
+        notice = f"<div class=\"cookie {html.escape(name)}\">{html.escape(said)} We use cookies. Accept</div>"
+        self.assertEqual(pages.read(f"<p>Before</p>{notice}<p>After</p>")[0], "Before\nAfter")
+
+    @CARMEN
     @given(words, words, st.booleans())
     @example("https://acme-shop.com/", "Acme", True)
     @example("javascript:alert(1)", "Acme", True)

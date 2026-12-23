@@ -220,9 +220,10 @@ expect 200 '"total":1' "${BASE}/companies?q=short-${RUN}.invalid"
 document "${ID}"
 # The queue, twice: a research run with its scoring run, and a rescoring of every company.
 stub_on
-# Carmen researches and scores a new company by itself.
+# Carmen researches and scores a new company by itself. For a domain that starts with "browser-" the stub also has
+# Cloudflare Browser Run open a page of the stub's own, which a script fills (specs/146-real-browser/spec.md).
 expect 201 '"pipeline_test":1' -X POST "${JSON[@]}" \
-    -d "{\"pipeline_test\":true,\"pipeline_auto_run\":true,\"name\":\"First score ${RUN}\",\"website\":\"https://www.first-${RUN}.example\"}" "${BASE}/companies"
+    -d "{\"pipeline_test\":true,\"pipeline_auto_run\":true,\"name\":\"First score ${RUN}\",\"website\":\"https://www.browser-${RUN}.example\"}" "${BASE}/companies"
 FIRST=$(jq -r '.id' "${BODY}")
 for attempt in $(seq "${QUEUE_CHECKS}"); do
     expect 200 '"items"' "${BASE}/companies/${FIRST}/runs" > /dev/null
@@ -234,8 +235,10 @@ if [[ "$(jq -c '[.total, ([.items[] | select(.kind == "RESEARCH") | [.status, .r
     exit 1
 fi
 expect 200 '"scored_at":"2' "${BASE}/companies/${FIRST}"
-expect 200 "by itself, because the property first-${RUN}.example has no score" "${BASE}/companies/${FIRST}/activities?kind=SYSTEM"
+expect 200 "by itself, because the property browser-${RUN}.example has no score" "${BASE}/companies/${FIRST}/activities?kind=SYSTEM"
 echo "ok: a property with no score was researched and scored by itself, with the stub, after ${attempt} checks"
+expect 200 '"items"' "${BASE}/companies/${FIRST}/runs"
+expect 200 'The browser shows: Made by a script.' "${BASE}/runs/$(jq -r '[.items[] | select(.kind == "RESEARCH")][0].id' "${BODY}")"
 stub_off
 expect 202 '"companies":[1-9]' -X POST "${BASE}/rubric/recompute"
 rescored

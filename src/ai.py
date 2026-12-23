@@ -124,6 +124,19 @@ def stub_sites(domain: str | None) -> list[Row]:
 STUB_SAYS = "The stub model gives fixed answers."
 
 
+STUB_OPENS_BROWSER = "browser-"  # the stub runs a script in the browser only for a domain that starts with this
+STUB_PAGE = "<p id=\"said\">Not run</p><script>document.getElementById('said').textContent = ['Made', 'by', 'a', 'script'].join(' ')</script>"
+
+
+async def stub_browser(env: Any, domain: str | None) -> str:
+    """What Cloudflare Browser Run made of a page of the stub's own, for the stub's dossier, so that the smoke test sees
+    the binding work and opens no site (specs/146-real-browser/spec.md). Empty for any other company."""
+    if not domain or not domain.startswith(STUB_OPENS_BROWSER):
+        return ""
+    reply = await site.quick_action(env.BROWSER, {"html": STUB_PAGE})
+    return f" The browser shows: {site.read(str(reply.get('result')))[0][:100]}."
+
+
 def stub_research(company: Row) -> Row:
     name = company.get("name") or company.get("domain") or "this company"
     website = company.get("website")
@@ -181,7 +194,8 @@ def stub_score(criteria: list[Row], material: str = "") -> Row:
 
 class Stub:
     async def research(self, env: Any, model: Row, company: Row) -> Row:
-        return stub_research(company)
+        canned = stub_research(company)
+        return {**canned, "dossier": canned["dossier"] + await stub_browser(env, company.get("domain"))}
 
     async def score(self, env: Any, model: Row, criteria: list[Row], material: str) -> Row:
         return stub_score(criteria, material)
@@ -728,7 +742,8 @@ class WorkersAI:
 
     async def run_research(self, env: Any, model_id: str, company: Row, services: str, keys: list[Row], max_pages: int) -> Row:
         clock = time.monotonic()
-        read, skipped, related = await site.read_company_site(company.get("website"), max_pages, self.fetch, related_judge(env, company))
+        view = site.browser(env)
+        read, skipped, related = await site.read_company_site(company.get("website"), max_pages, self.fetch, related_judge(env, company), view)
         logger.info(json.dumps({"event": "carmen_site_read", "model": model_id, "ms": int((time.monotonic() - clock) * 1000), "pages": len(read), "skipped": len(skipped)}))
         if not read:
             # The reasons are short and safe to show; the details are in the Worker log.
@@ -746,7 +761,7 @@ class WorkersAI:
                 reply = await self.ask(env, model_id, body, replies)
                 try:
                     facts = json_list(workers_ai_text(reply), "facts") + related_facts(related)
-                    return {"dossier": dossier, "facts": facts, "skipped_pages": skipped, **workers_ai_usage(replies)}
+                    return {"dossier": dossier, "facts": facts, "skipped_pages": skipped, "browser_notes": view.notes if view else [], **workers_ai_usage(replies)}
                 except BadOutput:
                     if attempt == 2:
                         raise RunError("The model's list of facts could not be read, twice") from None
@@ -1194,14 +1209,18 @@ def clean_answers(raw: object, criteria: list[Row]) -> tuple[list[Row], int]:
 
 
 def skipped_note(output: Row, most: int = 5) -> str:
-    """What a run's timeline entry says about pages that could not be read. Empty when there were none."""
-    found: Any = output.get("skipped_pages")
-    skipped = [str(item)[:300] for item in cast(list[Any], found)] if isinstance(found, list) else []
-    if not skipped:
-        return ""
-    more = f"; and {len(skipped) - most} more" if len(skipped) > most else ""
-    pages = "1 page" if len(skipped) == 1 else f"{len(skipped)} pages"
-    return f"; {pages} could not be read: {'; '.join(skipped[:most])}{more}"
+    """What a run's timeline entry says about pages that could not be read, and about those that the browser could not
+    open and that were read without their scripts. Empty when there were none."""
+    said = ""
+    for key, what in (("skipped_pages", "could not be read"), ("browser_notes", "read without running the scripts")):
+        found: Any = output.get(key)
+        skipped = [str(item)[:300] for item in cast(list[Any], found)] if isinstance(found, list) else []
+        if not skipped:
+            continue
+        more = f"; and {len(skipped) - most} more" if len(skipped) > most else ""
+        pages = "1 page" if len(skipped) == 1 else f"{len(skipped)} pages"
+        said += f"; {pages} {what}: {'; '.join(skipped[:most])}{more}"
+    return said
 
 
 def token_counts(output: Row) -> tuple[int | None, int | None]:
