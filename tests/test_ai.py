@@ -1066,6 +1066,122 @@ class Pages(unittest.TestCase):
         self.assertEqual(len(inside.asked), 1)
 
 
+FULL = "<p>" + "We fix pipes. " * 50 + "</p><a href='/about'>About us</a>"  # a home page with text enough before its scripts run
+BUILT = "<html data-carmen-seen=\"390 https://acme.com/\"><p>" + "Made by a script. " * 60 + "</p><a href='/about'>About us</a></html>"
+
+
+def rendered(html: str, end: str = "https://acme.com/", status: int = 200) -> Row:
+    return {"success": True, "meta": {"status": status, "finalUrl": end}, "result": html}
+
+
+class FakeBrowser(pages.Browser):
+    """Stands in for Cloudflare Browser Run: a page is its reply, or an error."""
+
+    def __init__(self, found: dict[str, Any]) -> None:
+        super().__init__(None)
+        self.found = found
+        self.asked: list[str] = []
+
+    async def ask(self, url: str) -> Any:
+        self.asked.append(url)
+        reply = self.found.get(url, RuntimeError("no such page"))
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+class RealBrowser(unittest.TestCase):
+    """specs/146-real-browser/spec.md: the home page is read after its scripts ran."""
+
+    def site(self, plain: dict[str, Any], seen: dict[str, Any]) -> tuple[list[tuple[str, str]], list[str], FakeBrowser, FakeSite]:
+        web, view = FakeSite(plain), FakeBrowser(seen)
+        with self.assertLogs("carmen", level="INFO"):
+            read, skipped, _ = asyncio.run(pages.read_company_site("acme.com", 8, web, None, view))
+        return read, skipped, view, web
+
+    def test_a_site_that_a_script_builds_is_read_in_the_browser_every_page(self):
+        about = rendered("<p>About Acme</p>", "https://acme.com/about")
+        read, skipped, view, web = self.site({"https://acme.com": "<div id='root'></div>"}, {"https://acme.com": rendered(BUILT), "https://acme.com/about": about})
+        self.assertIn("Made by a script", read[0][1])
+        self.assertEqual(read[1], ("https://acme.com/about", "About Acme"))
+        self.assertEqual((view.asked, web.asked), (["https://acme.com", "https://acme.com/about"], ["https://acme.com"]))
+        self.assertEqual((skipped, view.notes), ([], []))
+
+    def test_a_site_with_text_is_opened_once(self):
+        read, _, view, web = self.site({"https://acme.com": FULL, "https://acme.com/about": "<p>About Acme</p>"}, {"https://acme.com": rendered(BUILT)})
+        self.assertIn("Made by a script", read[0][1])
+        self.assertEqual((view.asked, web.asked), (["https://acme.com"], ["https://acme.com", "https://acme.com/about"]))
+
+    def test_the_plain_page_is_used_when_the_browser_has_none(self):
+        phones = rendered(BUILT.replace("https://acme.com/", "https://m.acme.com/"), "https://m.acme.com/")
+        cases: list[tuple[Any, str]] = [
+            (RuntimeError("429"), "the browser could not open it"),
+            (TimeoutError(), "the browser did not answer in time"),
+            ({"success": False, "errors": [{"code": 6000, "message": "secret detail"}]}, "the browser gave no page"),
+            ({"success": True, "meta": None, "result": None}, "the browser gave no page"),
+            ([], "the browser gave no page"),
+            (rendered(BUILT, status=403), "the site answered 403 to the browser"),
+            (rendered("<p>Checking that you are a person</p>"), "the browser was shown less text"),
+            (phones, "the browser was led to m.acme.com"),
+            (rendered(FULL, "http://169.254.169.254/latest/"), "the browser was led to an address that is not allowed"),
+        ]
+        for reply, why in cases:
+            read, skipped, view, _ = self.site({"https://acme.com": FULL, "https://acme.com/about": "<p>About</p>"}, {"https://acme.com": reply})
+            self.assertTrue(read[0][1].startswith("We fix pipes."), why)
+            self.assertEqual((len(read), skipped, len(view.notes)), (2, [], 1), why)
+            self.assertTrue(view.notes[0].endswith(f": {why}"), view.notes)
+
+    def test_a_site_that_only_the_browser_can_open_is_read(self):
+        read, _, view, _ = self.site({}, {"https://acme.com": rendered(BUILT)})
+        self.assertIn("Made by a script", read[0][1])
+        self.assertEqual(view.asked, ["https://acme.com", "https://acme.com/about"])
+
+    def test_a_site_that_neither_can_open_says_both_reasons(self):
+        read, skipped, _, _ = self.site({}, {})
+        self.assertEqual((read, skipped), ([], ["https://acme.com: the site answered 404", "https://acme.com: the browser could not open it"]))
+
+    def test_a_plain_redirect_to_a_forbidden_address_uses_nothing(self):
+        read, skipped, _, _ = self.site({"https://acme.com": ("http://10.0.0.1/", HOME)}, {"https://acme.com": RuntimeError("x")})
+        self.assertEqual((read, skipped), ([], ["https://acme.com: redirected to an address that is not allowed"]))
+
+    def test_the_mark_gives_the_width_and_where_a_script_led(self):
+        page = '<!DOCTYPE html><html lang="en" data-carmen-seen="1024 https://acme.com/?a=1&amp;b=2"><p>x</p></html>'
+        self.assertEqual(pages.reading_of("https://acme.com", rendered(page)), (("https://acme.com/?a=1&b=2", page), 1024))
+        # A site that allows no inline script has no mark, and the text of a page is not one.
+        page = "<html lang='en'><p title=' data-carmen-seen=\"5 https://evil.example/\"'>x</p></html>"
+        self.assertEqual(pages.reading_of("https://acme.com", rendered(page)), (("https://acme.com/", page), None))
+        self.assertEqual(pages.reading_of("https://acme.com", {"success": True, "meta": {"status": 200}, "result": "x"})[0], ("https://acme.com", "x"))
+
+    def test_the_visits_of_a_run_share_one_time_limit(self):
+        view = FakeBrowser({"https://acme.com": rendered(BUILT)})
+        view.left = 0
+        with self.assertLogs("carmen", level="WARNING"):
+            self.assertEqual(asyncio.run(view.visit("https://acme.com")), "https://acme.com: the browser's time for this run was used up")
+        self.assertEqual(view.asked, [])
+        self.assertLess(pages.BROWSER_SECONDS, 300 / 3)  # the fallback time limit of a run, runs.RUN_SECONDS
+
+    def test_the_timeline_says_which_pages_were_read_without_their_scripts(self):
+        self.assertEqual(ai.skipped_note({"skipped_pages": [], "browser_notes": ["a: x"]}), "; 1 page read without running the scripts: a: x")
+        self.assertEqual(ai.skipped_note({"skipped_pages": ["b: y"], "browser_notes": ["a: x"]}), "; 1 page could not be read: b: y; 1 page read without running the scripts: a: x")
+
+    def test_no_binding_is_no_browser(self):
+        self.assertIsNone(pages.browser(None))
+        self.assertEqual(asyncio.run(ai.stub_browser(None, "acme.com")), "")
+
+    def test_a_cookie_notice_is_left_out(self):
+        notice = "<div id='CybotCookiebotDialog'><div>This website uses cookies</div><form><button>Allow all</button></form></div>"
+        self.assertEqual(pages.read(f"<p>We fix pipes</p>{notice}<p>Call us</p>")[0], "We fix pipes\nCall us")
+        self.assertEqual(pages.read("<section aria-label='Cookie banner'>We use cookies. <a href='/privacy'>Privacy</a></section>x")[0], "x")
+        kept = (
+            ("<div class='cookie-list'>Our cookies are baked daily</div>", "Our cookies are baked daily"),  # a bakery
+            ("<div class='cookie-notice-off'><h1>Acme</h1>Cookies and privacy</div>", "Acme\nCookies and privacy"),  # the whole page
+            ("<div class='consent'>We ask for consent before we treat you</div>", "We ask for consent before we treat you"),
+            ("<div class='cookie-bar'>We use cookies. Accept", "We use cookies. Accept"),  # never closed
+        )
+        for html, expected in kept:
+            self.assertEqual(pages.read(html)[0], expected)
+
+
 class RelatedLinks(unittest.TestCase):
     """specs/129-related-links/spec.md: which sites of other hosts a company's pages link to are the company's."""
 

@@ -44,7 +44,7 @@ src/records.py       what a caller may write to each kind of record, the date ru
 src/scoring.py       the scoring engine: points, Fit, Need, confidence, recommendation
 src/ai.py            AI adapters (stub, Claude, Workers AI, Jev), and the cleaning of what a model returns
 src/prompts/         the prompts a model is given, as files with {{name}} placeholders
-src/pages.py         reads a company's own website for a model that cannot search
+src/pages.py         reads a company's own website for a model that cannot search, its home page in a real browser
 src/imports.py       the rules of a CSV import: reading the file, the column mapping, one row
 src/access.py        Cloudflare Access token verification
 src/models.py        GENERATED: the fields of every stored record and record body, for the OpenAPI specification

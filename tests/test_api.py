@@ -941,6 +941,7 @@ class Config(unittest.TestCase):
             self.assertEqual([secret["binding"] for secret in environment["secrets_store_secrets"]], ["CLAUDE_API_KEY", "TYPESAFE_API_KEY"])
             # Workers AI is an account-wide service: the binding is the same in both.
             self.assertEqual(environment["ai"], {"binding": "AI"})
+            self.assertEqual(environment["browser"], {"binding": "BROWSER"})
             # The prompt files are packaged with the Worker.
             self.assertIn("prompts/*.md", environment["rules"][0]["globs"])
             # Each Worker consumes its own queue, one run at a time, with one more delivery after a crash.
